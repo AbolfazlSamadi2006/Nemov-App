@@ -80,6 +80,10 @@ class BackupView(QWidget):
 
     def _on_theme_changed(self, _theme_key: str):
         self._apply_theme_style()
+        if hasattr(self, "theme_cards") and _theme_key:
+            for cid, c_card in self.theme_cards.items():
+                if c_card.is_selected != (cid == _theme_key):
+                    c_card.set_selected(cid == _theme_key)
         QTimer.singleShot(0, self._relayout_theme_grids)
 
     def _apply_progress_theme(self, pal=None):
@@ -647,6 +651,7 @@ class BackupView(QWidget):
         for idx, p_data in enumerate(dark_palettes):
             card = ThemePaletteCard(p_data)
             card.clicked.connect(self._on_theme_card_clicked)
+            card.pair_picker_requested.connect(self._on_dark_card_pair_picker)
             self.theme_cards[p_data["id"]] = card
             self._dark_cards.append(card)
             self.grid_dark.addWidget(card, idx // 4, idx % 4)
@@ -1683,6 +1688,46 @@ class BackupView(QWidget):
         if prev_id:
             self._on_theme_card_clicked(prev_id, record_undo=False)
 
+    def _on_dark_card_pair_picker(self, dark_theme_id: str):
+        """Opens a popup menu on a Dark card to pick or reset its paired Light theme for Day/Night toggle."""
+        try:
+            from PyQt6.QtWidgets import QMenu
+            from nemov.services.branding_service import BrandingService
+
+            card = self.theme_cards.get(dark_theme_id)
+            if card is None:
+                return
+            dark_pal = ThemeManager.PALETTES.get(dark_theme_id)
+            dark_name = dark_pal.name_fa if dark_pal else dark_theme_id
+            active_pair = BrandingService.get_light_pair_for_dark(dark_theme_id)
+            default_pair = ThemeManager.DEFAULT_DARK_TO_LIGHT_PAIR.get(dark_theme_id, "crimson_light")
+
+            menu = QMenu(self)
+            menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            menu.setStyleSheet(ThemeManager.get_popup_menu_qss())
+            hdr = menu.addAction(f"☀️ جفت روز برای «{dark_name}»")
+            hdr.setEnabled(False)
+            menu.addSeparator()
+
+            for key, pal in ThemeManager.PALETTES.items():
+                if not pal.is_dark:
+                    prefix = "✓ " if key == active_pair else "   "
+                    suffix = " (پیش‌فرض)" if key == default_pair else ""
+                    act = menu.addAction(f"{prefix}{pal.name_fa}{suffix}")
+                    act.triggered.connect(
+                        lambda _c=False, did=dark_theme_id, lid=key: BrandingService.set_light_pair_for_dark(did, lid)
+                    )
+
+            menu.addSeparator()
+            act_reset = menu.addAction("↩️ بازنشانی به جفت پیش‌فرض")
+            act_reset.triggered.connect(
+                lambda _c=False, did=dark_theme_id: BrandingService.reset_light_pair_for_dark(did)
+            )
+            anchor = getattr(card, "btn_pair_picker", None) or card
+            menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height())))
+        except Exception:
+            pass
+
     def _on_theme_card_clicked(self, theme_id: str, record_undo: bool = True):
         """Handles selection of a theme palette card with instant, rock-solid switching."""
         try:
@@ -1713,8 +1758,17 @@ class BackupView(QWidget):
                 """)
             self._refresh_logo_preview()
 
-            # 4. Save selected theme to database and notify system
+            # 4. Save selected theme & update per-dark-theme Day/Night pair memory
             BrandingService.save_selected_theme_id(theme_id)
+            new_pal = ThemeManager.PALETTES.get(theme_id)
+            prev_pal = ThemeManager.PALETTES.get(prev_id)
+            if new_pal is not None:
+                if new_pal.is_dark:
+                    BrandingService.set_last_dark_theme_id(theme_id)
+                elif record_undo and prev_pal is not None and prev_pal.is_dark and prev_id != theme_id:
+                    BrandingService.set_last_dark_theme_id(prev_id)
+                    BrandingService.set_light_pair_for_dark(prev_id, theme_id)
+
             self.branding_changed_signal.emit()
 
             # 5. Show brief Undo banner when switching to a distinct theme

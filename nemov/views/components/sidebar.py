@@ -1,11 +1,11 @@
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QPushButton, QLabel, QHBoxLayout, QSpacerItem, QSizePolicy, QProgressBar,
-    QScrollArea, QWidget, QGridLayout
+    QScrollArea, QWidget, QGridLayout, QMenu
 )
 from PyQt6.QtCore import (
-    pyqtSignal, Qt, QTimer, QSize, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup
+    pyqtSignal, Qt, QTimer, QSize, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QPointF
 )
-from PyQt6.QtGui import QPixmap, QFontMetrics, QFont, QPainter, QPen, QColor, QIcon
+from PyQt6.QtGui import QPixmap, QFontMetrics, QFont, QPainter, QPen, QColor, QIcon, QPainterPath
 import config
 
 class SidebarNotifButton(QPushButton):
@@ -196,6 +196,48 @@ class Sidebar(QFrame):
         painter.end()
         return QIcon(pm)
 
+    @staticmethod
+    def _make_day_night_icon(color_hex: str, is_dark: bool, size: int = 18) -> QIcon:
+        """Draws crisp @2x Sun (when dark) or Crescent Moon (when light) vector icon."""
+        import math
+        dpr = 2
+        pm = QPixmap(size * dpr, size * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(color_hex), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+
+        cx = size / 2.0
+        cy = size / 2.0
+        if is_dark:
+            # Sun: central circle + 8 short radial rays
+            r = size * 0.20
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            r_in = size * 0.31
+            r_out = size * 0.43
+            for i in range(8):
+                ang = i * (math.pi / 4.0)
+                painter.drawLine(
+                    QPointF(cx + math.cos(ang) * r_in, cy + math.sin(ang) * r_in),
+                    QPointF(cx + math.cos(ang) * r_out, cy + math.sin(ang) * r_out),
+                )
+        else:
+            # Crescent moon built via Boolean path subtraction
+            outer = QPainterPath()
+            outer.addEllipse(QPointF(cx - 0.5, cy + 0.5), size * 0.36, size * 0.36)
+            cut = QPainterPath()
+            cut.addEllipse(QPointF(cx + size * 0.17, cy - size * 0.14), size * 0.31, size * 0.31)
+            crescent = outer.subtracted(cut)
+            painter.setBrush(QColor(color_hex))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPath(crescent)
+
+        painter.end()
+        return QIcon(pm)
+
     def init_ui(self):
         layout = QVBoxLayout(self)
         self._main_layout = layout
@@ -249,21 +291,33 @@ class Sidebar(QFrame):
         self.sub_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
         brand_vbox.addWidget(self.sub_lbl)
 
+        self.btn_theme_toggle = QPushButton()
+        self.btn_theme_toggle.setObjectName("sidebarThemeToggleBtn")
+        self.btn_theme_toggle.setFixedSize(28, 28)
+        self.btn_theme_toggle.setIconSize(QSize(16, 16))
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_theme_toggle.clicked.connect(self._toggle_day_night_theme)
+        self.btn_theme_toggle.customContextMenuRequested.connect(
+            lambda pos: self._open_theme_pair_menu(self.btn_theme_toggle.mapToGlobal(pos))
+        )
+
         self.btn_toggle_sidebar = QPushButton()
         self.btn_toggle_sidebar.setObjectName("sidebarToggleBtn")
-        self.btn_toggle_sidebar.setFixedSize(32, 32)
-        self.btn_toggle_sidebar.setIconSize(QSize(18, 18))
+        self.btn_toggle_sidebar.setFixedSize(28, 28)
+        self.btn_toggle_sidebar.setIconSize(QSize(17, 17))
         self.btn_toggle_sidebar.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_sidebar.setToolTip("جمع کردن سایدبار")
         self.btn_toggle_sidebar.setAccessibleName("جمع کردن سایدبار")
         self.btn_toggle_sidebar.clicked.connect(self.toggle_collapsed)
 
-        # In RTL visual flow: brand cluster on right, flexible space in middle, collapse button on far left
+        # In RTL visual flow: brand cluster on right, flexible space in middle, controls on far left
         toggle_slot = QWidget()
         toggle_slot.setObjectName("sidebarToggleSlot")
-        toggle_slot_lay = QVBoxLayout(toggle_slot)
+        toggle_slot_lay = QHBoxLayout(toggle_slot)
         toggle_slot_lay.setContentsMargins(0, 7, 0, 0)
-        toggle_slot_lay.setSpacing(0)
+        toggle_slot_lay.setSpacing(4)
+        toggle_slot_lay.addWidget(self.btn_theme_toggle, 0, Qt.AlignmentFlag.AlignTop)
         toggle_slot_lay.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignTop)
 
         header.addWidget(self.brand_cluster, 0, Qt.AlignmentFlag.AlignTop)
@@ -271,7 +325,7 @@ class Sidebar(QFrame):
         header.addWidget(toggle_slot, 0, Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.expanded_header_widget)
 
-        # Collapsed Header Mode: small centered logo + expand button below it
+        # Collapsed Header Mode: small centered logo + expand button + compact day/night button below it
         self.collapsed_header_widget = QWidget()
         self.collapsed_header_widget.setObjectName("sidebarCollapsedHeaderWidget")
         c_header = QVBoxLayout(self.collapsed_header_widget)
@@ -299,8 +353,20 @@ class Sidebar(QFrame):
         self.btn_expand_sidebar.setAccessibleName("باز کردن سایدبار")
         self.btn_expand_sidebar.clicked.connect(self.toggle_collapsed)
 
+        self.btn_collapsed_theme_toggle = QPushButton()
+        self.btn_collapsed_theme_toggle.setObjectName("sidebarThemeToggleBtn")
+        self.btn_collapsed_theme_toggle.setFixedSize(38, 28)
+        self.btn_collapsed_theme_toggle.setIconSize(QSize(16, 16))
+        self.btn_collapsed_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_collapsed_theme_toggle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_collapsed_theme_toggle.clicked.connect(self._toggle_day_night_theme)
+        self.btn_collapsed_theme_toggle.customContextMenuRequested.connect(
+            lambda pos: self._open_theme_pair_menu(self.btn_collapsed_theme_toggle.mapToGlobal(pos))
+        )
+
         c_header.addWidget(self.collapsed_logo_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_expand_sidebar, 0, Qt.AlignmentFlag.AlignHCenter)
+        c_header.addWidget(self.btn_collapsed_theme_toggle, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.collapsed_header_widget)
         self.collapsed_header_widget.setVisible(False)
 
@@ -1105,13 +1171,15 @@ class Sidebar(QFrame):
                 background: transparent;
                 border: none;
             }}
-            QPushButton#sidebarToggleBtn {{
+            QPushButton#sidebarToggleBtn,
+            QPushButton#sidebarThemeToggleBtn {{
                 background-color: {palette.btn_sec_bg};
                 border: 1px solid {palette.btn_sec_border};
                 border-radius: 7px;
                 padding: 0px;
             }}
-            QPushButton#sidebarToggleBtn:hover {{
+            QPushButton#sidebarToggleBtn:hover,
+            QPushButton#sidebarThemeToggleBtn:hover {{
                 background-color: {palette.btn_sec_hover};
                 border: 1px solid {palette.primary};
             }}
@@ -1153,6 +1221,18 @@ class Sidebar(QFrame):
             self.btn_toggle_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=False))
         if hasattr(self, "btn_expand_sidebar"):
             self.btn_expand_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=True))
+        dn_icon = self._make_day_night_icon(icon_color, is_dark=bool(palette.is_dark))
+        dn_tip = (
+            "تغییر به حالت روز (کلیک راست: انتخاب جفت لایت)"
+            if palette.is_dark
+            else "بازگشت به حالت شب (کلیک راست: تغییر جفت لایت)"
+        )
+        dn_name = "تغییر به حالت روز" if palette.is_dark else "بازگشت به حالت شب"
+        for b in (getattr(self, "btn_theme_toggle", None), getattr(self, "btn_collapsed_theme_toggle", None)):
+            if b is not None:
+                b.setIcon(dn_icon)
+                b.setToolTip(dn_tip)
+                b.setAccessibleName(dn_name)
 
         # 2. Brand title & Subtitle
         if hasattr(self, "title_lbl"):
@@ -1380,6 +1460,76 @@ class Sidebar(QFrame):
         self.refresh_branding()
         self._apply_theme_style()
         self.refresh_notifications()
+
+    def _toggle_day_night_theme(self):
+        """Switches between current dark/light theme and its remembered paired theme."""
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            from nemov.services.branding_service import BrandingService
+            current_id = ThemeManager.get_current_theme_key()
+            target_id = BrandingService.get_toggle_target_theme(current_id)
+            if target_id and target_id != current_id:
+                ThemeManager.apply_theme(target_id, animate=True)
+                BrandingService.save_selected_theme_id(target_id)
+        except Exception:
+            pass
+
+    def _open_theme_pair_menu(self, global_pos):
+        """Context menu on Sun/Moon button to pick or reset the Light pair for the active Dark theme."""
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            from nemov.services.branding_service import BrandingService
+
+            cur_id = ThemeManager.get_current_theme_key()
+            cur_pal = ThemeManager.PALETTES.get(cur_id)
+            dark_id = cur_id if (cur_pal and cur_pal.is_dark) else BrandingService.get_last_dark_theme_id()
+            dark_pal = ThemeManager.PALETTES.get(dark_id)
+            dark_name = dark_pal.name_fa if dark_pal else dark_id
+            active_pair = BrandingService.get_light_pair_for_dark(dark_id)
+
+            menu = QMenu(self)
+            menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            menu.setStyleSheet(ThemeManager.get_popup_menu_qss())
+            hdr = menu.addAction(f"☀️ جفت لایت برای «{dark_name}»")
+            hdr.setEnabled(False)
+            menu.addSeparator()
+
+            for key, pal in ThemeManager.PALETTES.items():
+                if not pal.is_dark:
+                    prefix = "✓ " if key == active_pair else "   "
+                    act = menu.addAction(f"{prefix}{pal.name_fa} ({pal.name_en})")
+                    act.triggered.connect(lambda _c=False, lid=key, did=dark_id: self._apply_paired_light(did, lid))
+
+            menu.addSeparator()
+            act_reset = menu.addAction("↩️ بازنشانی جفت پیش‌فرض")
+            act_reset.triggered.connect(lambda _c=False, did=dark_id: self._reset_paired_light(did))
+            menu.exec(global_pos)
+        except Exception:
+            pass
+
+    def _apply_paired_light(self, dark_id: str, light_id: str):
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            from nemov.services.branding_service import BrandingService
+            BrandingService.set_last_dark_theme_id(dark_id)
+            BrandingService.set_light_pair_for_dark(dark_id, light_id)
+            ThemeManager.apply_theme(light_id, animate=True)
+            BrandingService.save_selected_theme_id(light_id)
+        except Exception:
+            pass
+
+    def _reset_paired_light(self, dark_id: str):
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            from nemov.services.branding_service import BrandingService
+            BrandingService.reset_light_pair_for_dark(dark_id)
+            cur_pal = ThemeManager.get_current_palette()
+            if cur_pal and not cur_pal.is_dark:
+                default_light = BrandingService.get_light_pair_for_dark(dark_id)
+                ThemeManager.apply_theme(default_light, animate=True)
+                BrandingService.save_selected_theme_id(default_light)
+        except Exception:
+            pass
 
     def _on_update_notif_clicked(self):
         try:

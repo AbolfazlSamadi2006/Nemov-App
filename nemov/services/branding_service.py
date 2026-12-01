@@ -6,6 +6,7 @@ Handles club profile data, logo upload/reset, active theme persistence,
 and fallback logic for active logo & club name.
 """
 
+import json
 import os
 import shutil
 import uuid
@@ -23,6 +24,11 @@ LIGHT_PALETTES = {
     "fresh_mint",
     "champagne_gold",
     "soft_orchid",
+    "crimson_light",
+    "solar_light",
+    "rose_light",
+    "slate_light",
+    "bronze_light",
 }
 
 DEFAULT_CLUB_NAME = "نرم‌افزار مدیریت ورزشی نِمُو"
@@ -322,6 +328,105 @@ class BrandingService:
             raise
         finally:
             session.close()
+
+    @staticmethod
+    def _get_setting_value(key: str, default: str = "") -> str:
+        session = get_session()
+        try:
+            row = session.query(SystemSetting).filter(SystemSetting.key == key).first()
+            return (row.value or default) if row else default
+        except Exception:
+            return default
+        finally:
+            session.close()
+
+    @staticmethod
+    def _set_setting_value(key: str, value: str) -> bool:
+        """Stores a UI preference setting cleanly without flagging data dirty for exit backup."""
+        session = get_session()
+        try:
+            row = session.query(SystemSetting).filter(SystemSetting.key == key).first()
+            if not row:
+                row = SystemSetting(key=key, value=value)
+                session.add(row)
+            else:
+                row.value = value
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @staticmethod
+    def get_theme_pair_overrides() -> Dict[str, str]:
+        raw = BrandingService._get_setting_value("theme_pair_overrides", "{}")
+        try:
+            data = json.loads(raw or "{}")
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def get_light_pair_for_dark(dark_theme_id: str) -> str:
+        from nemov.utils.theme_manager import ThemeManager
+        overrides = BrandingService.get_theme_pair_overrides()
+        custom_light = (overrides.get(dark_theme_id) or "").strip()
+        if custom_light in ThemeManager.PALETTES and not ThemeManager.PALETTES[custom_light].is_dark:
+            return custom_light
+        return ThemeManager.DEFAULT_DARK_TO_LIGHT_PAIR.get(dark_theme_id, "crimson_light")
+
+    @staticmethod
+    def set_light_pair_for_dark(dark_theme_id: str, light_theme_id: str) -> bool:
+        from nemov.utils.theme_manager import ThemeManager
+        if dark_theme_id not in ThemeManager.PALETTES or not ThemeManager.PALETTES[dark_theme_id].is_dark:
+            return False
+        if light_theme_id not in ThemeManager.PALETTES or ThemeManager.PALETTES[light_theme_id].is_dark:
+            return False
+        overrides = BrandingService.get_theme_pair_overrides()
+        overrides[dark_theme_id] = light_theme_id
+        return BrandingService._set_setting_value("theme_pair_overrides", json.dumps(overrides, ensure_ascii=False))
+
+    @staticmethod
+    def reset_light_pair_for_dark(dark_theme_id: str) -> bool:
+        overrides = BrandingService.get_theme_pair_overrides()
+        if dark_theme_id in overrides:
+            overrides.pop(dark_theme_id, None)
+            return BrandingService._set_setting_value("theme_pair_overrides", json.dumps(overrides, ensure_ascii=False))
+        return True
+
+    @staticmethod
+    def get_last_dark_theme_id() -> str:
+        from nemov.utils.theme_manager import ThemeManager
+        val = (BrandingService._get_setting_value("last_dark_theme_id", DEFAULT_THEME_ID) or "").strip()
+        if val in ThemeManager.PALETTES and ThemeManager.PALETTES[val].is_dark:
+            return val
+        return DEFAULT_THEME_ID
+
+    @staticmethod
+    def set_last_dark_theme_id(dark_theme_id: str) -> bool:
+        from nemov.utils.theme_manager import ThemeManager
+        if dark_theme_id not in ThemeManager.PALETTES or not ThemeManager.PALETTES[dark_theme_id].is_dark:
+            return False
+        return BrandingService._set_setting_value("last_dark_theme_id", dark_theme_id)
+
+    @staticmethod
+    def get_toggle_target_theme(current_theme_id: str) -> str:
+        """Resolves the Day/Night toggle target preserving per-dark-theme light pair memory."""
+        from nemov.utils.theme_manager import ThemeManager
+        pal = ThemeManager.PALETTES.get(current_theme_id)
+        if pal is None or pal.is_dark:
+            dark_id = current_theme_id if (pal and pal.is_dark) else DEFAULT_THEME_ID
+            try:
+                BrandingService.set_last_dark_theme_id(dark_id)
+            except Exception:
+                pass
+            return BrandingService.get_light_pair_for_dark(dark_id)
+        raw_last = (BrandingService._get_setting_value("last_dark_theme_id", "") or "").strip()
+        if raw_last in ThemeManager.PALETTES and ThemeManager.PALETTES[raw_last].is_dark:
+            return raw_last
+        return ThemeManager.DEFAULT_LIGHT_TO_DARK_PAIR.get(current_theme_id, DEFAULT_THEME_ID)
 
 
 # Module-level convenience bindings

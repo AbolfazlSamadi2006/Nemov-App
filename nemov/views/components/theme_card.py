@@ -7,10 +7,10 @@ Presents a compact visual card showing palette Persian/English names,
 """
 
 from typing import Dict, Any, List
-from PyQt6.QtCore import Qt, pyqtSignal, QRectF
-from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QSize
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QPixmap, QIcon
 from PyQt6.QtWidgets import (
-    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QSizePolicy
+    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QSizePolicy, QPushButton
 )
 
 # 17 Official Palettes Definition
@@ -112,7 +112,7 @@ PALETTES_METADATA: List[Dict[str, Any]] = [
         "colors": ["#000000", "#141414", "#E11D48", "#F43F5E"],
         "accent": "#E11D48",
     },
-    # 5 Light Themes
+    # 10 Light Themes (WCAG AA Verified)
     {
         "id": "olympic_white",
         "name_fa": "سفید آبی",
@@ -126,24 +126,24 @@ PALETTES_METADATA: List[Dict[str, Any]] = [
         "name_fa": "فیروزه‌ای روشن",
         "name_en": "Light Cyan",
         "is_dark": False,
-        "colors": ["#F0FDFA", "#FFFFFF", "#0891B2", "#06B6D4"],
-        "accent": "#0891B2",
+        "colors": ["#F0FDFA", "#FFFFFF", "#0E7490", "#0891B2"],
+        "accent": "#0E7490",
     },
     {
         "id": "fresh_mint",
         "name_fa": "سبز کم‌رنگ",
         "name_en": "Mint Green",
         "is_dark": False,
-        "colors": ["#F0FDF4", "#FFFFFF", "#059669", "#10B981"],
-        "accent": "#059669",
+        "colors": ["#F0FDF4", "#FFFFFF", "#047857", "#059669"],
+        "accent": "#047857",
     },
     {
         "id": "champagne_gold",
         "name_fa": "کرم طلایی",
         "name_en": "Champagne Gold",
         "is_dark": False,
-        "colors": ["#FEFCE8", "#FFFFFF", "#D97706", "#F59E0B"],
-        "accent": "#D97706",
+        "colors": ["#F8F7F4", "#FFFFFF", "#9A5B00", "#B46900"],
+        "accent": "#9A5B00",
     },
     {
         "id": "soft_orchid",
@@ -152,6 +152,46 @@ PALETTES_METADATA: List[Dict[str, Any]] = [
         "is_dark": False,
         "colors": ["#FAF5FF", "#FFFFFF", "#7C3AED", "#8B5CF6"],
         "accent": "#7C3AED",
+    },
+    {
+        "id": "crimson_light",
+        "name_fa": "سفید قرمز",
+        "name_en": "Light Crimson",
+        "is_dark": False,
+        "colors": ["#F8FAFC", "#FFFFFF", "#B91C1C", "#DC2626"],
+        "accent": "#B91C1C",
+    },
+    {
+        "id": "solar_light",
+        "name_fa": "سفید نارنجی",
+        "name_en": "Light Orange",
+        "is_dark": False,
+        "colors": ["#FAF9F7", "#FFFFFF", "#C2410C", "#EA580C"],
+        "accent": "#C2410C",
+    },
+    {
+        "id": "rose_light",
+        "name_fa": "سفید صورتی",
+        "name_en": "Light Rose",
+        "is_dark": False,
+        "colors": ["#FAF8FA", "#FFFFFF", "#BE185D", "#DB2777"],
+        "accent": "#BE185D",
+    },
+    {
+        "id": "slate_light",
+        "name_fa": "سفید خاکستری",
+        "name_en": "Light Slate",
+        "is_dark": False,
+        "colors": ["#F8FAFC", "#FFFFFF", "#334155", "#475569"],
+        "accent": "#334155",
+    },
+    {
+        "id": "bronze_light",
+        "name_fa": "سفید برنزی",
+        "name_en": "Light Bronze",
+        "is_dark": False,
+        "colors": ["#FAF8F5", "#FFFFFF", "#92400E", "#B45309"],
+        "accent": "#92400E",
     },
 ]
 
@@ -300,6 +340,7 @@ class ThemePaletteCard(QFrame):
     """Interactive visual card widget representing a single color theme palette."""
 
     clicked = pyqtSignal(str)
+    pair_picker_requested = pyqtSignal(str)
 
     def __init__(self, palette_data: Dict[str, Any], is_selected: bool = False, parent: QWidget = None):
         super().__init__(parent)
@@ -353,14 +394,52 @@ class ThemePaletteCard(QFrame):
         header_layout.addWidget(self.badge_selected)
         layout.addLayout(header_layout)
 
-        # Subtitle: English Name
+        # Subtitle Row: English Name + optional Day Pair Picker for Dark Cards
+        sub_row = QHBoxLayout()
+        sub_row.setContentsMargins(0, 0, 0, 0)
+        sub_row.setSpacing(4)
+
         self.lbl_subtitle = QLabel(self.name_en)
-        layout.addWidget(self.lbl_subtitle)
+        sub_row.addWidget(self.lbl_subtitle, 1)
+
+        self.btn_pair_picker = None
+        if self.is_dark:
+            self.btn_pair_picker = QPushButton()
+            self.btn_pair_picker.setObjectName(f"themePairBtn_{self.theme_id}")
+            self.btn_pair_picker.setFixedSize(20, 18)
+            self.btn_pair_picker.setIconSize(QSize(12, 12))
+            self.btn_pair_picker.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_pair_picker.setToolTip("انتخاب یا بازنشانی جفت لایت برای دکمه روز/شب")
+            self.btn_pair_picker.clicked.connect(lambda: self.pair_picker_requested.emit(self.theme_id))
+            sub_row.addWidget(self.btn_pair_picker, 0)
+
+        layout.addLayout(sub_row)
 
         # Miniature Nemov UI Preview
         self.mini_preview = _MiniAppPreviewWidget(self.theme_id, self.palette_data, self)
         self.mini_preview.setToolTip(f"{self.name_fa} ({self.name_en})")
         layout.addWidget(self.mini_preview)
+
+    @staticmethod
+    def _make_mini_sun_icon(color_hex: str, size: int = 12) -> QIcon:
+        import math
+        dpr = 2
+        pm = QPixmap(size * dpr, size * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(color_hex), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        cx = cy = size / 2.0
+        painter.drawEllipse(QPointF(cx, cy), size * 0.20, size * 0.20)
+        for i in range(8):
+            ang = i * (math.pi / 4.0)
+            painter.drawLine(
+                QPointF(cx + math.cos(ang) * size * 0.31, cy + math.sin(ang) * size * 0.31),
+                QPointF(cx + math.cos(ang) * size * 0.43, cy + math.sin(ang) * size * 0.43),
+            )
+        painter.end()
+        return QIcon(pm)
 
     def _on_global_theme_changed(self, theme_key: str = ""):
         """Slot called whenever the global theme changes to live-adapt card styles."""
@@ -390,6 +469,22 @@ class ThemePaletteCard(QFrame):
                 self.lbl_title.setStyleSheet("font-size: 11px; font-weight: bold; color: #FFFFFF; background: transparent;")
             if hasattr(self, "lbl_subtitle"):
                 self.lbl_subtitle.setStyleSheet("font-size: 10px; color: #8E8E93; font-family: Segoe UI, sans-serif; background: transparent;")
+            if getattr(self, "btn_pair_picker", None) is not None:
+                self.btn_pair_picker.setIcon(self._make_mini_sun_icon("#FBBF24"))
+                self.btn_pair_picker.setStyleSheet("""
+                    QPushButton {
+                        background-color: rgba(255, 255, 255, 0.08);
+                        color: #FBBF24;
+                        border: 1px solid rgba(255, 255, 255, 0.16);
+                        border-radius: 5px;
+                        font-size: 10px;
+                        padding: 0px;
+                    }
+                    QPushButton:hover {
+                        background-color: rgba(251, 191, 36, 0.20);
+                        border: 1px solid #FBBF24;
+                    }
+                """)
 
             if self.is_selected:
                 self.setStyleSheet(f"""
@@ -452,6 +547,22 @@ class ThemePaletteCard(QFrame):
                 self.lbl_title.setStyleSheet(f"font-size: 11px; font-weight: bold; color: {title_color}; background: transparent;")
             if hasattr(self, "lbl_subtitle"):
                 self.lbl_subtitle.setStyleSheet(f"font-size: 10px; color: {subtitle_color}; font-family: Segoe UI, sans-serif; background: transparent;")
+            if getattr(self, "btn_pair_picker", None) is not None:
+                self.btn_pair_picker.setIcon(self._make_mini_sun_icon(app_accent))
+                self.btn_pair_picker.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: rgba(0, 0, 0, 0.05);
+                        color: {app_accent};
+                        border: 1px solid {border_color};
+                        border-radius: 5px;
+                        font-size: 10px;
+                        padding: 0px;
+                    }}
+                    QPushButton:hover {{
+                        background-color: {hover_bg};
+                        border: 1px solid {app_accent};
+                    }}
+                """)
 
             if self.is_selected:
                 self.setStyleSheet(f"""
