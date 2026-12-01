@@ -56,7 +56,7 @@ class TestThemeGridLayout(unittest.TestCase):
                 container_w + 2,
                 f"{tid} clipped on right ({g.x() + g.width()} > {container_w})",
             )
-            test_case.assertEqual(g.height(), 105, f"{tid} unexpected height {g.height()}")
+            test_case.assertEqual(g.height(), 140, f"{tid} unexpected height {g.height()}")
         for i in range(len(geoms)):
             tid_a, ga = geoms[i]
             for j in range(i + 1, len(geoms)):

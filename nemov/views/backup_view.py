@@ -299,6 +299,71 @@ class BackupView(QWidget):
             if lbl is not None:
                 margin_top = "12px" if lbl is getattr(self, "lbl_light_section", None) else "6px"
                 lbl.setStyleSheet(f"font-size: 13px; font-weight: bold; margin-top: {margin_top}; color: {pal.text_primary};")
+        if hasattr(self, "theme_filter_frame"):
+            self.theme_filter_frame.setStyleSheet(f"""
+                QFrame#themeFilterBar {{
+                    background-color: {pal.bg_surface};
+                    border: 1px solid {pal.border_light};
+                    border-radius: 9px;
+                    padding: 3px;
+                }}
+                QFrame#themeFilterBar QPushButton {{
+                    background-color: transparent;
+                    color: {pal.text_secondary};
+                    border: none;
+                    border-radius: 6px;
+                    padding: 5px 14px;
+                    font-size: 12px;
+                    font-weight: bold;
+                }}
+                QFrame#themeFilterBar QPushButton:hover {{
+                    background-color: {pal.btn_sec_hover};
+                    color: {pal.text_primary};
+                }}
+                QFrame#themeFilterBar QPushButton:checked {{
+                    background-color: {pal.primary};
+                    color: {pal.primary_text};
+                }}
+            """)
+        if hasattr(self, "theme_undo_banner"):
+            self.theme_undo_banner.setStyleSheet(f"""
+                QFrame#themeUndoBanner {{
+                    background-color: {pal.bg_card};
+                    border: 1.5px solid {pal.primary};
+                    border-radius: 9px;
+                }}
+                QFrame#themeUndoBanner QLabel {{
+                    color: {pal.text_primary};
+                    font-size: 12px;
+                    font-weight: bold;
+                    background: transparent;
+                }}
+                QPushButton#btnThemeUndo {{
+                    background-color: {pal.primary};
+                    color: {pal.primary_text};
+                    border: none;
+                    border-radius: 6px;
+                    padding: 5px 12px;
+                    font-size: 12px;
+                    font-weight: bold;
+                }}
+                QPushButton#btnThemeUndo:hover {{
+                    background-color: {pal.primary_hover};
+                }}
+                QPushButton#btnThemeUndoClose {{
+                    background-color: transparent;
+                    color: {pal.text_muted};
+                    border: none;
+                    border-radius: 6px;
+                    font-size: 13px;
+                    font-weight: bold;
+                    padding: 2px 6px;
+                }}
+                QPushButton#btnThemeUndoClose:hover {{
+                    background-color: {pal.btn_sec_hover};
+                    color: {pal.text_primary};
+                }}
+            """)
         self._refresh_logo_preview()
 
     def showEvent(self, event):
@@ -367,6 +432,38 @@ class BackupView(QWidget):
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         main_layout.addWidget(self.tabs, 1)
+
+        # Compact Theme Undo Banner (appears briefly after switching themes)
+        self._undo_prev_theme_id = None
+        self._theme_undo_timer = QTimer(self)
+        self._theme_undo_timer.setSingleShot(True)
+        self._theme_undo_timer.setInterval(6000)
+        self._theme_undo_timer.timeout.connect(self._hide_theme_undo_banner)
+
+        self.theme_undo_banner = QFrame(self)
+        self.theme_undo_banner.setObjectName("themeUndoBanner")
+        undo_bar_lay = QHBoxLayout(self.theme_undo_banner)
+        undo_bar_lay.setContentsMargins(14, 8, 14, 8)
+        undo_bar_lay.setSpacing(10)
+
+        self.lbl_theme_undo_msg = QLabel("")
+        self.btn_theme_undo = QPushButton("↩️ بازگشت به تم قبلی")
+        self.btn_theme_undo.setObjectName("btnThemeUndo")
+        self.btn_theme_undo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_undo.clicked.connect(self._on_theme_undo_clicked)
+
+        self.btn_theme_undo_close = QPushButton("✕")
+        self.btn_theme_undo_close.setObjectName("btnThemeUndoClose")
+        self.btn_theme_undo_close.setFixedSize(26, 26)
+        self.btn_theme_undo_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_undo_close.setToolTip("بستن")
+        self.btn_theme_undo_close.clicked.connect(self._hide_theme_undo_banner)
+
+        undo_bar_lay.addWidget(self.lbl_theme_undo_msg, 1)
+        undo_bar_lay.addWidget(self.btn_theme_undo)
+        undo_bar_lay.addWidget(self.btn_theme_undo_close)
+        self.theme_undo_banner.hide()
+        main_layout.addWidget(self.theme_undo_banner)
 
         self.load_all_data()
 
@@ -499,17 +596,53 @@ class BackupView(QWidget):
         self.lbl_theme_desc = QLabel("پالت رنگی مورد نظر خود را انتخاب کنید تا ظاهر پنجره‌ها، دکمه‌ها و سربرگ‌های نرم‌افزار به‌صورت آنی هماهنگ شود:")
         layout_theme.addWidget(self.lbl_theme_desc)
 
+        dark_palettes = [p for p in PALETTES_METADATA if p.get("is_dark", True)]
+        light_palettes = [p for p in PALETTES_METADATA if not p.get("is_dark", True)]
+
+        # Segmented Theme Filter Bar: همه | 🌙 دارک | ☀️ لایت
+        filter_row = QHBoxLayout()
+        filter_row.setContentsMargins(0, 0, 0, 0)
+        self.theme_filter_frame = QFrame()
+        self.theme_filter_frame.setObjectName("themeFilterBar")
+        seg_lay = QHBoxLayout(self.theme_filter_frame)
+        seg_lay.setContentsMargins(3, 3, 3, 3)
+        seg_lay.setSpacing(4)
+
+        self.btn_filter_all = QPushButton(f"همه ({len(PALETTES_METADATA)})")
+        self.btn_filter_dark = QPushButton(f"🌙 دارک ({len(dark_palettes)})")
+        self.btn_filter_light = QPushButton(f"☀️ لایت ({len(light_palettes)})")
+        for mode_key, btn in (
+            ("all", self.btn_filter_all),
+            ("dark", self.btn_filter_dark),
+            ("light", self.btn_filter_light),
+        ):
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, m=mode_key: self._set_theme_filter(m))
+            seg_lay.addWidget(btn)
+        self.btn_filter_all.setChecked(True)
+        self._theme_filter_mode = "all"
+
+        filter_row.addWidget(self.theme_filter_frame)
+        filter_row.addStretch(1)
+        layout_theme.addLayout(filter_row)
+
         self.theme_cards = {}
 
-        # Sub-section: 🌙 تم‌های دارک مدرن (۱۲ پالت)
-        self.lbl_dark_section = QLabel("🌙 تم‌های دارک مدرن (۱۲ پالت)")
-        layout_theme.addWidget(self.lbl_dark_section)
+        # Sub-section: 🌙 تم‌های دارک مدرن
+        self.dark_section_widget = QWidget()
+        self.dark_section_widget.setStyleSheet("background: transparent;")
+        dark_sec_lay = QVBoxLayout(self.dark_section_widget)
+        dark_sec_lay.setContentsMargins(0, 0, 0, 0)
+        dark_sec_lay.setSpacing(10)
+
+        self.lbl_dark_section = QLabel(f"🌙 تم‌های دارک مدرن ({len(dark_palettes)} پالت)")
+        dark_sec_lay.addWidget(self.lbl_dark_section)
 
         self.grid_dark = QGridLayout()
         self.grid_dark.setHorizontalSpacing(10)
         self.grid_dark.setVerticalSpacing(10)
 
-        dark_palettes = [p for p in PALETTES_METADATA if p.get("is_dark", True)]
         self._dark_cards = []
         for idx, p_data in enumerate(dark_palettes):
             card = ThemePaletteCard(p_data)
@@ -518,17 +651,23 @@ class BackupView(QWidget):
             self._dark_cards.append(card)
             self.grid_dark.addWidget(card, idx // 4, idx % 4)
 
-        layout_theme.addLayout(self.grid_dark)
+        dark_sec_lay.addLayout(self.grid_dark)
+        layout_theme.addWidget(self.dark_section_widget)
 
-        # Sub-section: ☀️ تم‌های لایت اختصاصی (۵ پالت)
-        self.lbl_light_section = QLabel("☀️ تم‌های لایت اختصاصی (۵ پالت)")
-        layout_theme.addWidget(self.lbl_light_section)
+        # Sub-section: ☀️ تم‌های لایت اختصاصی
+        self.light_section_widget = QWidget()
+        self.light_section_widget.setStyleSheet("background: transparent;")
+        light_sec_lay = QVBoxLayout(self.light_section_widget)
+        light_sec_lay.setContentsMargins(0, 0, 0, 0)
+        light_sec_lay.setSpacing(10)
+
+        self.lbl_light_section = QLabel(f"☀️ تم‌های لایت اختصاصی ({len(light_palettes)} پالت)")
+        light_sec_lay.addWidget(self.lbl_light_section)
 
         self.grid_light = QGridLayout()
         self.grid_light.setHorizontalSpacing(10)
         self.grid_light.setVerticalSpacing(10)
 
-        light_palettes = [p for p in PALETTES_METADATA if not p.get("is_dark", True)]
         self._light_cards = []
         for idx, p_data in enumerate(light_palettes):
             card = ThemePaletteCard(p_data)
@@ -537,7 +676,8 @@ class BackupView(QWidget):
             self._light_cards.append(card)
             self.grid_light.addWidget(card, idx // 4, idx % 4)
 
-        layout_theme.addLayout(self.grid_light)
+        light_sec_lay.addLayout(self.grid_light)
+        layout_theme.addWidget(self.light_section_widget)
         self._theme_grid_cols = None
         self._relayout_theme_grids()
 
@@ -1500,11 +1640,56 @@ class BackupView(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "خطا", f"بازنشانی لوگو با خطا مواجه شد:\n{e}")
 
-    def _on_theme_card_clicked(self, theme_id: str):
+    def _set_theme_filter(self, mode: str):
+        """Filters visible theme palette sections ('all', 'dark', 'light')."""
+        if mode not in ("all", "dark", "light"):
+            mode = "all"
+        self._theme_filter_mode = mode
+        if hasattr(self, "btn_filter_all"):
+            self.btn_filter_all.setChecked(mode == "all")
+        if hasattr(self, "btn_filter_dark"):
+            self.btn_filter_dark.setChecked(mode == "dark")
+        if hasattr(self, "btn_filter_light"):
+            self.btn_filter_light.setChecked(mode == "light")
+        if hasattr(self, "dark_section_widget"):
+            self.dark_section_widget.setVisible(mode in ("all", "dark"))
+        if hasattr(self, "light_section_widget"):
+            self.light_section_widget.setVisible(mode in ("all", "light"))
+        self._relayout_theme_grids()
+
+    def _show_theme_undo_banner(self, prev_theme_id: str, new_theme_id: str):
+        if not hasattr(self, "theme_undo_banner"):
+            return
+        self._undo_prev_theme_id = prev_theme_id
+        prev_pal = ThemeManager.PALETTES.get(prev_theme_id)
+        new_pal = ThemeManager.PALETTES.get(new_theme_id)
+        prev_name = prev_pal.name_fa if prev_pal else prev_theme_id
+        new_name = new_pal.name_fa if new_pal else new_theme_id
+        self.lbl_theme_undo_msg.setText(f"🎨 تم «{new_name}» اعمال شد")
+        self.btn_theme_undo.setText(f"↩️ بازگشت به «{prev_name}»")
+        self.theme_undo_banner.show()
+        self._theme_undo_timer.start()
+
+    def _hide_theme_undo_banner(self):
+        if hasattr(self, "_theme_undo_timer"):
+            self._theme_undo_timer.stop()
+        self._undo_prev_theme_id = None
+        if hasattr(self, "theme_undo_banner"):
+            self.theme_undo_banner.hide()
+
+    def _on_theme_undo_clicked(self):
+        prev_id = self._undo_prev_theme_id
+        self._hide_theme_undo_banner()
+        if prev_id:
+            self._on_theme_card_clicked(prev_id, record_undo=False)
+
+    def _on_theme_card_clicked(self, theme_id: str, record_undo: bool = True):
         """Handles selection of a theme palette card with instant, rock-solid switching."""
         try:
             from nemov.utils.theme_manager import ThemeManager
             from nemov.services.branding_service import BrandingService
+
+            prev_id = ThemeManager.get_current_theme_key()
 
             # 1. Update card selection badges immediately
             if hasattr(self, "theme_cards"):
@@ -1532,7 +1717,13 @@ class BackupView(QWidget):
             BrandingService.save_selected_theme_id(theme_id)
             self.branding_changed_signal.emit()
 
-        except Exception as e:
+            # 5. Show brief Undo banner when switching to a distinct theme
+            if record_undo and prev_id and prev_id != theme_id:
+                self._show_theme_undo_banner(prev_id, theme_id)
+            elif not record_undo:
+                self._hide_theme_undo_banner()
+
+        except Exception:
             pass
 
     def load_notification_history(self):

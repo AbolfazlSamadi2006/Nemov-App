@@ -7,7 +7,8 @@ Presents a compact visual card showing palette Persian/English names,
 """
 
 from typing import Dict, Any, List
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath
 from PyQt6.QtWidgets import (
     QFrame, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QSizePolicy
 )
@@ -155,6 +156,146 @@ PALETTES_METADATA: List[Dict[str, Any]] = [
 ]
 
 
+class _MiniAppPreviewWidget(QWidget):
+    """Paints a crisp miniature RTL Nemov desktop UI preview using the palette's real colors."""
+
+    def __init__(self, theme_id: str, palette_data: Dict[str, Any], parent: QWidget = None):
+        super().__init__(parent)
+        self.theme_id = theme_id
+        self.palette_data = palette_data
+        self.setFixedHeight(68)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def _resolve_colors(self) -> Dict[str, str]:
+        fallback = self.palette_data.get("colors", ["#121212", "#1E1E1E", "#8B0000", "#A91D22"])
+        is_dark = bool(self.palette_data.get("is_dark", True))
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            pal = ThemeManager.PALETTES.get(self.theme_id)
+            if pal is not None:
+                return {
+                    "bg_base": pal.bg_base,
+                    "bg_sidebar": pal.bg_sidebar,
+                    "bg_card": pal.bg_card,
+                    "primary": pal.primary,
+                    "border": pal.border_light if pal.is_dark else pal.border,
+                    "text_primary": pal.text_primary,
+                    "text_muted": pal.text_muted,
+                }
+        except Exception:
+            pass
+        return {
+            "bg_base": fallback[0] if len(fallback) > 0 else ("#121212" if is_dark else "#F8FAFC"),
+            "bg_sidebar": fallback[0] if len(fallback) > 0 else ("#161616" if is_dark else "#F1F5F9"),
+            "bg_card": fallback[1] if len(fallback) > 1 else ("#1E1E1E" if is_dark else "#FFFFFF"),
+            "primary": fallback[2] if len(fallback) > 2 else self.palette_data.get("accent", "#8B0000"),
+            "border": "#333333" if is_dark else "#CBD5E1",
+            "text_primary": "#FFFFFF" if is_dark else "#0F172A",
+            "text_muted": "#888888" if is_dark else "#64748B",
+        }
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = float(self.width())
+        h = float(self.height())
+        if w < 20 or h < 20:
+            painter.end()
+            return
+
+        c = self._resolve_colors()
+        bg_base = QColor(c["bg_base"])
+        bg_sidebar = QColor(c["bg_sidebar"])
+        bg_card = QColor(c["bg_card"])
+        primary = QColor(c["primary"])
+        border = QColor(c["border"])
+        text_primary = QColor(c["text_primary"])
+        text_muted = QColor(c["text_muted"])
+
+        outer = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(outer, 7.0, 7.0)
+        painter.setClipPath(clip)
+
+        # Base canvas
+        painter.fillRect(outer, bg_base)
+
+        # Right-docked RTL miniature sidebar (~27% width)
+        sb_w = max(36.0, round(w * 0.27))
+        sb_x = w - sb_w
+        painter.fillRect(QRectF(sb_x, 0.0, sb_w, h), bg_sidebar)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawLine(int(sb_x), 0, int(sb_x), int(h))
+
+        # Sidebar logo accent dot + title line + active nav pill + 3 muted nav bars
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(primary)
+        painter.drawEllipse(QRectF(w - 14.0, 7.0, 7.0, 7.0))
+        title_line = QColor(text_primary)
+        title_line.setAlpha(150)
+        painter.setBrush(title_line)
+        painter.drawRoundedRect(QRectF(sb_x + 6.0, 9.0, max(8.0, sb_w - 23.0), 3.0), 1.5, 1.5)
+
+        # Active nav pill
+        painter.setBrush(primary)
+        painter.drawRoundedRect(QRectF(sb_x + 5.0, 20.0, sb_w - 10.0, 8.0), 3.0, 3.0)
+
+        # Inactive nav rows
+        muted_bar = QColor(text_muted)
+        muted_bar.setAlpha(115)
+        painter.setBrush(muted_bar)
+        for row_y in (33.0, 43.0, 53.0):
+            painter.drawRoundedRect(QRectF(sb_x + 8.0, row_y, sb_w - 13.0, 4.0), 2.0, 2.0)
+
+        # Left main content area
+        pad = 6.0
+        main_w = max(20.0, sb_x - pad * 2)
+
+        # Mini header bar
+        hdr_rect = QRectF(pad, 6.0, main_w, 13.0)
+        painter.setBrush(bg_card)
+        painter.setPen(QPen(border, 0.8))
+        painter.drawRoundedRect(hdr_rect, 3.5, 3.5)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(title_line)
+        painter.drawRoundedRect(QRectF(pad + main_w - min(38.0, main_w * 0.42) - 4.0, 10.5, min(38.0, main_w * 0.42), 3.5), 1.5, 1.5)
+        painter.setBrush(primary)
+        painter.drawRoundedRect(QRectF(pad + 4.0, 9.5, 18.0, 5.5), 2.5, 2.5)
+
+        # Two mini KPI/content cards side-by-side
+        gap = 5.0
+        card_w = (main_w - gap) / 2.0
+        card_y = 24.0
+        card_h = 25.0
+        for i in range(2):
+            cx = pad + i * (card_w + gap)
+            crect = QRectF(cx, card_y, card_w, card_h)
+            painter.setBrush(bg_card)
+            painter.setPen(QPen(border, 0.8))
+            painter.drawRoundedRect(crect, 4.0, 4.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(title_line)
+            painter.drawRoundedRect(QRectF(cx + card_w * 0.32, card_y + 6.0, card_w * 0.56, 3.5), 1.5, 1.5)
+            painter.setBrush(muted_bar)
+            painter.drawRoundedRect(QRectF(cx + card_w * 0.20, card_y + 13.0, card_w * 0.68, 3.0), 1.5, 1.5)
+
+        # Bottom mini CTA button + muted status bar
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(primary)
+        painter.drawRoundedRect(QRectF(pad, 54.0, min(32.0, main_w * 0.34), 8.0), 3.5, 3.5)
+        painter.setBrush(muted_bar)
+        painter.drawRoundedRect(QRectF(pad + main_w * 0.52, 56.5, main_w * 0.46, 3.5), 1.5, 1.5)
+
+        # Crisp outer border stroke
+        painter.setClipping(False)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(outer, 7.0, 7.0)
+        painter.end()
+
+
 class ThemePaletteCard(QFrame):
     """Interactive visual card widget representing a single color theme palette."""
 
@@ -172,8 +313,8 @@ class ThemePaletteCard(QFrame):
         self.is_selected = is_selected
 
         from PyQt6.QtWidgets import QSizePolicy
-        self.setMinimumSize(190, 105)
-        self.setMaximumSize(280, 105)
+        self.setMinimumSize(190, 140)
+        self.setMaximumSize(280, 140)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setObjectName(f"themeCard_{self.theme_id}")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -216,24 +357,10 @@ class ThemePaletteCard(QFrame):
         self.lbl_subtitle = QLabel(self.name_en)
         layout.addWidget(self.lbl_subtitle)
 
-        layout.addStretch(1)
-
-        # Swatches Row: 4 circular preview swatches
-        swatches_layout = QHBoxLayout()
-        swatches_layout.setContentsMargins(0, 2, 0, 2)
-        swatches_layout.setSpacing(8)
-
-        swatch_labels = ["پس‌زمینه", "کارت", "رنگ اصلی", "هاور"]
-        self.swatch_widgets = []
-        for idx, color_hex in enumerate(self.colors[:4]):
-            swatch = QLabel()
-            swatch.setFixedSize(22, 22)
-            swatch.setToolTip(f"{swatch_labels[idx]}: {color_hex}")
-            swatches_layout.addWidget(swatch)
-            self.swatch_widgets.append((swatch, color_hex))
-
-        swatches_layout.addStretch(1)
-        layout.addLayout(swatches_layout)
+        # Miniature Nemov UI Preview
+        self.mini_preview = _MiniAppPreviewWidget(self.theme_id, self.palette_data, self)
+        self.mini_preview.setToolTip(f"{self.name_fa} ({self.name_en})")
+        layout.addWidget(self.mini_preview)
 
     def _on_global_theme_changed(self, theme_key: str = ""):
         """Slot called whenever the global theme changes to live-adapt card styles."""
