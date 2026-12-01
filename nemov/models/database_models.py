@@ -224,6 +224,7 @@ class Exercise(Base):
     description = Column(Text, nullable=True)
     is_custom = Column(Boolean, default=False)
     is_unlisted = Column(Boolean, default=False)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, nullable=True)
 
 class WorkoutPlan(Base):
     __tablename__ = "workout_plans"

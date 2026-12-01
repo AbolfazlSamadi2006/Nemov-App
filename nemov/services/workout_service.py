@@ -1,3 +1,4 @@
+from datetime import datetime
 from sqlalchemy.orm import selectinload
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import (
@@ -76,7 +77,8 @@ class WorkoutService:
                 contraindications=data.get("contraindications"),
                 description=data.get("description"),
                 is_custom=data.get("is_custom", False),
-                is_unlisted=data.get("is_unlisted", False)
+                is_unlisted=data.get("is_unlisted", False),
+                updated_at=datetime.now(),
             )
             session.add(ex)
             session.commit()
@@ -95,6 +97,7 @@ class WorkoutService:
             for key, val in data.items():
                 if hasattr(ex, key):
                     setattr(ex, key, val)
+            ex.updated_at = datetime.now()
             session.commit()
             mark_data_changed()
             return ex

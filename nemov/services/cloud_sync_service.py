@@ -369,12 +369,33 @@ def is_exercise_video_pending(ex: Exercise) -> bool:
     return is_exercise_media_pending(ex)
 
 
-def sync_all_pending_exercise_media(progress_callback=None) -> tuple[int, int, list]:
+def get_pending_sync_ids() -> set[int]:
+    """Returns IDs of all exercises that have a local media file needing cloud sync."""
+    session = get_session()
+    try:
+        exercises = session.query(Exercise).filter(
+            Exercise.media_path.isnot(None),
+            Exercise.media_path != ""
+        ).all()
+        return {ex.id for ex in exercises if is_exercise_media_pending(ex)}
+    except Exception:
+        return set()
+    finally:
+        session.close()
+
+
+def sync_all_pending_exercise_media(
+    progress_callback=None,
+    exercise_ids=None,
+    item_synced_callback=None,
+) -> tuple[int, int, list]:
     """
-    Scans all exercises in the database with a local media file (video or image)
-    that need cloud synchronization, and uploads them to Runflare / ArvanCloud Object Storage.
-    
-    progress_callback(current, total, exercise_name) can be provided.
+    Scans exercises with a local media file needing cloud synchronization (optionally
+    scoped to `exercise_ids`) and uploads them to Runflare / ArvanCloud Object Storage.
+
+    progress_callback(current, total, exercise_name) fires before each item.
+    item_synced_callback(exercise_id, exercise_name, remaining_global, remaining_batch)
+    fires right after each item commits cleanly so UI counters can decrement one-by-one.
     Returns: (success_count, fail_count, list_of_errors)
     """
     session = get_session()
@@ -384,11 +405,20 @@ def sync_all_pending_exercise_media(progress_callback=None) -> tuple[int, int, l
             Exercise.media_path != ""
         ).all()
 
-        pending_exercises = [ex for ex in all_exercises if is_exercise_media_pending(ex)]
+        all_pending = [ex for ex in all_exercises if is_exercise_media_pending(ex)]
+        remaining_global = len(all_pending)
+
+        if exercise_ids is not None:
+            target_set = set(exercise_ids)
+            pending_exercises = [ex for ex in all_pending if ex.id in target_set]
+        else:
+            pending_exercises = all_pending
+
         total = len(pending_exercises)
         if total == 0:
             return 0, 0, []
 
+        remaining_batch = total
         success_count = 0
         fail_count = 0
         errors = []
@@ -411,6 +441,10 @@ def sync_all_pending_exercise_media(progress_callback=None) -> tuple[int, int, l
                 session.commit()
                 mark_data_changed()
                 success_count += 1
+                remaining_global = max(0, remaining_global - 1)
+                remaining_batch = max(0, remaining_batch - 1)
+                if item_synced_callback:
+                    item_synced_callback(ex.id, ex.name_fa, remaining_global, remaining_batch)
             else:
                 fail_count += 1
                 errors.append(f"خطا در آپلود حرکت «{ex.name_fa}»: {res_url}")
@@ -420,26 +454,24 @@ def sync_all_pending_exercise_media(progress_callback=None) -> tuple[int, int, l
         session.close()
 
 
-def sync_all_pending_exercise_videos(progress_callback=None) -> tuple[int, int, list]:
+def sync_all_pending_exercise_videos(
+    progress_callback=None,
+    exercise_ids=None,
+    item_synced_callback=None,
+) -> tuple[int, int, list]:
     """Backward compatibility alias for sync_all_pending_exercise_media."""
-    return sync_all_pending_exercise_media(progress_callback=progress_callback)
+    return sync_all_pending_exercise_media(
+        progress_callback=progress_callback,
+        exercise_ids=exercise_ids,
+        item_synced_callback=item_synced_callback,
+    )
 
 
 def get_pending_sync_count() -> int:
     """
     Returns the count of exercises that have a local media file (video or image) needing cloud sync.
     """
-    session = get_session()
-    try:
-        exercises = session.query(Exercise).filter(
-            Exercise.media_path.isnot(None),
-            Exercise.media_path != ""
-        ).all()
-        return sum(1 for ex in exercises if is_exercise_media_pending(ex))
-    except Exception:
-        return 0
-    finally:
-        session.close()
+    return len(get_pending_sync_ids())
 
 
 def check_internet_connection(timeout: float = 3.0) -> bool:

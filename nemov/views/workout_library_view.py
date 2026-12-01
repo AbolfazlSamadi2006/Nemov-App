@@ -1,9 +1,10 @@
+from datetime import datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QMessageBox, QTextEdit, QFileDialog, QCheckBox, QFrame, QScrollArea,
     QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QAbstractItemView
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QRect, QModelIndex, QEvent
-from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent
+from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent, QPen
 from nemov.services.workout_service import WorkoutService
 from nemov.views.components.media_viewer_dialog import MediaViewerDialog
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
@@ -43,14 +44,34 @@ class OperationsDelegate(QStyledItemDelegate):
         media_rect, edit_rect, del_rect = self._get_button_rects(option.rect)
         r = index.row()
 
-        # 1. Media
+        # 1. Media (3 clean visual states: pending blue border, synced/local normal, no-media subtle dimmed)
         pal = ThemeManager.get_current_palette()
-        has_cloud = index.data(Qt.ItemDataRole.UserRole + 1)
-        media_bg = QColor(pal.btn_sec_hover) if (self.hover_row == r and self.hover_btn == 1) else QColor(pal.btn_sec_bg)
-        painter.setPen(QColor(pal.btn_sec_border))
+        has_cloud = bool(index.data(Qt.ItemDataRole.UserRole + 1))
+        is_pending = bool(index.data(Qt.ItemDataRole.UserRole + 2))
+        has_media_role = index.data(Qt.ItemDataRole.UserRole + 3)
+        has_media = bool(has_media_role) if has_media_role is not None else bool(
+            has_cloud or getattr(ex, "video_url", None) or getattr(ex, "media_path", None)
+        )
+        is_hover = (self.hover_row == r and self.hover_btn == 1)
+
+        if is_pending:
+            b_bg, b_fg, b_bd, b_hv = ThemeManager.get_tone_colors("blue", pal)
+            media_bg = QColor(b_hv if is_hover else b_bg)
+            media_border = QPen(QColor("#3B82F6" if pal.is_dark else b_bd), 1.6)
+            media_fg = QColor("#FFFFFF" if is_hover else b_fg)
+        elif has_media or has_cloud:
+            media_bg = QColor(pal.btn_sec_hover) if is_hover else QColor(pal.btn_sec_bg)
+            media_border = QPen(QColor(pal.btn_sec_border), 1.0)
+            media_fg = QColor(pal.btn_sec_text)
+        else:
+            media_bg = QColor(pal.btn_sec_hover) if is_hover else QColor(pal.bg_surface)
+            media_border = QPen(QColor(pal.border), 1.0)
+            media_fg = QColor(pal.text_secondary if is_hover else pal.text_muted)
+
+        painter.setPen(media_border)
         painter.setBrush(media_bg)
         painter.drawRoundedRect(media_rect, 6, 6)
-        painter.setPen(QColor(pal.btn_sec_text))
+        painter.setPen(media_fg)
         painter.drawText(media_rect, Qt.AlignmentFlag.AlignCenter, "🎬 رسانه ☁️" if has_cloud else "🎬 رسانه")
 
         # 2. Edit
@@ -769,16 +790,29 @@ class ExerciseFormDialog(QDialog):
         super().closeEvent(event)
 class CloudVideoSyncWorker(QThread):
     progress_updated = pyqtSignal(int, int, str)
+    item_synced = pyqtSignal(int, str, int, int)  # (exercise_id, name, remaining_global, remaining_batch)
     sync_finished = pyqtSignal(int, int, list)
     sync_error = pyqtSignal(str)
+
+    def __init__(self, parent=None, exercise_ids=None):
+        super().__init__(parent)
+        self.exercise_ids = list(exercise_ids) if exercise_ids is not None else None
 
     def run(self):
         try:
             from nemov.services.cloud_sync_service import sync_all_pending_exercise_videos
+
             def on_progress(current, total, name):
                 self.progress_updated.emit(current, total, name)
 
-            success_count, fail_count, errors = sync_all_pending_exercise_videos(progress_callback=on_progress)
+            def on_item_synced(ex_id, name, remaining_global, remaining_batch):
+                self.item_synced.emit(ex_id, name, remaining_global, remaining_batch)
+
+            success_count, fail_count, errors = sync_all_pending_exercise_videos(
+                progress_callback=on_progress,
+                exercise_ids=self.exercise_ids,
+                item_synced_callback=on_item_synced,
+            )
             self.sync_finished.emit(success_count, fail_count, errors)
         except Exception as e:
             self.sync_error.emit(str(e))
@@ -792,6 +826,9 @@ class WorkoutLibraryView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.sync_worker = None
+        self._pending_sync_ids: set[int] = set()
+        self._active_sync_is_selective = False
+        self._active_sync_total_batch = 0
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.init_ui()
         self._apply_theme_style()
@@ -855,6 +892,27 @@ class WorkoutLibraryView(QWidget):
             """)
         if hasattr(self, "btn_bulk_delete"):
             self.btn_bulk_delete.setStyleSheet(ThemeManager.get_bulk_delete_qss(pal))
+        if hasattr(self, "btn_bulk_sync"):
+            self.btn_bulk_sync.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {b_bg};
+                    color: {b_fg};
+                    font-weight: bold;
+                    border: 1px solid {b_bd};
+                    border-radius: 6px;
+                    padding: 4px 12px;
+                    font-size: 12px;
+                }}
+                QPushButton:hover {{
+                    background-color: {b_hv};
+                    color: #FFFFFF;
+                }}
+                QPushButton:disabled {{
+                    background-color: {pal.btn_sec_bg};
+                    color: {pal.text_muted};
+                    border: 1px solid {pal.btn_sec_border};
+                }}
+            """)
         if hasattr(self, "anat_filter_frame"):
             self.anat_filter_frame.setStyleSheet(f"""
                 QFrame#anatFilterCard {{
@@ -975,6 +1033,15 @@ class WorkoutLibraryView(QWidget):
         self.combo_muscle.addItem("شکم و مرکز بدن (کلی)", "abs")
         self.combo_muscle.currentIndexChanged.connect(self._on_filter_muscle_combo_changed)
 
+        self.combo_sort_filter = QComboBox()
+        self.combo_sort_filter.addItem("الفبایی (آ تا ی)", "alpha")
+        self.combo_sort_filter.addItem("جدیدترین تغییرات", "recent")
+        self.combo_sort_filter.addItem("☁️ در انتظار همگام‌سازی", "pending")
+        self.combo_sort_filter.addItem("🎬 دارای رسانه", "has_media")
+        self.combo_sort_filter.addItem("📵 بدون رسانه", "no_media")
+        self.combo_sort_filter.setMinimumWidth(148)
+        self.combo_sort_filter.currentIndexChanged.connect(lambda: self.load_exercises())
+
         self.btn_toggle_mannequin = QPushButton("🧍 مخفی‌سازی آدمک آناتومی")
         self.btn_toggle_mannequin.setCheckable(True)
         self.btn_toggle_mannequin.setChecked(True)
@@ -986,21 +1053,9 @@ class WorkoutLibraryView(QWidget):
         controls.addWidget(self.txt_search, 1)
         controls.addWidget(QLabel("عضله هدف:"))
         controls.addWidget(self.combo_muscle)
+        controls.addWidget(QLabel("نمایش:"))
+        controls.addWidget(self.combo_sort_filter)
         controls.addWidget(self.btn_toggle_mannequin)
-
-        self.chk_select_all = QCheckBox("انتخاب همه")
-        self.chk_select_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chk_select_all.toggled.connect(self.toggle_select_all)
-
-        self.btn_bulk_delete = QPushButton("🗑️ حذف انتخاب‌شده‌ها")
-        self.btn_bulk_delete.setFixedHeight(32)
-        self.btn_bulk_delete.setEnabled(False)
-        self.btn_bulk_delete.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_bulk_delete.clicked.connect(self.bulk_delete_exercises)
-
-        controls.addSpacing(10)
-        controls.addWidget(self.chk_select_all)
-        controls.addWidget(self.btn_bulk_delete)
         layout.addLayout(controls)
 
         # Anatomy Filter Card Frame (Visual Mannequin above table)
@@ -1048,6 +1103,33 @@ class WorkoutLibraryView(QWidget):
         anat_layout.addWidget(self.anat_selector)
 
         layout.addWidget(self.anat_filter_frame)
+
+        # Selection & Batch Action Strip directly above the table
+        action_bar = QHBoxLayout()
+        action_bar.setContentsMargins(2, 0, 2, 0)
+        action_bar.setSpacing(10)
+
+        self.chk_select_all = QCheckBox("انتخاب همه")
+        self.chk_select_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_select_all.toggled.connect(self.toggle_select_all)
+
+        self.btn_bulk_sync = QPushButton("☁️ همگام‌سازی انتخاب‌شده‌ها")
+        self.btn_bulk_sync.setFixedHeight(30)
+        self.btn_bulk_sync.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_bulk_sync.clicked.connect(self.sync_selected_videos_to_cloud)
+        self.btn_bulk_sync.hide()
+
+        self.btn_bulk_delete = QPushButton("🗑️ حذف انتخاب‌شده‌ها")
+        self.btn_bulk_delete.setFixedHeight(30)
+        self.btn_bulk_delete.setEnabled(False)
+        self.btn_bulk_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_bulk_delete.clicked.connect(self.bulk_delete_exercises)
+
+        action_bar.addWidget(self.chk_select_all)
+        action_bar.addWidget(self.btn_bulk_sync)
+        action_bar.addWidget(self.btn_bulk_delete)
+        action_bar.addStretch(1)
+        layout.addLayout(action_bar)
 
         # Exercises Table
         self.table = QTableWidget()
@@ -1121,6 +1203,45 @@ class WorkoutLibraryView(QWidget):
     def clear_anatomy_filter(self):
         self.anat_selector.clear_selection(emit_signal=True)
 
+    @staticmethod
+    def _to_persian_num(val: int) -> str:
+        return str(val).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+    @staticmethod
+    def _has_exercise_media(ex) -> bool:
+        return bool(
+            (getattr(ex, "video_cloud_url", None) or "").strip()
+            or (getattr(ex, "video_url", None) or "").strip()
+            or (getattr(ex, "media_path", None) or "").strip()
+        )
+
+    def _refresh_pending_sync_cache(self):
+        from nemov.services.cloud_sync_service import get_pending_sync_count, get_pending_sync_ids
+        if get_pending_sync_count() <= 0:
+            self._pending_sync_ids = set()
+        else:
+            self._pending_sync_ids = get_pending_sync_ids()
+
+    def show_pending_media_filter(self):
+        """Resets search/muscle filters and shows only pending media sync exercises."""
+        if hasattr(self, "txt_search"):
+            self.txt_search.blockSignals(True)
+            self.txt_search.clear()
+            self.txt_search.blockSignals(False)
+        if hasattr(self, "combo_muscle"):
+            self.combo_muscle.blockSignals(True)
+            self.combo_muscle.setCurrentIndex(0)
+            self.combo_muscle.blockSignals(False)
+        if hasattr(self, "anat_selector"):
+            self.anat_selector.clear_selection(emit_signal=False)
+        if hasattr(self, "combo_sort_filter"):
+            idx = self.combo_sort_filter.findData("pending")
+            if idx >= 0:
+                self.combo_sort_filter.blockSignals(True)
+                self.combo_sort_filter.setCurrentIndex(idx)
+                self.combo_sort_filter.blockSignals(False)
+        self.load_exercises(force=True)
+
     def load_exercises(self, force: bool = False):
         if hasattr(self, "search_timer") and self.search_timer.isActive():
             self.search_timer.stop()
@@ -1128,18 +1249,37 @@ class WorkoutLibraryView(QWidget):
         if not hasattr(self, "_exercises_filter_cache"):
             self._exercises_filter_cache = {}
 
+        if force or not hasattr(self, "_sync_state_initialized"):
+            self._refresh_pending_sync_cache()
+
         search_query = self.txt_search.text().strip()
         muscle = self.combo_muscle.currentData()
-        current_filter = (search_query, muscle)
+        sort_mode = self.combo_sort_filter.currentData() if hasattr(self, "combo_sort_filter") else "alpha"
+        current_filter = (search_query, muscle, sort_mode)
         if not force and getattr(self, "_last_loaded_filter", None) == current_filter:
             return
         self._last_loaded_filter = current_filter
 
-        if not force and current_filter in self._exercises_filter_cache:
-            exercises = self._exercises_filter_cache[current_filter]
+        base_filter = (search_query, muscle)
+        if not force and base_filter in self._exercises_filter_cache:
+            exercises = list(self._exercises_filter_cache[base_filter])
         else:
             exercises = WorkoutService.get_all_exercises(muscle_group=muscle, search_query=search_query)
-            self._exercises_filter_cache[current_filter] = exercises
+            self._exercises_filter_cache[base_filter] = exercises
+            exercises = list(exercises)
+
+        pending_ids = getattr(self, "_pending_sync_ids", set())
+        if sort_mode == "pending":
+            exercises = [e for e in exercises if e.id in pending_ids]
+        elif sort_mode == "has_media":
+            exercises = [e for e in exercises if self._has_exercise_media(e)]
+        elif sort_mode == "no_media":
+            exercises = [e for e in exercises if not self._has_exercise_media(e)]
+        elif sort_mode == "recent":
+            exercises.sort(
+                key=lambda e: (getattr(e, "updated_at", None) or datetime.min, e.id or 0),
+                reverse=True,
+            )
 
         total_count = len(exercises)
         cur_muscle_name = self.combo_muscle.currentText()
@@ -1166,6 +1306,8 @@ class WorkoutLibraryView(QWidget):
         self.chk_select_all.blockSignals(False)
         self.btn_bulk_delete.setText("🗑️ حذف انتخاب‌شده‌ها")
         self.btn_bulk_delete.setEnabled(False)
+        if hasattr(self, "btn_bulk_sync") and not (self.sync_worker and self.sync_worker.isRunning()):
+            self.btn_bulk_sync.hide()
 
         n = len(exercises)
         self.table.setUpdatesEnabled(False)
@@ -1280,6 +1422,8 @@ class WorkoutLibraryView(QWidget):
                 self.table.setItem(row, 7, it7)
             it7.setData(Qt.ItemDataRole.UserRole, ex)
             it7.setData(Qt.ItemDataRole.UserRole + 1, bool(getattr(ex, "video_cloud_url", None)))
+            it7.setData(Qt.ItemDataRole.UserRole + 2, ex.id in pending_ids)
+            it7.setData(Qt.ItemDataRole.UserRole + 3, self._has_exercise_media(ex))
 
         self.table.setUpdatesEnabled(True)
 
@@ -1293,13 +1437,24 @@ class WorkoutLibraryView(QWidget):
         self._sync_state_initialized = False
         self.load_exercises(force=True)
 
+    def _update_pending_filter_label(self, pending_count: int):
+        if not hasattr(self, "combo_sort_filter"):
+            return
+        idx = self.combo_sort_filter.findData("pending")
+        if idx >= 0:
+            if pending_count > 0:
+                self.combo_sort_filter.setItemText(idx, f"☁️ در انتظار همگام‌سازی ({self._to_persian_num(pending_count)})")
+            else:
+                self.combo_sort_filter.setItemText(idx, "☁️ در انتظار همگام‌سازی")
+
     def update_sync_button_state(self):
         if not hasattr(self, "btn_cloud_sync"):
             return
-        from nemov.services.cloud_sync_service import get_pending_sync_count
-        pending_count = get_pending_sync_count()
+        self._refresh_pending_sync_cache()
+        pending_count = len(self._pending_sync_ids)
+        self._update_pending_filter_label(pending_count)
         if pending_count > 0:
-            fa_count = str(pending_count).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+            fa_count = self._to_persian_num(pending_count)
             self.btn_cloud_sync.setText(f"☁️ همگام‌سازی رسانه‌ها ({fa_count} جدید)")
             self.btn_cloud_sync.setToolTip(f"{fa_count} رسانه محلی (فیلم یا عکس) هنوز در سرور آپلود نشده است. برای همگام‌سازی کلیک کنید.")
             self.btn_cloud_sync.setEnabled(True)
@@ -1307,6 +1462,7 @@ class WorkoutLibraryView(QWidget):
             self.btn_cloud_sync.setText("☁️ تمام رسانه‌ها همگام هستند")
             self.btn_cloud_sync.setToolTip("تمام ویدیوها و تصاویر موجود در برنامه در سرور همگام‌سازی شده‌اند.")
             self.btn_cloud_sync.setEnabled(False)
+        self.on_row_checkbox_toggled()
 
     def toggle_select_all(self, checked):
         for r in range(self.table.rowCount()):
@@ -1320,19 +1476,31 @@ class WorkoutLibraryView(QWidget):
         self.on_row_checkbox_toggled()
 
     def on_row_checkbox_toggled(self):
-        count = len(self.get_selected_exercise_ids())
+        selected_ids = self.get_selected_exercise_ids()
+        count = len(selected_ids)
         total = self.table.rowCount()
         self.chk_select_all.blockSignals(True)
         self.chk_select_all.setChecked(count == total if total > 0 else False)
         self.chk_select_all.blockSignals(False)
 
         if count > 0:
-            fa_num = str(count).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+            fa_num = self._to_persian_num(count)
             self.btn_bulk_delete.setText(f"🗑️ حذف انتخاب‌شده‌ها ({fa_num})")
             self.btn_bulk_delete.setEnabled(True)
         else:
             self.btn_bulk_delete.setText("🗑️ حذف انتخاب‌شده‌ها")
             self.btn_bulk_delete.setEnabled(False)
+
+        if hasattr(self, "btn_bulk_sync") and not (self.sync_worker and self.sync_worker.isRunning()):
+            pending_ids = getattr(self, "_pending_sync_ids", set())
+            selected_pending = [eid for eid in selected_ids if eid in pending_ids]
+            if selected_pending:
+                fa_sync = self._to_persian_num(len(selected_pending))
+                self.btn_bulk_sync.setText(f"☁️ همگام‌سازی انتخاب‌شده‌ها ({fa_sync})")
+                self.btn_bulk_sync.setEnabled(True)
+                self.btn_bulk_sync.show()
+            else:
+                self.btn_bulk_sync.hide()
 
     def get_selected_exercise_ids(self):
         selected_ids = []
@@ -1442,18 +1610,8 @@ class WorkoutLibraryView(QWidget):
             QMessageBox.information(self, "همگام‌سازی", "عملیات همگام‌سازی رسانه‌ها در پس‌زمینه در حال اجراست.")
             return
 
-        # 2. Check internet connectivity first
-        if not check_internet_connection():
-            QMessageBox.warning(
-                self,
-                "عدم اتصال به اینترنت",
-                "❌ دستگاه شما به اینترنت متصل نیست!\n\n"
-                "برای آپلود و همگام‌سازی ویدیوها و تصاویر در سرور، لطفاً ابتدا اتصال اینترنت خود را بررسی نمایید.\n"
-                "پس از برقراری ارتباط اینترنت، مجدداً روی این دکمه کلیک کنید تا عملیات همگام‌سازی بدون مشکل انجام شود."
-            )
-            return
-
-        # 3. Check pending sync count
+        # 2. Check pending sync count before requiring internet so coach can inspect pending rows offline
+        self._refresh_pending_sync_cache()
         pending_count = get_pending_sync_count()
         if pending_count == 0:
             QMessageBox.information(
@@ -1464,37 +1622,128 @@ class WorkoutLibraryView(QWidget):
             self.update_sync_button_state()
             return
 
-        fa_count = str(pending_count).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
-        reply = QMessageBox.question(
-            self, "همگام‌سازی رسانه‌ها در سرور",
+        fa_count = self._to_persian_num(pending_count)
+        box = QMessageBox(self)
+        box.setWindowTitle("همگام‌سازی رسانه‌ها در سرور")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(
             f"تعداد {fa_count} رسانه جدید (ویدیو یا تصویر) جهت آپلود در سرور آماده است.\n\n"
-            "آیا مایلید عملیات آپلود و همگام‌سازی آنلاین آغاز شود؟",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
+            "می‌توانید همین الان همگام‌سازی را شروع کنید یا ابتدا آن‌ها را در جدول ببینید:"
         )
-        if reply != QMessageBox.StandardButton.Yes:
+        btn_start = box.addButton("☁️ شروع همگام‌سازی همه", QMessageBox.ButtonRole.AcceptRole)
+        btn_view = box.addButton(f"👁️ مشاهده رسانه‌های در انتظار ({fa_count})", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("انصراف", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_start)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == btn_view:
+            self.show_pending_media_filter()
+            return
+        if clicked != btn_start:
             return
 
-        # Set button state to syncing (non-blocking)
+        if not check_internet_connection():
+            QMessageBox.warning(
+                self,
+                "عدم اتصال به اینترنت",
+                "❌ دستگاه شما به اینترنت متصل نیست!\n\n"
+                "برای آپلود و همگام‌سازی ویدیوها و تصاویر در سرور، لطفاً ابتدا اتصال اینترنت خود را بررسی نمایید.\n"
+                "پس از برقراری ارتباط اینترنت، مجدداً روی این دکمه کلیک کنید تا عملیات همگام‌سازی بدون مشکل انجام شود."
+            )
+            return
+
+        self._launch_cloud_sync(exercise_ids=None, total_global=pending_count)
+
+    def sync_selected_videos_to_cloud(self):
+        from nemov.services.cloud_sync_service import check_internet_connection
+
+        if self.sync_worker and self.sync_worker.isRunning():
+            QMessageBox.information(self, "همگام‌سازی", "عملیات همگام‌سازی رسانه‌ها در پس‌زمینه در حال اجراست.")
+            return
+
+        self._refresh_pending_sync_cache()
+        selected_ids = self.get_selected_exercise_ids()
+        selected_pending = [eid for eid in selected_ids if eid in self._pending_sync_ids]
+        if not selected_pending:
+            QMessageBox.information(self, "همگام‌سازی", "هیچ حرکتِ در انتظار همگام‌سازی در بین موارد انتخاب‌شده نیست.")
+            self.on_row_checkbox_toggled()
+            return
+
+        if not check_internet_connection():
+            QMessageBox.warning(
+                self,
+                "عدم اتصال به اینترنت",
+                "❌ دستگاه شما به اینترنت متصل نیست!\n\n"
+                "برای آپلود رسانه‌های انتخاب‌شده در سرور، لطفاً ابتدا اتصال اینترنت خود را بررسی نمایید."
+            )
+            return
+
+        self._launch_cloud_sync(exercise_ids=selected_pending, total_global=len(self._pending_sync_ids))
+
+    def _launch_cloud_sync(self, exercise_ids=None, total_global: int = 0):
+        self._active_sync_is_selective = exercise_ids is not None
+        batch_total = len(exercise_ids) if exercise_ids is not None else total_global
+        self._active_sync_total_batch = batch_total
+
+        fa_global = self._to_persian_num(total_global)
         self.btn_cloud_sync.setEnabled(False)
-        self.btn_cloud_sync.setText("☁️ در حال همگام‌سازی...")
+        self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی... ({fa_global} جدید)")
 
-        # Initialize sidebar progress bar immediately
-        self.cloud_sync_progress.emit(pending_count, pending_count)
+        if self._active_sync_is_selective and hasattr(self, "btn_bulk_sync"):
+            self.btn_bulk_sync.setEnabled(False)
+            self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(batch_total)})...")
+            self.btn_bulk_sync.show()
 
-        # Launch background worker
-        self.sync_worker = CloudVideoSyncWorker(self)
+        self.cloud_sync_progress.emit(batch_total, batch_total)
+
+        self.sync_worker = CloudVideoSyncWorker(self, exercise_ids=exercise_ids)
         self.sync_worker.progress_updated.connect(self._on_sync_progress_update)
+        self.sync_worker.item_synced.connect(self._on_sync_item_completed)
         self.sync_worker.sync_finished.connect(self._on_sync_worker_finished)
         self.sync_worker.sync_error.connect(self._on_sync_worker_error)
         self.sync_worker.start()
+
+    def _on_sync_item_completed(self, exercise_id: int, _name: str, remaining_global: int, remaining_batch: int):
+        """Updates counters, table row media badge, and filter counts one-by-one as each upload finishes."""
+        self._pending_sync_ids.discard(exercise_id)
+
+        if remaining_global > 0:
+            fa_glob = self._to_persian_num(remaining_global)
+            self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی... ({fa_glob} باقی‌مانده)")
+        else:
+            self.btn_cloud_sync.setText("☁️ تمام رسانه‌ها همگام شدند")
+        self._update_pending_filter_label(remaining_global)
+
+        if self._active_sync_is_selective and hasattr(self, "btn_bulk_sync"):
+            if remaining_batch > 0:
+                self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(remaining_batch)})...")
+            else:
+                self.btn_bulk_sync.setText("✅ همگام‌سازی انتخابی تکمیل شد")
+
+        for r in range(self.table.rowCount()):
+            cell_w = self.table.cellWidget(r, 0)
+            chk = cell_w.findChild(QCheckBox) if cell_w else None
+            if chk and chk.property("item_id") == exercise_id:
+                chk.blockSignals(True)
+                chk.setChecked(False)
+                chk.blockSignals(False)
+                it7 = self.table.item(r, 7)
+                if it7:
+                    it7.setData(Qt.ItemDataRole.UserRole + 1, True)
+                    it7.setData(Qt.ItemDataRole.UserRole + 2, False)
+                    it7.setData(Qt.ItemDataRole.UserRole + 3, True)
+        self.table.viewport().update()
 
     def _on_sync_progress_update(self, current: int, total: int, name: str):
         remaining = max(1, total - current + 1)
         self.cloud_sync_progress.emit(remaining, total)
 
     def _on_sync_worker_finished(self, success_count: int, fail_count: int, errors: list):
+        self._active_sync_is_selective = False
         self.reload_exercises()
+        if hasattr(self, "btn_bulk_sync"):
+            self.btn_bulk_sync.hide()
         self.cloud_sync_finished.emit(success_count, fail_count)
         if errors and fail_count > 0:
             QMessageBox.warning(
@@ -1505,14 +1754,17 @@ class WorkoutLibraryView(QWidget):
                 f"خطاها:\n" + "\n".join(errors[:4])
             )
         elif success_count > 0:
-            fa_count = str(success_count).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+            fa_count = self._to_persian_num(success_count)
             QMessageBox.information(
                 self, "همگام‌سازی موفق",
                 f"✅ تعداد {fa_count} رسانه آموزشی (فیلم یا عکس) با موفقیت در سرور آپلود شد و لینک‌های آنلاین به‌روزرسانی شدند."
             )
 
     def _on_sync_worker_error(self, err_msg: str):
+        self._active_sync_is_selective = False
         self.reload_exercises()
+        if hasattr(self, "btn_bulk_sync"):
+            self.btn_bulk_sync.hide()
         self.cloud_sync_finished.emit(0, 1)
         QMessageBox.critical(self, "خطا در همگام‌سازی", f"خطایی در حین ارسال اطلاعات رخ داد: {err_msg}")
 

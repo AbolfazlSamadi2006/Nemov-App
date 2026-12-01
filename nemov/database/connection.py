@@ -130,6 +130,8 @@ def check_and_migrate_db():
                 conn.execute(text("ALTER TABLE exercises ADD COLUMN is_custom BOOLEAN DEFAULT 0;"))
             if "is_unlisted" not in ex_columns:
                 conn.execute(text("ALTER TABLE exercises ADD COLUMN is_unlisted BOOLEAN DEFAULT 0;"))
+            if "updated_at" not in ex_columns:
+                conn.execute(text("ALTER TABLE exercises ADD COLUMN updated_at DATETIME;"))
             conn.commit()
 
     if "food_items" in inspector.get_table_names():
