@@ -80,6 +80,7 @@ class BackupView(QWidget):
 
     def _on_theme_changed(self, _theme_key: str):
         self._apply_theme_style()
+        QTimer.singleShot(0, self._relayout_theme_grids)
 
     def _apply_progress_theme(self, pal=None):
         if pal is None:
@@ -304,10 +305,16 @@ class BackupView(QWidget):
         super().showEvent(event)
         self.load_all_data()
         self._relayout_theme_grids()
+        QTimer.singleShot(0, self._relayout_theme_grids)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._relayout_theme_grids()
+
+    def _on_tab_changed(self, _index: int):
+        if hasattr(self, "tabs") and hasattr(self, "tab_appearance") and self.tabs.currentWidget() is self.tab_appearance:
+            self._relayout_theme_grids()
+            QTimer.singleShot(0, self._relayout_theme_grids)
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -357,6 +364,7 @@ class BackupView(QWidget):
         self.tabs.addTab(self.tab_backup, "💾  مرکز پشتیبان‌گیری و بازگردانی دیتابیس")
         self.tabs.addTab(self.tab_logs_notifs, "🔔  تاریخچه اعلانات و لاگ‌های سیستم")
         self.tabs.addTab(self.tab_appearance, "🎨  تنظیمات ظاهری و برندینگ باشگاه")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         main_layout.addWidget(self.tabs, 1)
 
@@ -530,7 +538,7 @@ class BackupView(QWidget):
             self.grid_light.addWidget(card, idx // 4, idx % 4)
 
         layout_theme.addLayout(self.grid_light)
-        self._theme_grid_cols = 4
+        self._theme_grid_cols = None
         self._relayout_theme_grids()
 
         layout.addWidget(theme_box)
@@ -545,12 +553,24 @@ class BackupView(QWidget):
             return
         avail_w = 0
         try:
-            if hasattr(self, "tab_appearance") and self.tab_appearance.viewport():
+            if (
+                hasattr(self, "tab_appearance")
+                and getattr(self, "tabs", None) is not None
+                and self.tabs.currentWidget() is self.tab_appearance
+                and self.tab_appearance.isVisible()
+                and self.tab_appearance.viewport()
+            ):
                 avail_w = self.tab_appearance.viewport().width() - 96
+            elif hasattr(self, "tabs") and self.tabs.isVisible() and self.tabs.width() > 200:
+                avail_w = self.tabs.width() - 110
+            elif self.isVisible() and self.width() > 200:
+                avail_w = self.width() - 120
+            else:
+                avail_w = 900
         except Exception:
-            avail_w = 0
+            avail_w = 900
         if avail_w <= 200:
-            avail_w = max(780, self.width() - 120)
+            avail_w = max(780, self.width() - 120) if self.isVisible() else 900
 
         if avail_w >= 1350:
             cols = max(5, min(6, avail_w // 220))
@@ -567,6 +587,9 @@ class BackupView(QWidget):
             while grid.count():
                 grid.takeAt(0)
             row_cols = min(cols, len(cards)) if cols > 4 else cols
+            for c in range(8):
+                grid.setColumnStretch(c, 1 if c < row_cols else 0)
+                grid.setColumnMinimumWidth(c, 0)
             for idx, card in enumerate(cards):
                 grid.addWidget(card, idx // row_cols, idx % row_cols)
 
