@@ -1563,8 +1563,28 @@ class BackupView(QWidget):
                     self.lbl_logo_preview.setText("🖼️")
             else:
                 self.lbl_logo_preview.setText("🖼️")
+            self._refresh_logo_theme_recommendation(custom_logo=custom_logo, active_logo=active_logo)
         except Exception:
             pass
+
+    def _refresh_logo_theme_recommendation(self, custom_logo: str = "", active_logo: str = ""):
+        """Marks the closest theme card matching the uploaded custom club logo's dominant color."""
+        if not hasattr(self, "theme_cards") or not self.theme_cards:
+            return
+        matched_id = None
+        try:
+            if custom_logo and active_logo and os.path.exists(active_logo):
+                from nemov.utils.color_utils import extract_dominant_brand_color, find_closest_theme_for_color
+                dom_hex = extract_dominant_brand_color(active_logo)
+                if dom_hex:
+                    is_dark_mode = bool(ThemeManager.get_current_palette().is_dark)
+                    matched_id = find_closest_theme_for_color(dom_hex, is_dark=is_dark_mode)
+        except Exception:
+            matched_id = None
+
+        for cid, card in self.theme_cards.items():
+            if hasattr(card, "set_logo_match"):
+                card.set_logo_match(cid == matched_id)
 
     def save_club_info_action(self):
         """Saves club name, phone, and address into database."""

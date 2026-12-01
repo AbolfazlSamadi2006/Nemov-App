@@ -352,6 +352,7 @@ class ThemePaletteCard(QFrame):
         self.accent_color = palette_data.get("accent", "#8B0000")
         self.is_dark = palette_data.get("is_dark", True)
         self.is_selected = is_selected
+        self.is_logo_matched = False
 
         from PyQt6.QtWidgets import QSizePolicy
         self.setMinimumSize(190, 140)
@@ -394,12 +395,18 @@ class ThemePaletteCard(QFrame):
         header_layout.addWidget(self.badge_selected)
         layout.addLayout(header_layout)
 
-        # Subtitle Row: English Name + optional Day Pair Picker for Dark Cards
+        # Subtitle Row: optional Logo Match pill + English Name + optional Day Pair Picker
         sub_row = QHBoxLayout()
         sub_row.setContentsMargins(0, 0, 0, 0)
         sub_row.setSpacing(4)
 
+        self.lbl_logo_match = QLabel("✨ هماهنگ با لوگوی شما")
+        self.lbl_logo_match.setObjectName(f"themeLogoMatch_{self.theme_id}")
+        self.lbl_logo_match.setVisible(False)
+        sub_row.addWidget(self.lbl_logo_match, 0)
+
         self.lbl_subtitle = QLabel(self.name_en)
+        self.lbl_subtitle.setMinimumWidth(0)
         sub_row.addWidget(self.lbl_subtitle, 1)
 
         self.btn_pair_picker = None
@@ -521,7 +528,19 @@ class ThemePaletteCard(QFrame):
                 if hasattr(self, "badge_selected"):
                     self.badge_selected.setVisible(False)
 
-            # Swatch outlines for dark mode
+            if hasattr(self, "lbl_logo_match"):
+                self.lbl_logo_match.setStyleSheet("""
+                    QLabel {
+                        background-color: rgba(16, 185, 129, 0.16);
+                        color: #34D399;
+                        border: 1px solid rgba(52, 211, 153, 0.45);
+                        border-radius: 6px;
+                        padding: 1px 6px;
+                        font-size: 9px;
+                        font-weight: bold;
+                    }
+                """)
+                self.lbl_logo_match.setVisible(self.is_logo_matched)
             if hasattr(self, "swatch_widgets"):
                 for swatch, color_hex in self.swatch_widgets:
                     swatch.setStyleSheet(f"""
@@ -610,9 +629,30 @@ class ThemePaletteCard(QFrame):
                         }}
                     """)
 
+            if hasattr(self, "lbl_logo_match"):
+                self.lbl_logo_match.setStyleSheet("""
+                    QLabel {
+                        background-color: #ECFDF5;
+                        color: #047857;
+                        border: 1px solid #6EE7B7;
+                        border-radius: 6px;
+                        padding: 1px 6px;
+                        font-size: 9px;
+                        font-weight: bold;
+                    }
+                """)
+                self.lbl_logo_match.setVisible(self.is_logo_matched)
+
     def set_selected(self, selected: bool):
         """Sets the selected state and refreshes appearance."""
         self.is_selected = selected
+        self._update_appearance()
+
+    def set_logo_match(self, matched: bool):
+        """Marks whether this card matches the uploaded custom club logo's dominant color."""
+        self.is_logo_matched = bool(matched)
+        if hasattr(self, "lbl_logo_match"):
+            self.lbl_logo_match.setVisible(self.is_logo_matched)
         self._update_appearance()
 
     def mousePressEvent(self, event):
