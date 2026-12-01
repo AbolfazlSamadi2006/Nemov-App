@@ -11,8 +11,8 @@ from typing import Dict, Any, Optional
 from pathlib import Path
 import re
 
-from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QObject, pyqtSignal, QPropertyAnimation, QEasingCurve, Qt
+from PyQt6.QtWidgets import QApplication, QLabel, QGraphicsOpacityEffect, QWidget
 
 import config
 
@@ -130,6 +130,58 @@ class ThemePalette:
 
 class _ThemeSignalEmitter(QObject):
     theme_changed = pyqtSignal(str)
+
+
+class _ThemeCrossFadeOverlay(QLabel):
+    """Temporary top-level snapshot overlay that fades out smoothly during theme switches."""
+
+    def __init__(self, parent: QWidget, pixmap, duration_ms: int = 180):
+        super().__init__(parent)
+        self._target_parent = parent
+        self._cleaned = False
+        self.setObjectName("_themeCrossFadeOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setStyleSheet("background: transparent; border: none; padding: 0px; margin: 0px;")
+        self.setGeometry(parent.rect())
+        self.setPixmap(pixmap)
+        self.setScaledContents(True)
+
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(1.0)
+        self.setGraphicsEffect(self._effect)
+
+        self._anim = QPropertyAnimation(self._effect, b"opacity", self)
+        self._anim.setDuration(max(60, int(duration_ms)))
+        self._anim.setStartValue(1.0)
+        self._anim.setEndValue(0.0)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.finished.connect(self.stop_and_cleanup)
+
+        self.show()
+        self.raise_()
+        self._anim.start()
+
+    def stop_and_cleanup(self):
+        """Stops any running fade animation and detaches/deletes the overlay safely."""
+        if self._cleaned:
+            return
+        self._cleaned = True
+        try:
+            if hasattr(self, "_anim") and self._anim.state() == QPropertyAnimation.State.Running:
+                self._anim.stop()
+        except Exception:
+            pass
+        try:
+            if self._target_parent is not None and getattr(self._target_parent, "_theme_fade_overlay", None) is self:
+                self._target_parent._theme_fade_overlay = None
+        except Exception:
+            pass
+        try:
+            self.hide()
+            self.deleteLater()
+        except Exception:
+            pass
 
 
 _emitter = _ThemeSignalEmitter()
@@ -1739,13 +1791,50 @@ QCheckBox::indicator:disabled {{
         return qss
 
     @classmethod
-    def apply_theme(cls, theme_key: str, app: Optional[QApplication] = None) -> bool:
+    def _capture_fade_snapshots(cls, target_app: Optional[QApplication]) -> list:
+        """Captures clean pixmaps of visible top-level windows prior to applying a new stylesheet."""
+        snapshots = []
+        if not target_app:
+            return snapshots
+        skip_types = {
+            Qt.WindowType.Popup,
+            Qt.WindowType.ToolTip,
+            Qt.WindowType.SplashScreen,
+        }
+        for win in target_app.topLevelWidgets():
+            try:
+                if not win.isVisible() or win.isMinimized():
+                    continue
+                if win.width() < 120 or win.height() < 120:
+                    continue
+                if win.windowType() in skip_types:
+                    continue
+                prev_overlay = getattr(win, "_theme_fade_overlay", None)
+                if prev_overlay is not None:
+                    prev_overlay.stop_and_cleanup()
+                pm = win.grab()
+                if pm is not None and not pm.isNull():
+                    snapshots.append((win, pm))
+            except Exception:
+                continue
+        return snapshots
+
+    @classmethod
+    def apply_theme(cls, theme_key: str, app: Optional[QApplication] = None, animate: bool = True) -> bool:
         """
         Applies specified theme live to QApplication instance.
         If theme_key is unknown, gracefully falls back to 'crimson_fury'.
+        Optionally cross-fades visible windows smoothly (~180ms) when switching between distinct themes.
         Emits theme_changed(theme_key) Qt signal.
         """
+        prev_key = cls._current_theme_key
         target_key = theme_key if theme_key in cls.PALETTES else "crimson_fury"
+        target_app = app or QApplication.instance()
+
+        snapshots = []
+        if animate and target_key != prev_key and target_app is not None:
+            snapshots = cls._capture_fade_snapshots(target_app)
+
         cls._current_theme_key = target_key
         palette = cls.PALETTES[target_key]
 
@@ -1754,12 +1843,20 @@ QCheckBox::indicator:disabled {{
 
         # 2. Generate and apply tokenized QSS stylesheet
         qss_content = cls.generate_qss(target_key)
-        target_app = app or QApplication.instance()
         if target_app:
             target_app.setStyleSheet(qss_content)
 
         # 3. Notify all listeners live via Qt signal
         cls.theme_changed.emit(target_key)
+
+        # 4. Launch short cross-fade overlay on top of refreshed UI
+        for win, pm in snapshots:
+            try:
+                if win.isVisible() and not win.isMinimized():
+                    win._theme_fade_overlay = _ThemeCrossFadeOverlay(win, pm, duration_ms=180)
+            except Exception:
+                continue
+
         return True
 
     @classmethod
@@ -1773,7 +1870,7 @@ QCheckBox::indicator:disabled {{
         except Exception:
             saved_key = "crimson_fury"
 
-        return cls.apply_theme(saved_key, app)
+        return cls.apply_theme(saved_key, app, animate=False)
 
 
 # Module-level convenience bindings
