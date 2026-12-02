@@ -552,6 +552,11 @@ class SmsService:
         if not clean_recipient or not clean_recipient.startswith("09") or len(clean_recipient) != 11:
             return False, "شماره موبایل مربی معتبر نیست."
 
+        from nemov.utils.rate_limiter import get_remaining_cooldown, set_cooldown
+        rem_cooldown = get_remaining_cooldown(f"otp:{clean_recipient}")
+        if rem_cooldown > 0:
+            return False, f"لطفاً {rem_cooldown} ثانیه دیگر برای ارسال مجدد کد صبر کنید."
+
         if not otp_code:
             otp_code = cls.generate_and_store_otp(clean_recipient, expiry_minutes=5)
 
@@ -615,6 +620,7 @@ class SmsService:
             )
 
         if ok:
+            set_cooldown(f"otp:{clean_recipient}", 60)
             return True, f"کد ۵ رقمی امنیتی با موفقیت به شماره {clean_recipient} پیامک شد."
         return False, msg
 

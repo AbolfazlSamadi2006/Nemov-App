@@ -6,7 +6,9 @@ Unit tests for:
 """
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
@@ -79,7 +81,15 @@ class TestSmsOtpServiceAndAuth(unittest.TestCase):
     """Verifies shared SMS OTP sending (template 585804), verification, and auth behavior."""
 
     def setUp(self):
+        from nemov.utils import rate_limiter
+        self._rl_td = tempfile.TemporaryDirectory()
+        self._rl_patch = patch.object(rate_limiter, "_STATE_FILE", Path(self._rl_td.name) / "rl.json")
+        self._rl_patch.start()
         SmsService._otp_cache.clear()
+
+    def tearDown(self):
+        self._rl_patch.stop()
+        self._rl_td.cleanup()
 
     def test_send_otp_sms_uses_login_template_and_normalizes_phone(self):
         with patch("nemov.auth.authentication.get_developer_info", return_value={"phone": "09336427711"}), \
@@ -194,6 +204,10 @@ class TestPasswordRecoveryDialogSmsFlow(unittest.TestCase):
     """Verifies PasswordRecoveryDialog uses SMS OTP end-to-end with no email OTP leftovers."""
 
     def setUp(self):
+        from nemov.utils import rate_limiter
+        self._rl_td = tempfile.TemporaryDirectory()
+        self._rl_patch = patch.object(rate_limiter, "_STATE_FILE", Path(self._rl_td.name) / "rl.json")
+        self._rl_patch.start()
         SmsService._otp_cache.clear()
         self.fake_user = SimpleNamespace(
             id=42,
@@ -207,6 +221,10 @@ class TestPasswordRecoveryDialogSmsFlow(unittest.TestCase):
             photo_path="",
             recovery_code="1234",
         )
+
+    def tearDown(self):
+        self._rl_patch.stop()
+        self._rl_td.cleanup()
 
     def test_dialog_ui_replaced_email_with_sms(self):
         with patch.object(PasswordRecoveryDialog, "_get_registered_identities", return_value=["09123456789"]):

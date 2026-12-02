@@ -500,6 +500,22 @@ class PasswordRecoveryDialog(QDialog):
             )
             return
 
+        from nemov.utils.rate_limiter import get_remaining_cooldown
+        rem = get_remaining_cooldown(f"otp:{clean_phone}")
+        if rem > 0:
+            self.pending_user = user
+            self.pending_phone = clean_phone
+            self.countdown_seconds = rem
+            self.btn_send_otp.setEnabled(False)
+            self.btn_send_otp.setText(f"ارسال مجدد ({rem} ثانیه)")
+            self.resend_timer.start()
+            QMessageBox.warning(
+                self,
+                "محدودیت ارسال مجدد",
+                f"کد تایید به تازگی ارسال شده است. لطفاً {rem} ثانیه دیگر صبر کنید."
+            )
+            return
+
         self.pending_user = user
         self.pending_phone = clean_phone
         otp = SmsService.generate_and_store_otp(clean_phone)
@@ -557,6 +573,16 @@ class PasswordRecoveryDialog(QDialog):
             QMessageBox.critical(self, "خطا در تایید کد", msg)
 
     def do_verify_secret(self):
+        from nemov.utils.rate_limiter import get_remaining_cooldown, record_failed_attempt, reset_attempts
+        rem = get_remaining_cooldown("recovery:secret")
+        if rem > 0:
+            QMessageBox.warning(
+                self,
+                "توقف موقت امنیتی",
+                f"به دلیل تلاش‌های ناموفق متوالی، لطفاً {rem} ثانیه دیگر مجدداً تلاش کنید."
+            )
+            return
+
         phone = self.txt_phone.text().strip()
         code = self.txt_recovery_code.text().strip()
 
@@ -566,9 +592,20 @@ class PasswordRecoveryDialog(QDialog):
 
         user = verify_recovery_credentials(phone, code)
         if user:
+            reset_attempts("recovery:secret")
             self._activate_step2(user)
         else:
-            QMessageBox.critical(self, "اطلاعات نادرست", "هیچ حسابی با این شماره همراه و رمز ریکاوری یافت نشد.")
+            locked, lock_rem = record_failed_attempt(
+                "recovery:secret", max_attempts=5, window_seconds=300, lockout_seconds=30
+            )
+            if locked:
+                QMessageBox.warning(
+                    self,
+                    "مسدودیت موقت بازیابی",
+                    f"به دلیل ۵ بار وارد کردن اطلاعات نادرست، بخش بازیابی به مدت {lock_rem} ثانیه قفل شد."
+                )
+            else:
+                QMessageBox.critical(self, "اطلاعات نادرست", "هیچ حسابی با این شماره همراه و رمز ریکاوری یافت نشد.")
 
     def _activate_step2(self, user):
         self.matched_user = user

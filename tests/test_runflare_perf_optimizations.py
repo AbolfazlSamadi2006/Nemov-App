@@ -1,6 +1,7 @@
 """Unit & QA tests for Nemov Runflare server performance optimizations."""
 import re
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +14,7 @@ RUNFLARE_DIR = ROOT_DIR / "nemov_cloud_server" / "runflare_app"
 if str(RUNFLARE_DIR) not in sys.path:
     sys.path.insert(0, str(RUNFLARE_DIR))
 
+import db as rf_db  # noqa: E402
 import main as rf_main  # noqa: E402
 from s3_storage import ArvanS3Storage  # noqa: E402
 
@@ -21,7 +23,20 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
     """Covers media Cache-Control, no redundant head_media, list_media TTL + refresh, and workers=2."""
 
     def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self._orig_sqlite = rf_db.LOCAL_SQLITE
+        rf_db.LOCAL_SQLITE = Path(self._td.name) / "perf_test.db"
+        self._temp_db = rf_db.DatabaseManager()
+        self._temp_db.use_pg = False
+        self._temp_db.init_and_seed()
+        self._db_patch = patch.object(rf_main, "db", self._temp_db)
+        self._db_patch.start()
         self.client = TestClient(rf_main.app, follow_redirects=False)
+
+    def tearDown(self):
+        self._db_patch.stop()
+        rf_db.LOCAL_SQLITE = self._orig_sqlite
+        self._td.cleanup()
 
     def test_serve_video_html_and_raw_skip_head_media_and_set_cache_headers(self):
         with patch.object(rf_main.s3, "head_media", side_effect=AssertionError("head_media must not be called")) as mock_head:

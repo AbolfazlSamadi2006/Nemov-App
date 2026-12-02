@@ -93,6 +93,11 @@ class LoginView(QWidget):
         self.otp_timer.timeout.connect(self._on_otp_timer_tick)
         self.otp_thread = None
 
+        self.login_lock_countdown = 0
+        self.login_lock_timer = QTimer(self)
+        self.login_lock_timer.setInterval(1000)
+        self.login_lock_timer.timeout.connect(self._on_login_lock_tick)
+
         self.init_ui()
 
         try:
@@ -114,6 +119,7 @@ class LoginView(QWidget):
         self.clear_user_error()
         self.clear_pass_error()
         self.load_remembered_credentials()
+        self._sync_persistent_cooldowns()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
@@ -597,6 +603,8 @@ class LoginView(QWidget):
         self.lbl_user_error.setVisible(False)
 
     def clear_pass_error(self):
+        if getattr(self, "login_lock_countdown", 0) > 0:
+            return
         self._pass_has_error = False
         try:
             palette = ThemeManager.get_current_palette()
@@ -765,12 +773,75 @@ class LoginView(QWidget):
             finally:
                 self._is_auto_filling = False
 
+    def _sync_persistent_cooldowns(self):
+        from nemov.utils.rate_limiter import get_remaining_cooldown
+        try:
+            from nemov.auth.authentication import get_developer_info
+            dev_phone = get_developer_info().get("phone", "09336427711")
+        except Exception:
+            dev_phone = "09336427711"
+
+        otp_rem = get_remaining_cooldown(f"otp:{dev_phone}")
+        if otp_rem > 0 and hasattr(self, "btn_dev_otp"):
+            self.otp_countdown = otp_rem
+            self.btn_dev_otp.setEnabled(False)
+            self.btn_dev_otp.setText(f"ارسال مجدد پیامک ({otp_rem} ثانیه)")
+            if not self.otp_timer.isActive():
+                self.otp_timer.start()
+
+        lock_rem = get_remaining_cooldown("login:desktop")
+        if lock_rem > 0:
+            self._start_login_lockout(lock_rem)
+
+    def _start_login_lockout(self, seconds: int):
+        self.login_lock_countdown = max(1, int(seconds))
+        self._pass_has_error = True
+        try:
+            palette = ThemeManager.get_current_palette()
+        except Exception:
+            palette = None
+        if palette:
+            self.txt_password.setStyleSheet(self._get_input_style(palette, is_error=True))
+        self.lbl_pass_error.setText(
+            f"⛔ به دلیل ۵ تلاش ناموفق، ورود به مدت {self.login_lock_countdown} ثانیه مسدود شد."
+        )
+        self.lbl_pass_error.setVisible(True)
+        self.btn_login.setEnabled(False)
+        self.btn_login.setText(f"⏳ مسدودیت موقت ({self.login_lock_countdown} ثانیه)")
+        if not self.login_lock_timer.isActive():
+            self.login_lock_timer.start()
+
+    def _on_login_lock_tick(self):
+        self.login_lock_countdown -= 1
+        if self.login_lock_countdown > 0:
+            self.lbl_pass_error.setText(
+                f"⛔ به دلیل ۵ تلاش ناموفق، ورود به مدت {self.login_lock_countdown} ثانیه مسدود شد."
+            )
+            self.btn_login.setText(f"⏳ مسدودیت موقت ({self.login_lock_countdown} ثانیه)")
+        else:
+            self.login_lock_timer.stop()
+            self.btn_login.setEnabled(True)
+            self.btn_login.setText("ورود به سیستم")
+            self.clear_pass_error()
+
     def request_dev_otp(self):
         if self.otp_countdown > 0:
             return
 
         from nemov.auth.authentication import get_developer_info
+        from nemov.utils.rate_limiter import get_remaining_cooldown
         dev_phone = get_developer_info().get("phone", "09336427711")
+
+        otp_rem = get_remaining_cooldown(f"otp:{dev_phone}")
+        if otp_rem > 0:
+            self.otp_countdown = otp_rem
+            self.btn_dev_otp.setEnabled(False)
+            self.btn_dev_otp.setText(f"ارسال مجدد پیامک ({otp_rem} ثانیه)")
+            self.lbl_otp_info.setText(f"⏳ کد یک‌بارمصرف به تازگی ارسال شده است. لطفاً {otp_rem} ثانیه دیگر صبر کنید.")
+            self.lbl_otp_info.setVisible(True)
+            if not self.otp_timer.isActive():
+                self.otp_timer.start()
+            return
 
         self.btn_dev_otp.setEnabled(False)
         self.btn_dev_otp.setText("⏳ در حال ارسال پیامک کد امنیتی...")
@@ -833,6 +904,12 @@ class LoginView(QWidget):
                 self.refresh_completer()
 
     def do_login(self):
+        from nemov.utils.rate_limiter import get_remaining_cooldown, record_failed_attempt, reset_attempts
+        lock_rem = get_remaining_cooldown("login:desktop")
+        if lock_rem > 0:
+            self._start_login_lockout(lock_rem)
+            return
+
         self.clear_user_error()
         self.clear_pass_error()
 
@@ -889,6 +966,7 @@ class LoginView(QWidget):
         was_license_inactive = not is_app_license_active()
         user = authenticate_user(target_user, password)
         if user:
+            reset_attempts("login:desktop")
             # If application was activated during this login, celebrate with information dialog
             if was_license_inactive and is_app_license_active():
                 QMessageBox.information(
@@ -902,9 +980,15 @@ class LoginView(QWidget):
                 CredentialManager.remove_credential(target_user)
             self.login_success.emit()
         else:
-            self._pass_has_error = True
-            if palette:
-                self.txt_password.setStyleSheet(self._get_input_style(palette, is_error=True))
-            self.lbl_pass_error.setText("❌ رمز عبور اشتباه است.")
-            self.lbl_pass_error.setVisible(True)
-            self.txt_password.setFocus()
+            locked, lock_rem = record_failed_attempt(
+                "login:desktop", max_attempts=5, window_seconds=300, lockout_seconds=30
+            )
+            if locked:
+                self._start_login_lockout(lock_rem)
+            else:
+                self._pass_has_error = True
+                if palette:
+                    self.txt_password.setStyleSheet(self._get_input_style(palette, is_error=True))
+                self.lbl_pass_error.setText("❌ رمز عبور اشتباه است.")
+                self.lbl_pass_error.setVisible(True)
+                self.txt_password.setFocus()

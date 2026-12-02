@@ -1,6 +1,9 @@
 import os
 import json
+import time
+import random
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -61,13 +64,38 @@ class DatabaseManager:
         self.db_url = os.environ.get("DATABASE_URL", "").strip()
         self.use_pg = bool(self.db_url and HAS_PSYCOPG and self.db_url.startswith("postgres"))
         self.last_error = ""
+        self._rl_table_ready = False
 
+    @contextmanager
     def _connect(self):
         if self.use_pg:
-            return psycopg.connect(self.db_url, row_factory=dict_row, autocommit=True, connect_timeout=10)
-        conn = sqlite3.connect(str(LOCAL_SQLITE))
-        conn.row_factory = sqlite3.Row
-        return conn
+            conn = psycopg.connect(self.db_url, row_factory=dict_row, autocommit=True, connect_timeout=10)
+            try:
+                yield conn
+            finally:
+                conn.close()
+        else:
+            conn = sqlite3.connect(str(LOCAL_SQLITE))
+            conn.row_factory = sqlite3.Row
+            try:
+                yield conn
+            finally:
+                conn.close()
+
+    def _ensure_rate_limits_table(self, cur, conn):
+        if self._rl_table_ready:
+            return
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS rate_limits (
+                rl_key VARCHAR(180) PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 0,
+                window_start DOUBLE PRECISION NOT NULL,
+                blocked_until DOUBLE PRECISION NOT NULL DEFAULT 0
+            );
+        """)
+        if not self.use_pg:
+            conn.commit()
+        self._rl_table_ready = True
 
     def safe_init_and_seed(self):
         import time
@@ -124,6 +152,14 @@ class DatabaseManager:
                     last_backup_shamsi VARCHAR(64) DEFAULT '-',
                     file_size_mb DOUBLE PRECISION DEFAULT 0,
                     filename VARCHAR(128) DEFAULT 'nemov.db'
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS rate_limits (
+                    rl_key VARCHAR(180) PRIMARY KEY,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    window_start DOUBLE PRECISION NOT NULL,
+                    blocked_until DOUBLE PRECISION NOT NULL DEFAULT 0
                 );
             """)
             if not self.use_pg:
@@ -341,3 +377,127 @@ class DatabaseManager:
                     (limit,),
                 )
             return [dict(r) for r in cur.fetchall()]
+
+    # ------------------------------------------------------------------
+    # Shared Rate Limiting (PostgreSQL / SQLite atomic window counters)
+    # ------------------------------------------------------------------
+    def _prune_stale_rate_limits(self, cur, now: float):
+        if random.random() < 0.02:
+            ph = self._ph()
+            cur.execute(
+                f"DELETE FROM rate_limits WHERE window_start < {ph} AND blocked_until < {ph}",
+                (now - 86400.0, now),
+            )
+
+    def check_rate_limit_status(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+        """Read-only check: returns (allowed, retry_after_seconds)."""
+        now = time.time()
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_rate_limits_table(cur, conn)
+            cur.execute(
+                f"SELECT count, window_start, blocked_until FROM rate_limits WHERE rl_key = {ph}",
+                (key,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return True, 0
+            r = dict(row)
+            blocked_until = float(r.get("blocked_until") or 0.0)
+            if blocked_until > now:
+                return False, max(1, int(blocked_until - now + 0.999))
+            window_start = float(r.get("window_start") or 0.0)
+            count = int(r.get("count") or 0)
+            if (now - window_start) >= window_seconds:
+                return True, 0
+            if count >= limit:
+                rem = window_start + window_seconds - now
+                return False, max(1, int(rem + 0.999))
+            return True, 0
+
+    def record_rate_limit_hit(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        block_seconds: int = 0,
+    ) -> tuple[bool, int]:
+        """Increments hit counter (used after verifying limit or for failed-attempt tracking)."""
+        now = time.time()
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_rate_limits_table(cur, conn)
+            self._prune_stale_rate_limits(cur, now)
+            cur.execute(
+                f"SELECT count, window_start, blocked_until FROM rate_limits WHERE rl_key = {ph}",
+                (key,),
+            )
+            row = cur.fetchone()
+            if not row:
+                new_count = 1
+                new_start = now
+                new_blocked = (now + block_seconds) if (block_seconds > 0 and new_count >= limit) else 0.0
+                cur.execute(
+                    f"""
+                    INSERT INTO rate_limits (rl_key, count, window_start, blocked_until)
+                    VALUES ({ph}, {ph}, {ph}, {ph})
+                    ON CONFLICT (rl_key) DO UPDATE SET
+                        count = rate_limits.count + 1,
+                        window_start = rate_limits.window_start,
+                        blocked_until = CASE WHEN rate_limits.blocked_until > {ph} THEN rate_limits.blocked_until ELSE {ph} END
+                    """,
+                    (key, new_count, new_start, new_blocked, now, new_blocked),
+                )
+            else:
+                r = dict(row)
+                blocked_until = float(r.get("blocked_until") or 0.0)
+                if blocked_until > now:
+                    return False, max(1, int(blocked_until - now + 0.999))
+                window_start = float(r.get("window_start") or 0.0)
+                count = int(r.get("count") or 0)
+                if (now - window_start) >= window_seconds:
+                    new_count = 1
+                    new_start = now
+                else:
+                    new_count = count + 1
+                    new_start = window_start
+                new_blocked = (now + block_seconds) if (block_seconds > 0 and new_count >= limit) else 0.0
+                cur.execute(
+                    f"""
+                    UPDATE rate_limits
+                    SET count = {ph}, window_start = {ph}, blocked_until = {ph}
+                    WHERE rl_key = {ph}
+                    """,
+                    (new_count, new_start, new_blocked, key),
+                )
+            if not self.use_pg:
+                conn.commit()
+            if new_blocked > now:
+                return False, max(1, int(new_blocked - now + 0.999))
+            return True, 0
+
+    def check_and_hit_rate_limit(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        block_seconds: int = 0,
+    ) -> tuple[bool, int]:
+        """Checks status and increments only if allowed."""
+        allowed, retry_after = self.check_rate_limit_status(key, limit, window_seconds)
+        if not allowed:
+            return False, retry_after
+        self.record_rate_limit_hit(key, limit, window_seconds, block_seconds=block_seconds)
+        return True, 0
+
+    def reset_rate_limit(self, key: str):
+        """Resets a rate limit counter (e.g. after successful login)."""
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_rate_limits_table(cur, conn)
+            cur.execute(f"DELETE FROM rate_limits WHERE rl_key = {ph}", (key,))
+            if not self.use_pg:
+                conn.commit()

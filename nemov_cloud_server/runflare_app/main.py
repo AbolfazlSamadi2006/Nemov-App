@@ -105,6 +105,33 @@ def get_origin(request: Request) -> str:
     return f"{proto}://{host}"
 
 
+def get_client_ip(request: Request) -> str:
+    for hdr in ("ar-real-ip", "x-real-ip", "x-forwarded-for"):
+        val = (request.headers.get(hdr) or "").strip()
+        if val:
+            return val.split(",")[0].strip()
+    return (request.client.host if request.client and request.client.host else "unknown").strip()
+
+
+def _rate_limit_json(retry_after: int, detail: str) -> JSONResponse:
+    return JSONResponse(
+        {"success": False, "detail": detail, "retry_after": int(retry_after)},
+        status_code=429,
+        headers={"Retry-After": str(int(retry_after))},
+    )
+
+
+def _enforce_rate_limits(checks: list[tuple[str, int, int]]) -> tuple[bool, int]:
+    """Checks all (key, limit, window) tuples before incrementing so blocked requests never burn other quotas."""
+    for rl_key, limit, window_sec in checks:
+        allowed, retry_after = db.check_rate_limit_status(rl_key, limit, window_sec)
+        if not allowed:
+            return False, retry_after
+    for rl_key, limit, window_sec in checks:
+        db.record_rate_limit_hit(rl_key, limit, window_sec)
+    return True, 0
+
+
 # ------------------------------------------------------------------
 # Health & Static Assets
 # ------------------------------------------------------------------
@@ -202,11 +229,25 @@ def login_get(request: Request):
 
 @app.post("/login")
 async def login_post(request: Request, username: str = Form(""), password: str = Form("")):
+    ip = get_client_ip(request)
+    rl_key = f"rl:login:{ip}"
+    allowed, retry = db.check_rate_limit_status(rl_key, limit=5, window_seconds=300)
+    if not allowed:
+        mins = max(1, (retry + 59) // 60)
+        return HTMLResponse(
+            content=render_login_page(f"تعداد تلاش‌های ناموفق بیش از حد مجاز است. لطفاً {mins} دقیقه دیگر تلاش کنید."),
+            status_code=429,
+            headers={"Retry-After": str(retry)},
+        )
+
     if timing_safe_equal(username, ADMIN_USER) and timing_safe_equal(password, ADMIN_PASS):
+        db.reset_rate_limit(rl_key)
         dest = "/" if is_admin_subdomain(request.url.hostname) else "/dashboard"
         resp = RedirectResponse(url=dest, status_code=303)
         resp.set_cookie(AUTH_COOKIE_NAME, AUTH_SECRET_TOKEN, httponly=True, max_age=86400 * 7, path="/", samesite="lax")
         return resp
+
+    db.record_rate_limit_hit(rl_key, limit=5, window_seconds=300, block_seconds=900)
     return HTMLResponse(content=render_login_page("نام کاربری یا رمز عبور اشتباه است."), status_code=401)
 
 
@@ -292,6 +333,11 @@ async def api_backup_upload(
     if not p:
         return JSONResponse({"success": False, "detail": "شماره مربی نامعتبر است."}, status_code=400)
 
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=10, window_seconds=600)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های پشتیبان‌گیری بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+
     data = await file.read()
     size_mb = round(len(data) / (1024 * 1024), 2)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -314,6 +360,10 @@ def api_backup_download(phone_raw: str, request: Request, x_api_key: str | None 
     if not (is_authenticated(request) or check_api_key(x_api_key)):
         return Response("دسترسی غیرمجاز", status_code=401)
     p = clean_phone(phone_raw)
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=10, window_seconds=600)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد دانلود پشتیبان بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
     data = s3.download_backup(p)
     if data is None:
         return Response("فایل پشتیبان برای این مربی در مخزن ابری یافت نشد.", status_code=404)
@@ -362,6 +412,11 @@ async def api_media_presign(
 ):
     if not check_api_key(x_api_key):
         return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:media:{ip}", limit=180, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های رسانه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
 
     ctype_req = request.headers.get("content-type", "")
     if "application/json" in ctype_req:
@@ -419,6 +474,11 @@ async def api_media_upload(
 ):
     if not check_api_key(x_api_key):
         return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:media:{ip}", limit=180, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های آپلود رسانه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
 
     fn = (filename or file.filename or "media.mp4").strip()
     is_image, ctype = _resolve_media_type_and_mime(
@@ -579,13 +639,21 @@ def api_admin_sms_delete(phone_raw: str, request: Request, x_api_key: str | None
 
 
 @app.get("/api/sms/balance")
-def api_sms_balance(phone: str = "", trainer_name: str = "", gym_name: str = ""):
+def api_sms_balance(request: Request, phone: str = "", trainer_name: str = "", gym_name: str = ""):
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:sms:pub:{ip}", limit=20, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد استعلام‌های پیامک بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+
     p = clean_phone(phone)
     if not p:
         return JSONResponse({"success": False, "detail": "شماره موبایل مربی ارسال نشده است."}, status_code=400)
 
     acc = db.get_sms_account(p)
     if not acc:
+        ok_acc, retry_acc = db.check_and_hit_rate_limit(f"rl:sms:newacc:{ip}", limit=10, window_seconds=3600)
+        if not ok_acc:
+            return _rate_limit_json(retry_acc, f"سقف ساخت حساب جدید از این آی‌پی پر شده است. لطفاً {retry_acc} ثانیه دیگر تلاش کنید.")
         acc = {
             "phone": p,
             "trainer_name": trainer_name or "مربی باشگاه",
@@ -619,6 +687,11 @@ def api_sms_balance(phone: str = "", trainer_name: str = "", gym_name: str = "")
 
 @app.post("/api/sms/register")
 async def api_sms_register(request: Request):
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:sms:pub:{ip}", limit=20, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های ثبت‌نام پیامک بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+
     body = await request.json()
     p = clean_phone(body.get("phone", ""))
     if not p:
@@ -627,6 +700,9 @@ async def api_sms_register(request: Request):
     gname = body.get("gym_name") or "نرم‌افزار مدیریت ورزشی نِمُو"
     acc = db.get_sms_account(p)
     if not acc:
+        ok_acc, retry_acc = db.check_and_hit_rate_limit(f"rl:sms:newacc:{ip}", limit=10, window_seconds=3600)
+        if not ok_acc:
+            return _rate_limit_json(retry_acc, f"سقف ساخت حساب جدید از این آی‌پی پر شده است. لطفاً {retry_acc} ثانیه دیگر تلاش کنید.")
         acc = {
             "phone": p, "trainer_name": tname, "gym_name": gname,
             "remaining": 0, "total_credited": 0, "total_used": 0,
@@ -665,6 +741,31 @@ async def api_sms_send(request: Request, x_api_key: str | None = Header(default=
     if not p or not recipient:
         return JSONResponse({"success": False, "detail": "شماره فرستنده یا گیرنده نامعتبر است."}, status_code=400)
 
+    template_id = body.get("template_id")
+    parameters = body.get("parameters") or []
+    message_text = body.get("message_text") or ""
+    trainer_name = body.get("trainer_name") or "مربی"
+    member_name = body.get("member_name") or "ورزشکار"
+    msg_type = body.get("type") or "custom"
+
+    ip = get_client_ip(request)
+    is_otp = (str(msg_type).strip().lower() == "otp") or (str(template_id or "").strip() == "585804")
+    if is_otp:
+        ok_rl, retry = _enforce_rate_limits([
+            (f"rl:otp:rec:60s:{recipient}", 1, 60),
+            (f"rl:otp:rec:1h:{recipient}", 10, 3600),
+            (f"rl:otp:ip:1h:{ip}", 15, 3600),
+        ])
+        if not ok_rl:
+            return _rate_limit_json(retry, f"درخواست کد تایید بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+    else:
+        ok_rl, retry = _enforce_rate_limits([
+            (f"rl:sms:dup:{recipient}:{msg_type}", 1, 60),
+            (f"rl:sms:tr:{p}", 30, 60),
+        ])
+        if not ok_rl:
+            return _rate_limit_json(retry, f"محدودیت ارسال پیامک فعال است. لطفاً {retry} ثانیه دیگر مجدداً تلاش کنید.")
+
     acc = db.get_sms_account(p)
     if not acc or int(acc.get("remaining", 0) or 0) <= 0:
         return JSONResponse({
@@ -672,13 +773,6 @@ async def api_sms_send(request: Request, x_api_key: str | None = Header(default=
             "remaining": 0,
             "detail": "اعتبار بسته پیامک شما به پایان رسیده است. جهت خرید یا شارژ مجدد با مدیریت تماس بگیرید.",
         }, status_code=402)
-
-    template_id = body.get("template_id")
-    parameters = body.get("parameters") or []
-    message_text = body.get("message_text") or ""
-    trainer_name = body.get("trainer_name") or "مربی"
-    member_name = body.get("member_name") or "ورزشکار"
-    msg_type = body.get("type") or "custom"
 
     sms_success = False
     sms_detail = ""
@@ -753,7 +847,13 @@ async def api_sms_send(request: Request, x_api_key: str | None = Header(default=
 
 
 @app.get("/api/sms/history")
-def api_sms_history(phone: str = ""):
+def api_sms_history(request: Request, phone: str = "", x_api_key: str | None = Header(default=None)):
+    if not (is_authenticated(request) or check_api_key(x_api_key)):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:sms:hist:{ip}", limit=20, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های تاریخچه پیامک بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
     p = clean_phone(phone)
     logs = db.get_sms_logs(phone=p if p else None, limit=100)
     return JSONResponse({"success": True, "logs": logs})
