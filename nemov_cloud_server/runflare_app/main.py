@@ -223,7 +223,8 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
     last_activity = trainers[0].get("last_backup_shamsi", "-") if trainers else "هنوز ثبتی انجام نشده"
 
     origin_url = get_origin(request)
-    media_list, total_media_mb = s3.list_media(origin_url=origin_url)
+    force_refresh = request.query_params.get("refresh") == "1"
+    media_list, total_media_mb = s3.list_media(origin_url=origin_url, force_refresh=force_refresh)
 
     sms_list = db.get_all_sms_accounts()
     total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
@@ -399,12 +400,15 @@ def api_media_delete_path(filename_raw: str, request: Request, x_api_key: str | 
     return JSONResponse({"success": True, "message": "رسانه حذف شد."})
 
 
+MEDIA_CACHE_HEADERS = {"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"}
+
+
 @app.api_route("/video/{filename_raw:path}", methods=["GET", "HEAD"])
 def serve_video(filename_raw: str, request: Request):
     fn = unquote(filename_raw)
     ext = fn.split(".")[-1].lower() if "." in fn else ""
     if ext in ("jpg", "jpeg", "png", "webp", "bmp", "gif"):
-        return RedirectResponse(url=f"/image/{fn}", status_code=302)
+        return RedirectResponse(url=f"/image/{fn}", status_code=302, headers=MEDIA_CACHE_HEADERS)
 
     accept = request.headers.get("accept", "")
     is_raw = (
@@ -415,15 +419,13 @@ def serve_video(filename_raw: str, request: Request):
     )
     arvan_url = s3.get_public_media_url(fn, is_image=False)
     if is_raw:
-        return RedirectResponse(url=arvan_url, status_code=302)
+        return RedirectResponse(url=arvan_url, status_code=302, headers=MEDIA_CACHE_HEADERS)
 
-    if not s3.head_media(fn, is_image=False):
-        return HTMLResponse(
-            content=render_not_found_page("ویدیو یافت نشد", "فایل ویدیویی درخواستی در فضای ابری آروان موجود نیست."),
-            status_code=404,
-        )
     title = resolve_exercise_title(fn, request.query_params.get("title"))
-    return HTMLResponse(content=render_video_player(title=title, stream_url=arvan_url, filename=fn))
+    return HTMLResponse(
+        content=render_video_player(title=title, stream_url=arvan_url, filename=fn),
+        headers=MEDIA_CACHE_HEADERS,
+    )
 
 
 @app.api_route("/image/{filename_raw:path}", methods=["GET", "HEAD"])
@@ -438,15 +440,13 @@ def serve_image(filename_raw: str, request: Request):
     )
     arvan_url = s3.get_public_media_url(fn, is_image=True)
     if is_raw:
-        return RedirectResponse(url=arvan_url, status_code=302)
+        return RedirectResponse(url=arvan_url, status_code=302, headers=MEDIA_CACHE_HEADERS)
 
-    if not s3.head_media(fn, is_image=True):
-        return HTMLResponse(
-            content=render_not_found_page("تصویر یافت نشد", "تصویر درخواستی در فضای ابری آروان موجود نیست."),
-            status_code=404,
-        )
     title = resolve_exercise_title(fn, request.query_params.get("title"))
-    return HTMLResponse(content=render_image_viewer(title=title, image_url=arvan_url))
+    return HTMLResponse(
+        content=render_image_viewer(title=title, image_url=arvan_url),
+        headers=MEDIA_CACHE_HEADERS,
+    )
 
 
 # ------------------------------------------------------------------
@@ -696,4 +696,5 @@ def api_sms_history(phone: str = ""):
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", "8000"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    workers = int(os.environ.get("WEB_CONCURRENCY", "2"))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, workers=workers)

@@ -403,7 +403,10 @@ def render_dashboard_page(
             <div class="table-card">
                 <div class="table-header">
                     <h2>🎬 بانک ویدیوها و تصاویر آموزشی حرکات ورزشی</h2>
-                    <input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." onkeyup="filterTable('mediaTable', 'searchMediaInput', [2, 3])">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <a href="/dashboard?tab=media&refresh=1" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;">🔄 بروزرسانی لیست</a>
+                        <input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." onkeyup="filterTable('mediaTable', 'searchMediaInput', [2, 3])">
+                    </div>
                 </div>
                 {media_body}
             </div>

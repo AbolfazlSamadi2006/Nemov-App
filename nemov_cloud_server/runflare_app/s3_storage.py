@@ -118,9 +118,9 @@ class ArvanS3Storage:
         except ClientError:
             return None
 
-    def list_media(self, origin_url: str = "", cache_ttl: int = 60):
+    def list_media(self, origin_url: str = "", cache_ttl: int = 600, force_refresh: bool = False):
         now = time.time()
-        if self._media_cache is not None and (now - self._media_cache_time) < cache_ttl:
+        if not force_refresh and self._media_cache is not None and (now - self._media_cache_time) < cache_ttl:
             return self._media_cache
 
         items = []
