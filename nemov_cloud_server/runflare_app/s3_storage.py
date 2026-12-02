@@ -75,6 +75,37 @@ class ArvanS3Storage:
             except Exception:
                 pass
 
+    def generate_presigned_upload_url(
+        self,
+        filename: str,
+        content_type: str,
+        is_image: bool = False,
+        expires_in: int = 900,
+    ) -> dict:
+        """Generates a short-lived presigned PUT URL so desktop clients upload directly to Arvan S3."""
+        if not self.client:
+            raise RuntimeError("S3 storage credentials are not configured.")
+        folder = "image" if is_image else "video"
+        key = f"{folder}/{filename}"
+        upload_url = self.client.generate_presigned_url(
+            "put_object",
+            Params={
+                "Bucket": self.bucket,
+                "Key": key,
+                "ContentType": content_type,
+                "ACL": "public-read",
+            },
+            ExpiresIn=expires_in,
+            HttpMethod="PUT",
+        )
+        self._media_cache = None
+        return {
+            "upload_url": upload_url,
+            "headers": {"Content-Type": content_type, "x-amz-acl": "public-read"},
+            "key": key,
+            "expires_in": expires_in,
+        }
+
     def upload_media(self, filename: str, file_bytes: bytes, content_type: str, is_image: bool = False):
         if not self.client:
             raise RuntimeError("S3 storage credentials are not configured.")

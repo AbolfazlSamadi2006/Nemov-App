@@ -11,6 +11,7 @@ import httpx
 from fastapi import FastAPI, Request, UploadFile, File, Form, Header, HTTPException
 from fastapi.responses import HTMLResponse, Response, RedirectResponse, JSONResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 from db import DatabaseManager, to_shamsi
 from s3_storage import ArvanS3Storage
@@ -61,6 +62,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 def normalize_persian_digits(val) -> str:
@@ -338,6 +340,74 @@ def api_backup_delete(phone_raw: str, request: Request, x_api_key: str | None = 
 # ------------------------------------------------------------------
 # Media Endpoints (ArvanCloud Object Storage)
 # ------------------------------------------------------------------
+MEDIA_IMAGE_EXTS = ("jpg", "jpeg", "png", "webp", "bmp", "gif")
+MEDIA_MIME_MAP = {
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+    "webp": "image/webp", "bmp": "image/bmp", "gif": "image/gif",
+    "mp4": "video/mp4", "webm": "video/webm", "ogg": "video/ogg", "mov": "video/quicktime", "m4v": "video/mp4",
+}
+
+
+def _resolve_media_type_and_mime(filename: str, is_image_hint: bool | None = None, content_type_hint: str = "") -> tuple[bool, str]:
+    ext = filename.split(".")[-1].lower() if "." in filename else "mp4"
+    is_image = bool(is_image_hint) if is_image_hint is not None else (ext in MEDIA_IMAGE_EXTS)
+    ctype = (content_type_hint or "").strip() or MEDIA_MIME_MAP.get(ext, "image/jpeg" if is_image else "video/mp4")
+    return is_image, ctype
+
+
+@app.post("/api/media/presign")
+async def api_media_presign(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    ctype_req = request.headers.get("content-type", "")
+    if "application/json" in ctype_req:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+    else:
+        form = await request.form()
+        payload = dict(form)
+
+    fn = str(payload.get("filename") or "").strip()
+    if not fn or ".." in fn or "/" in fn or "\\" in fn:
+        return JSONResponse({"success": False, "detail": "نام فایل نامعتبر است."}, status_code=400)
+
+    raw_is_img = payload.get("is_image")
+    is_img_hint = None
+    if isinstance(raw_is_img, bool):
+        is_img_hint = raw_is_img
+    elif raw_is_img is not None and str(raw_is_img).strip() != "":
+        is_img_hint = str(raw_is_img).strip().lower() in ("1", "true", "yes")
+
+    is_image, ctype = _resolve_media_type_and_mime(
+        fn,
+        is_image_hint=is_img_hint,
+        content_type_hint=str(payload.get("content_type") or ""),
+    )
+
+    try:
+        presigned = s3.generate_presigned_upload_url(fn, ctype, is_image=is_image)
+    except RuntimeError as exc:
+        return JSONResponse({"success": False, "detail": str(exc)}, status_code=503)
+
+    origin = get_origin(request)
+    media_url = f"{origin}/{'image' if is_image else 'video'}/{fn}"
+    return JSONResponse({
+        "success": True,
+        "upload_url": presigned["upload_url"],
+        "headers": presigned["headers"],
+        "key": presigned["key"],
+        "expires_in": presigned["expires_in"],
+        "url": media_url,
+        "filename": fn,
+    })
+
+
 @app.post("/api/video/upload")
 @app.post("/api/image/upload")
 @app.post("/api/media/upload")
@@ -351,14 +421,10 @@ async def api_media_upload(
         return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
 
     fn = (filename or file.filename or "media.mp4").strip()
-    ext = fn.split(".")[-1].lower() if "." in fn else "mp4"
-    is_image = ext in ("jpg", "jpeg", "png", "webp", "bmp", "gif") or "/image/" in str(request.url.path)
-    mime_map = {
-        "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
-        "webp": "image/webp", "bmp": "image/bmp", "gif": "image/gif",
-        "mp4": "video/mp4", "webm": "video/webm", "ogg": "video/ogg", "mov": "video/quicktime", "m4v": "video/mp4",
-    }
-    ctype = mime_map.get(ext, "image/jpeg" if is_image else "video/mp4")
+    is_image, ctype = _resolve_media_type_and_mime(
+        fn,
+        is_image_hint=True if "/image/" in str(request.url.path) else None,
+    )
 
     data = await file.read()
     size_mb = round(len(data) / (1024 * 1024), 2)

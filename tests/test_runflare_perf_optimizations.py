@@ -198,6 +198,100 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
         self.assertIn('"--workers", "2"', dockerfile)
         self.assertIn("'tests'", spec_text)
 
+    def test_gzip_middleware_compresses_large_dashboard_html(self):
+        fake_media = [
+            {
+                "filename": f"exercise_fitamin_{idx:04d}_abcd1234.mp4",
+                "type": "video",
+                "file_size_mb": 0.75,
+                "upload_date": "2026-12-01T10:00:00+00:00",
+                "upload_shamsi": "1405/09/10 13:30",
+                "url": f"https://backup.nemovapp.ir/video/exercise_fitamin_{idx:04d}_abcd1234.mp4",
+            }
+            for idx in range(250)
+        ]
+        cookies = {rf_main.AUTH_COOKIE_NAME: rf_main.AUTH_SECRET_TOKEN}
+        with patch.object(rf_main.db, "get_all_backups", return_value=[]), \
+             patch.object(rf_main.db, "get_all_sms_accounts", return_value=[]), \
+             patch.object(rf_main.db, "get_sms_logs", return_value=[]), \
+             patch.object(rf_main.s3, "list_media", return_value=(fake_media, "187.50")):
+            r_gz = self.client.get(
+                "/dashboard?tab=media",
+                cookies=cookies,
+                headers={"Accept-Encoding": "gzip"},
+            )
+            self.assertEqual(r_gz.status_code, 200)
+            self.assertEqual(r_gz.headers.get("content-encoding"), "gzip")
+            raw_bytes = len(r_gz.content)
+            wire_bytes = int(r_gz.headers.get("content-length", "0"))
+            self.assertGreater(raw_bytes, 50000)
+            self.assertGreater(wire_bytes, 0)
+            self.assertLess(wire_bytes, raw_bytes * 0.4)
+
+    def test_api_media_presign_endpoints_and_validation(self):
+        # 1. Invalid API key -> 401
+        r_401 = self.client.post(
+            "/api/media/presign",
+            json={"filename": "ex1.mp4"},
+            headers={"X-API-Key": "wrong_key"},
+        )
+        self.assertEqual(r_401.status_code, 401)
+
+        # 2. Path traversal / empty filename -> 400
+        for bad_name in ("", "../secret.mp4", "folder/file.mp4", "a\\b.mp4"):
+            r_400 = self.client.post(
+                "/api/media/presign",
+                json={"filename": bad_name},
+                headers={"X-API-Key": rf_main.PRIMARY_SECRET_API_KEY},
+            )
+            self.assertEqual(r_400.status_code, 400)
+
+        # 3. Unconfigured S3 -> 503
+        storage_no_s3 = ArvanS3Storage()
+        storage_no_s3.access_key = ""
+        storage_no_s3.secret_key = ""
+        with patch.object(rf_main, "s3", storage_no_s3):
+            r_503 = self.client.post(
+                "/api/media/presign",
+                json={"filename": "valid.mp4"},
+                headers={"X-API-Key": rf_main.PRIMARY_SECRET_API_KEY},
+            )
+            self.assertEqual(r_503.status_code, 503)
+
+        # 4. Valid video, image, and Persian filenames + cache invalidation
+        mock_storage = ArvanS3Storage()
+        mock_storage._media_cache = ([{"filename": "old.mp4"}], "1.00")
+        fake_boto = MagicMock()
+        fake_boto.generate_presigned_url.return_value = "https://nemov-storage.s3.ir-central1.arvanstorage.ir/video/ex.mp4?X-Amz-Signature=abc"
+        mock_storage._client = fake_boto
+        mock_storage.access_key = "k"
+        mock_storage.secret_key = "s"
+
+        with patch.object(rf_main, "s3", mock_storage):
+            r_vid = self.client.post(
+                "/api/media/presign",
+                json={"filename": "اسکوات.mp4"},
+                headers={"X-API-Key": rf_main.PRIMARY_SECRET_API_KEY},
+            )
+            self.assertEqual(r_vid.status_code, 200)
+            dv = r_vid.json()
+            self.assertTrue(dv["success"])
+            self.assertEqual(dv["key"], "video/اسکوات.mp4")
+            self.assertEqual(dv["headers"]["Content-Type"], "video/mp4")
+            self.assertEqual(dv["headers"]["x-amz-acl"], "public-read")
+            self.assertIsNone(mock_storage._media_cache)
+
+            r_img = self.client.post(
+                "/api/media/presign",
+                json={"filename": "pose.jpg"},
+                headers={"X-API-Key": rf_main.PRIMARY_SECRET_API_KEY},
+            )
+            self.assertEqual(r_img.status_code, 200)
+            di = r_img.json()
+            self.assertEqual(di["key"], "image/pose.jpg")
+            self.assertEqual(di["headers"]["Content-Type"], "image/jpeg")
+            self.assertIn("/image/pose.jpg", di["url"])
+
 
 if __name__ == "__main__":
     unittest.main()

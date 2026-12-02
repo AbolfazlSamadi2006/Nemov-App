@@ -5,25 +5,142 @@ import ssl
 import time
 import socket
 import errno
+import http.client
 import tempfile
+import threading
 import urllib.request
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urlsplit
 from PIL import Image
 import config
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import Exercise
 
+_THREAD_LOCAL = threading.local()
+
 VIDEO_EXTENSIONS = ['.mp4', '.avi', '.mkv', '.webm', '.mov']
 IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif']
 
 
+class _HttpResponse:
+    """Minimal Keep-Alive response wrapper compatible with presigned & multipart uploads."""
+
+    def __init__(self, status_code: int, content: bytes):
+        self.status_code = status_code
+        self.content = content
+
+    def json(self):
+        return json.loads(self.content.decode("utf-8"))
+
+
+class _KeepAliveHttpClient:
+    """Thread-local stdlib HTTP/1.1 Keep-Alive connection pool (zero external dependencies)."""
+
+    def __init__(self):
+        self._conns: dict[tuple[str, str, int], http.client.HTTPConnection] = {}
+        self._ssl_ctx = ssl.create_default_context()
+        self._ssl_ctx.check_hostname = False
+        self._ssl_ctx.verify_mode = ssl.CERT_NONE
+
+    def _get_conn(self, scheme: str, host: str, port: int, timeout: float):
+        key = (scheme, host, port)
+        conn = self._conns.get(key)
+        if conn is None:
+            if scheme == "https":
+                conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            self._conns[key] = conn
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+        return key, conn
+
+    def _drop_conn(self, key: tuple[str, str, int]):
+        conn = self._conns.pop(key, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def request(self, method: str, url: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 30.0) -> _HttpResponse:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+
+        req_headers = {"Connection": "keep-alive"}
+        if headers:
+            req_headers.update(headers)
+
+        key, conn = self._get_conn(scheme, host, port, timeout)
+        try:
+            conn.request(method, path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            if resp.will_close:
+                self._drop_conn(key)
+            return _HttpResponse(resp.status, data)
+        except (http.client.HTTPException, ConnectionResetError, BrokenPipeError):
+            # Reopen cleanly once if an idle Keep-Alive socket was closed by peer
+            self._drop_conn(key)
+            key, conn = self._get_conn(scheme, host, port, timeout)
+            try:
+                conn.request(method, path, body=body, headers=req_headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                if resp.will_close:
+                    self._drop_conn(key)
+                return _HttpResponse(resp.status, data)
+            except Exception:
+                self._drop_conn(key)
+                raise
+        except Exception:
+            self._drop_conn(key)
+            raise
+
+    def post(self, url: str, body: bytes | None = None, json_data: dict | None = None, headers: dict | None = None, timeout: float = 30.0) -> _HttpResponse:
+        req_headers = dict(headers or {})
+        payload = body
+        if json_data is not None:
+            payload = json.dumps(json_data).encode("utf-8")
+            req_headers.setdefault("Content-Type", "application/json")
+        return self.request("POST", url, body=payload, headers=req_headers, timeout=timeout)
+
+    def put(self, url: str, body: bytes | None = None, headers: dict | None = None, timeout: float = 30.0) -> _HttpResponse:
+        return self.request("PUT", url, body=body, headers=headers, timeout=timeout)
+
+
+def _get_http_session() -> _KeepAliveHttpClient:
+    """Returns a thread-local Keep-Alive HTTP client with socket reuse."""
+    client = getattr(_THREAD_LOCAL, "http_session", None)
+    if client is None:
+        client = _KeepAliveHttpClient()
+        _THREAD_LOCAL.http_session = client
+    return client
+
+
 def _is_transient_network_error(exc: Exception) -> bool:
     """Checks if the exception is caused by transient network drops, TCP RST (10054), or timeouts."""
-    if isinstance(exc, (TimeoutError, socket.timeout, ConnectionResetError)):
+    if isinstance(exc, (
+        TimeoutError,
+        socket.timeout,
+        ConnectionResetError,
+        BrokenPipeError,
+        http.client.HTTPException,
+    )):
         return True
     err_str = str(exc).lower()
     if any(k in err_str for k in ("10054", "forcibly closed", "connection reset", "timed out", "remote end closed", "remotedisconnected")):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (errno.ECONNRESET, 10054, errno.ETIMEDOUT, 10060):
         return True
     if isinstance(exc, urllib.error.URLError):
         reason = getattr(exc, "reason", None)
@@ -46,6 +163,163 @@ def _format_network_error_message(exc: Exception) -> str:
     if "timed out" in err_str.lower() or isinstance(exc, (TimeoutError, socket.timeout)):
         return "مهلت زمانی اتصال به سرور به پایان رسید (Timeout). لطفاً سرعت اینترنت را بررسی نموده و دوباره تلاش کنید."
     return f"خطای ارتباط با سرور: {err_str}"
+
+
+def _build_multipart_body(filename: str, file_bytes: bytes, content_type: str) -> tuple[bytes, str]:
+    boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
+    body = bytearray()
+    body.extend(f"--{boundary}\r\n".encode("utf-8"))
+    body.extend(b'Content-Disposition: form-data; name="filename"\r\n\r\n')
+    body.extend(f"{filename}\r\n".encode("utf-8"))
+    body.extend(f"--{boundary}\r\n".encode("utf-8"))
+    body.extend(f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"))
+    body.extend(f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"))
+    body.extend(file_bytes)
+    body.extend(b"\r\n")
+    body.extend(f"--{boundary}--\r\n".encode("utf-8"))
+    return bytes(body), boundary
+
+
+def _try_direct_presigned_upload(
+    base_url: str,
+    filename: str,
+    file_bytes: bytes,
+    content_type: str,
+    is_image: bool,
+    adaptive_timeout: int,
+) -> tuple[bool, str, str] | None:
+    """Requests a presigned S3 PUT URL and uploads directly to ArvanCloud; returns None to trigger proxy fallback."""
+    session = _get_http_session()
+    try:
+        presign_resp = session.post(
+            f"{base_url}/api/media/presign",
+            json_data={"filename": filename, "content_type": content_type, "is_image": is_image},
+            headers={
+                "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
+                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+            },
+            timeout=20,
+        )
+    except Exception:
+        return None
+
+    if presign_resp.status_code in (404, 405, 501, 503) or presign_resp.status_code != 200:
+        return None
+
+    try:
+        pdata = presign_resp.json()
+    except Exception:
+        return None
+
+    upload_url = (pdata.get("upload_url") or "").strip()
+    if not pdata.get("success") or not upload_url:
+        return None
+
+    put_headers = dict(pdata.get("headers") or {})
+    put_headers.setdefault("Content-Type", content_type)
+    put_headers.setdefault("x-amz-acl", "public-read")
+
+    folder = "image" if is_image else "video"
+    public_url = (pdata.get("url") or f"{base_url}/{folder}/{filename}").strip()
+
+    for attempt in range(1, 4):
+        try:
+            put_resp = session.put(
+                upload_url,
+                body=file_bytes,
+                headers=put_headers,
+                timeout=adaptive_timeout,
+            )
+            if put_resp.status_code in (200, 201, 204):
+                return True, public_url, filename
+            if put_resp.status_code in (502, 503, 504) and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            return None
+        except Exception as exc:
+            if _is_transient_network_error(exc) and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            return None
+    return None
+
+
+def _upload_media_bytes_with_fallback(
+    base_url: str,
+    primary_endpoint: str,
+    filename: str,
+    file_bytes: bytes,
+    content_type: str,
+    is_image: bool,
+    adaptive_timeout: int,
+    fallback_endpoint: str | None = None,
+    default_fail_msg: str = "خطا در ارسال فایل به سرور",
+) -> tuple[bool, str, str]:
+    """Uploads media via direct presigned PUT first, falling back to Runflare Keep-Alive multipart."""
+    direct = _try_direct_presigned_upload(
+        base_url=base_url,
+        filename=filename,
+        file_bytes=file_bytes,
+        content_type=content_type,
+        is_image=is_image,
+        adaptive_timeout=adaptive_timeout,
+    )
+    if direct is not None:
+        return direct
+
+    session = _get_http_session()
+    mp_body, boundary = _build_multipart_body(filename, file_bytes, content_type)
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
+        "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+    }
+    folder = "image" if is_image else "video"
+    last_exc = None
+
+    for attempt in range(1, 4):
+        try:
+            resp = session.post(
+                primary_endpoint,
+                body=mp_body,
+                headers=headers,
+                timeout=adaptive_timeout,
+            )
+            if resp.status_code == 404 and fallback_endpoint:
+                resp = session.post(
+                    fallback_endpoint,
+                    body=mp_body,
+                    headers=headers,
+                    timeout=adaptive_timeout,
+                )
+
+            if resp.status_code in (200, 201):
+                resp_data = resp.json()
+                if resp_data.get("success", True):
+                    media_url = resp_data.get("url", f"{base_url}/{folder}/{filename}")
+                    return True, media_url, filename
+                return False, resp_data.get("detail", resp_data.get("message", default_fail_msg)), filename
+
+            if resp.status_code in (502, 503, 504) and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+
+            try:
+                err_data = resp.json()
+                msg = err_data.get("detail", err_data.get("message", f"خطای سرور: {resp.status_code}"))
+            except Exception:
+                msg = f"خطای سرور (کد {resp.status_code})"
+            return False, msg, filename
+        except Exception as exc:
+            last_exc = exc
+            if _is_transient_network_error(exc) and attempt < 3:
+                time.sleep(2 * attempt)
+                continue
+            break
+
+    if last_exc:
+        return False, _format_network_error_message(last_exc), filename
+    return False, default_fail_msg, filename
 
 
 def upload_exercise_video_to_cloud(video_path: str, custom_filename: str = None) -> tuple[bool, str, str]:
@@ -102,66 +376,16 @@ def upload_exercise_video_to_cloud(video_path: str, custom_filename: str = None)
 
         file_size_mb = len(video_bytes) / (1024 * 1024)
         adaptive_timeout = max(180, int(file_size_mb * 45))
-
-        boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-        body = bytearray()
-
-        # Field: filename
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(b'Content-Disposition: form-data; name="filename"\r\n\r\n')
-        body.extend(f"{filename}\r\n".encode("utf-8"))
-
-        # Field: file
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"))
-        body.extend(b"Content-Type: video/mp4\r\n\r\n")
-        body.extend(video_bytes)
-        body.extend(b"\r\n")
-
-        # Closing boundary
-        body.extend(f"--{boundary}--\r\n".encode("utf-8"))
-
-        req = urllib.request.Request(upload_endpoint, data=bytes(body), method="POST")
-        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-        req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-        req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
-        req.add_header("Connection", "close")
-
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-
-        max_retries = 3
-        last_exc = None
-        for attempt in range(1, max_retries + 1):
-            try:
-                with urllib.request.urlopen(req, timeout=adaptive_timeout, context=ctx) as response:
-                    resp_data = json.loads(response.read().decode("utf-8"))
-                    if response.status in (200, 201) and resp_data.get("success", True):
-                        video_url = resp_data.get("url", f"{base_url}/video/{filename}")
-                        return True, video_url, filename
-                    else:
-                        return False, resp_data.get("detail", resp_data.get("message", "خطا در آپلود ویدیو")), filename
-            except urllib.error.HTTPError as e:
-                if e.code in (502, 503, 504) and attempt < max_retries:
-                    time.sleep(2 * attempt)
-                    continue
-                try:
-                    err_data = json.loads(e.read().decode("utf-8"))
-                    msg = err_data.get("detail", err_data.get("message", f"خطای سرور: {e.code}"))
-                except Exception:
-                    msg = f"خطای سرور (کد {e.code})"
-                return False, msg, filename
-            except Exception as e:
-                last_exc = e
-                if _is_transient_network_error(e) and attempt < max_retries:
-                    time.sleep(2 * attempt)
-                    continue
-                break
-
-        if last_exc:
-            return False, _format_network_error_message(last_exc), filename
-        return False, "خطا در ارسال ویدیو به سرور", filename
+        return _upload_media_bytes_with_fallback(
+            base_url=base_url,
+            primary_endpoint=upload_endpoint,
+            filename=filename,
+            file_bytes=video_bytes,
+            content_type="video/mp4",
+            is_image=False,
+            adaptive_timeout=adaptive_timeout,
+            default_fail_msg="خطا در ارسال ویدیو به سرور",
+        )
     finally:
         if temp_h264_path and os.path.exists(temp_h264_path):
             try:
@@ -209,83 +433,17 @@ def upload_exercise_image_to_cloud(image_path: str, custom_filename: str = None)
 
         img_size_mb = len(img_bytes) / (1024 * 1024)
         adaptive_timeout = max(90, int(img_size_mb * 30))
-
-        boundary = f"----WebKitFormBoundary{uuid.uuid4().hex}"
-        body = bytearray()
-
-        # Field: filename
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(b'Content-Disposition: form-data; name="filename"\r\n\r\n')
-        body.extend(f"{filename}\r\n".encode("utf-8"))
-
-        # Field: file
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"))
-        body.extend(b"Content-Type: image/jpeg\r\n\r\n")
-        body.extend(img_bytes)
-        body.extend(b"\r\n")
-
-        # Closing boundary
-        body.extend(f"--{boundary}--\r\n".encode("utf-8"))
-
-        req = urllib.request.Request(upload_endpoint, data=bytes(body), method="POST")
-        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-        req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-        req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
-        req.add_header("Connection", "close")
-
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-
-        max_retries = 3
-        last_exc = None
-        for attempt in range(1, max_retries + 1):
-            try:
-                try:
-                    with urllib.request.urlopen(req, timeout=adaptive_timeout, context=ctx) as response:
-                        resp_data = json.loads(response.read().decode("utf-8"))
-                        if response.status in (200, 201) and resp_data.get("success", True):
-                            image_url = resp_data.get("url", f"{base_url}/image/{filename}")
-                            return True, image_url, filename
-                        else:
-                            return False, resp_data.get("detail", resp_data.get("message", "خطا در آپلود تصویر")), filename
-                except urllib.error.HTTPError as http_err:
-                    # Fallback to /api/video/upload which also handles images
-                    if http_err.code == 404:
-                        fallback_endpoint = f"{base_url}/api/video/upload"
-                        fallback_req = urllib.request.Request(fallback_endpoint, data=bytes(body), method="POST")
-                        fallback_req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-                        fallback_req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-                        fallback_req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
-                        fallback_req.add_header("Connection", "close")
-                        with urllib.request.urlopen(fallback_req, timeout=adaptive_timeout, context=ctx) as response:
-                            resp_data = json.loads(response.read().decode("utf-8"))
-                            if response.status in (200, 201) and resp_data.get("success", True):
-                                image_url = resp_data.get("url", f"{base_url}/image/{filename}")
-                                return True, image_url, filename
-                    raise http_err
-
-            except urllib.error.HTTPError as e:
-                if e.code in (502, 503, 504) and attempt < max_retries:
-                    time.sleep(2 * attempt)
-                    continue
-                try:
-                    err_data = json.loads(e.read().decode("utf-8"))
-                    msg = err_data.get("detail", err_data.get("message", f"خطای سرور: {e.code}"))
-                except Exception:
-                    msg = f"خطای سرور (کد {e.code})"
-                return False, msg, filename
-            except Exception as e:
-                last_exc = e
-                if _is_transient_network_error(e) and attempt < max_retries:
-                    time.sleep(2 * attempt)
-                    continue
-                break
-
-        if last_exc:
-            return False, _format_network_error_message(last_exc), filename
-        return False, "خطا در ارسال تصویر به سرور", filename
+        return _upload_media_bytes_with_fallback(
+            base_url=base_url,
+            primary_endpoint=upload_endpoint,
+            filename=filename,
+            file_bytes=img_bytes,
+            content_type="image/jpeg",
+            is_image=True,
+            adaptive_timeout=adaptive_timeout,
+            fallback_endpoint=f"{base_url}/api/video/upload",
+            default_fail_msg="خطا در ارسال تصویر به سرور",
+        )
     finally:
         if temp_img_path and os.path.exists(temp_img_path):
             try:
@@ -388,12 +546,14 @@ def sync_all_pending_exercise_media(
     progress_callback=None,
     exercise_ids=None,
     item_synced_callback=None,
+    max_workers: int = 3,
 ) -> tuple[int, int, list]:
     """
     Scans exercises with a local media file needing cloud synchronization (optionally
-    scoped to `exercise_ids`) and uploads them to Runflare / ArvanCloud Object Storage.
+    scoped to `exercise_ids`) and uploads them concurrently using presigned direct S3
+    with Keep-Alive fallback. SQLAlchemy ORM commits remain strictly on the calling thread.
 
-    progress_callback(current, total, exercise_name) fires before each item.
+    progress_callback(current, total, exercise_name) fires as each item completes (or fails).
     item_synced_callback(exercise_id, exercise_name, remaining_global, remaining_batch)
     fires right after each item commits cleanly so UI counters can decrement one-by-one.
     Returns: (success_count, fail_count, list_of_errors)
@@ -422,32 +582,55 @@ def sync_all_pending_exercise_media(
         success_count = 0
         fail_count = 0
         errors = []
+        completed_count = 0
 
-        for idx, ex in enumerate(pending_exercises, start=1):
-            if progress_callback:
-                progress_callback(idx, total, ex.name_fa)
+        ex_by_id = {ex.id: ex for ex in pending_exercises}
+        upload_jobs: list[tuple[int, str, str]] = []
 
+        for ex in pending_exercises:
             actual_path = resolve_exercise_media_path(ex.media_path)
             if not actual_path or not os.path.exists(actual_path):
+                completed_count += 1
+                if progress_callback:
+                    progress_callback(completed_count, total, ex.name_fa)
                 fail_count += 1
                 errors.append(f"فایل رسانه برای حرکت «{ex.name_fa}» یافت نشد.")
-                continue
-
-            success, res_url, fname = upload_exercise_media_to_cloud(actual_path)
-            if success:
-                ex.video_cloud_url = res_url
-                if not ex.video_url or "workers.dev" in ex.video_url:
-                    ex.video_url = res_url
-                session.commit()
-                mark_data_changed()
-                success_count += 1
-                remaining_global = max(0, remaining_global - 1)
-                remaining_batch = max(0, remaining_batch - 1)
-                if item_synced_callback:
-                    item_synced_callback(ex.id, ex.name_fa, remaining_global, remaining_batch)
             else:
-                fail_count += 1
-                errors.append(f"خطا در آپلود حرکت «{ex.name_fa}»: {res_url}")
+                upload_jobs.append((ex.id, ex.name_fa, actual_path))
+
+        if upload_jobs:
+            effective_workers = max(1, min(int(max_workers or 1), 4, len(upload_jobs)))
+            with ThreadPoolExecutor(max_workers=effective_workers) as executor:
+                future_map = {
+                    executor.submit(upload_exercise_media_to_cloud, actual_path): (ex_id, ex_name)
+                    for ex_id, ex_name, actual_path in upload_jobs
+                }
+                for future in as_completed(future_map):
+                    ex_id, ex_name = future_map[future]
+                    completed_count += 1
+                    try:
+                        success, res_url, _fname = future.result()
+                    except Exception as exc:
+                        success, res_url = False, str(exc)
+
+                    if progress_callback:
+                        progress_callback(completed_count, total, ex_name)
+
+                    if success:
+                        ex = ex_by_id[ex_id]
+                        ex.video_cloud_url = res_url
+                        if not ex.video_url or "workers.dev" in ex.video_url:
+                            ex.video_url = res_url
+                        session.commit()
+                        mark_data_changed()
+                        success_count += 1
+                        remaining_global = max(0, remaining_global - 1)
+                        remaining_batch = max(0, remaining_batch - 1)
+                        if item_synced_callback:
+                            item_synced_callback(ex.id, ex_name, remaining_global, remaining_batch)
+                    else:
+                        fail_count += 1
+                        errors.append(f"خطا در آپلود حرکت «{ex_name}»: {res_url}")
 
         return success_count, fail_count, errors
     finally:
@@ -458,12 +641,14 @@ def sync_all_pending_exercise_videos(
     progress_callback=None,
     exercise_ids=None,
     item_synced_callback=None,
+    max_workers: int = 3,
 ) -> tuple[int, int, list]:
     """Backward compatibility alias for sync_all_pending_exercise_media."""
     return sync_all_pending_exercise_media(
         progress_callback=progress_callback,
         exercise_ids=exercise_ids,
         item_synced_callback=item_synced_callback,
+        max_workers=max_workers,
     )
 
 
