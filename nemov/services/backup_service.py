@@ -12,6 +12,7 @@ import errno
 from pathlib import Path
 from datetime import datetime
 import config
+from config import _remove_wal_sidecars
 from nemov.database.connection import SessionLocal, checkpoint_wal
 from nemov.models.database_models import BackupRecord
 from nemov.utils.jalali_date import gregorian_to_shamsi
@@ -38,6 +39,7 @@ def _atomic_sqlite_backup(src_db: Path, dest_db: Path) -> bool:
         src_conn.close()
         src_conn = None
         os.replace(tmp_db, dest_db)
+        _remove_wal_sidecars(dest_db)
         return True
     except Exception:
         for conn in (dst_conn, src_conn):
@@ -47,6 +49,7 @@ def _atomic_sqlite_backup(src_db: Path, dest_db: Path) -> bool:
                 except Exception:
                     pass
         try:
+            _remove_wal_sidecars(dest_db)
             shutil.copy2(src_db, tmp_db)
             os.replace(tmp_db, dest_db)
             return True
@@ -317,14 +320,17 @@ def download_and_restore_cloud_backup(trainer_phone: str, server_url: str = None
                             pass
 
                     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    _remove_wal_sidecars(config.DB_PATH)
                     with open(config.DB_PATH, "wb") as f:
                         f.write(data_bytes)
 
                     # Sync to AppData
                     try:
                         config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+                        _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
                         shutil.copy2(config.DB_PATH, config.APPDATA_DATA_DIR / "nemov.db")
                         try:
+                            _remove_wal_sidecars(config.APPDATA_DATA_DIR / "yalda.db")
                             shutil.copy2(config.DB_PATH, config.APPDATA_DATA_DIR / "yalda.db")
                         except Exception:
                             pass
@@ -466,14 +472,18 @@ class BackupService:
             raise FileNotFoundError("فایل بک‌آپ یافت نشد.")
 
         if filepath.endswith(".zip"):
+            _remove_wal_sidecars(config.DB_PATH)
             with zipfile.ZipFile(filepath, "r") as zipf:
                 zipf.extractall(config.DATA_DIR)
         elif filepath.endswith(".db"):
+            _remove_wal_sidecars(config.DB_PATH)
             shutil.copy2(filepath, config.DB_PATH)
             try:
                 config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+                _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
                 shutil.copy2(filepath, config.APPDATA_DATA_DIR / "nemov.db")
                 try:
+                    _remove_wal_sidecars(config.APPDATA_DATA_DIR / "yalda.db")
                     shutil.copy2(filepath, config.APPDATA_DATA_DIR / "yalda.db")
                 except Exception:
                     pass

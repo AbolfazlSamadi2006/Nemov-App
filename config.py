@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-
+import sqlite3
 import sys
 import shutil
 
@@ -41,6 +41,17 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 BRANDING_DIR = DATA_DIR / "branding"
 BRANDING_DIR.mkdir(parents=True, exist_ok=True)
 
+def _remove_wal_sidecars(db_path: Path):
+    """Deletes stale SQLite WAL/SHM sidecar files before replacing a .db file."""
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{db_path}{suffix}")
+        if sidecar.exists():
+            try:
+                sidecar.unlink()
+            except Exception:
+                pass
+
+
 def sync_data_directories():
     """Finds the latest database (nemov.db or yalda.db) across runtime data folder, backups folder, and persistent AppData folder (with legacy YaldaGym migration fallback) to guarantee zero data loss."""
     search_locations = [
@@ -60,24 +71,63 @@ def sync_data_directories():
         for db_name in ["nemov.db", "yalda.db"]:
             db_p = loc / db_name
             if db_p.exists() and db_p.stat().st_size > 0:
-                db_candidates.append((db_p.stat().st_mtime, db_p, loc))
-        # Also check latest_backup.db inside backups/
+                wal_db = Path(f"{db_p}-wal")
+                eff_mtime = max(db_p.stat().st_mtime, wal_db.stat().st_mtime if wal_db.exists() else 0.0)
+                db_candidates.append((eff_mtime, db_p, loc))
+        # Also check latest_backup.db inside backups/ (with effective WAL mtime)
         backup_p = loc / "backups" / "latest_backup.db"
+        wal_p = Path(f"{backup_p}-wal")
         if backup_p.exists() and backup_p.stat().st_size > 0:
-            db_candidates.append((backup_p.stat().st_mtime, backup_p, loc))
+            eff_mtime = max(backup_p.stat().st_mtime, wal_p.stat().st_mtime if wal_p.exists() else 0.0)
+            db_candidates.append((eff_mtime, backup_p, loc))
             
     if db_candidates:
         db_candidates.sort(key=lambda x: x[0], reverse=True)
         latest_mtime, latest_db, latest_loc = db_candidates[0]
         
-        # Mirror latest DB to all target locations (both nemov.db and legacy yalda.db fallback)
+        # Mirror latest DB to all target locations cleanly (purging stale WAL sidecars first)
         for target_loc in target_locations:
             target_loc.mkdir(parents=True, exist_ok=True)
             for target_name in ["nemov.db", "yalda.db"]:
                 target_db = target_loc / target_name
-                if not target_db.exists() or target_db.stat().st_mtime < latest_mtime:
+                try:
+                    if target_db.exists() and target_db.resolve() == latest_db.resolve():
+                        continue
+                except Exception:
+                    pass
+                tgt_wal = Path(f"{target_db}-wal")
+                tgt_mtime = max(
+                    target_db.stat().st_mtime if target_db.exists() else 0.0,
+                    tgt_wal.stat().st_mtime if tgt_wal.exists() else 0.0,
+                )
+                if not target_db.exists() or tgt_mtime < latest_mtime:
                     try:
-                        shutil.copy2(latest_db, target_db)
+                        _remove_wal_sidecars(target_db)
+                        tmp_db = target_db.with_suffix(".db.sync.tmp")
+                        src_c = None
+                        dst_c = None
+                        try:
+                            src_c = sqlite3.connect(str(latest_db), timeout=2.0)
+                            dst_c = sqlite3.connect(str(tmp_db))
+                            src_c.backup(dst_c)
+                            dst_c.close()
+                            dst_c = None
+                            src_c.close()
+                            src_c = None
+                            os.replace(tmp_db, target_db)
+                        except Exception:
+                            for c in (dst_c, src_c):
+                                if c is not None:
+                                    try:
+                                        c.close()
+                                    except Exception:
+                                        pass
+                            if tmp_db.exists():
+                                try:
+                                    tmp_db.unlink()
+                                except Exception:
+                                    pass
+                            shutil.copy2(latest_db, target_db)
                     except Exception:
                         pass
             
