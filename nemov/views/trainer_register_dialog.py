@@ -7,6 +7,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap
 import config
 from nemov.auth.authentication import register_trainer, CurrentUser
+from nemov.utils.security import normalize_digits
 from nemov.views.components.jalali_calendar_widget import JalaliDatePicker
 from nemov.views.components.field_validator import (
     MicroWarningLabel, validate_phone, validate_birthdate_age
@@ -379,14 +380,14 @@ class TrainerRegisterDialog(QDialog):
                 }}
             """
 
-            if password != confirm_password:
+            if normalize_digits(password) != normalize_digits(confirm_password):
                 self.txt_password_confirm.setStyleSheet(ERROR_STYLE)
                 self.lbl_pass_confirm_error.setText("❌ رمزهای عبور با یکدیگر مغایرت دارند.")
                 self.lbl_pass_confirm_error.setVisible(True)
                 self.txt_password_confirm.setFocus()
                 return
 
-            if recovery_code != confirm_recovery:
+            if normalize_digits(recovery_code) != normalize_digits(confirm_recovery):
                 self.txt_recovery_confirm.setStyleSheet(ERROR_STYLE)
                 self.lbl_rec_confirm_error.setText("❌ رمزهای ریکاوری با یکدیگر مغایرت دارند.")
                 self.lbl_rec_confirm_error.setVisible(True)

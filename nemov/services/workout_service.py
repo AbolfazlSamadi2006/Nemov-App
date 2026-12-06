@@ -149,7 +149,7 @@ class WorkoutService:
         try:
             plan = WorkoutPlan(
                 title=plan_data.get("title"),
-                goal=plan_data.get("goal"),
+                goal=plan_data.get("goal") or "general",
                 days_per_week=int(plan_data.get("days_per_week", 3)),
                 training_level=plan_data.get("training_level", "beginner"),
                 target_muscle_groups=plan_data.get("target_muscle_groups"),

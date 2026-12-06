@@ -9,6 +9,7 @@ class CircularImagePreviewDialog(QDialog):
     
     def __init__(self, photo_path: str, title: str = "", parent=None):
         super().__init__(parent)
+        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setModal(True)

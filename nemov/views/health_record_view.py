@@ -128,9 +128,7 @@ class MedicalDocumentViewerDialog(QDialog):
         if self.notes_str:
             lbl_notes = QLabel(f"💬 توضیحات مربی: {self.notes_str}")
             lbl_notes.setWordWrap(True)
-            from nemov.utils.theme_manager import ThemeManager
-            palette = ThemeManager.get_current_palette()
-            lbl_notes.setStyleSheet(f"color: {palette.text_primary}; font-size: 12px; background-color: {palette.bg_surface}; border: 1px solid {palette.border_light}; padding: 8px 12px; border-radius: 6px;")
+            lbl_notes.setStyleSheet(f"color: {pal.text_primary}; font-size: 12px; background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; padding: 8px 12px; border-radius: 6px;")
             layout.addWidget(lbl_notes)
 
         # Footer Row with Close Button

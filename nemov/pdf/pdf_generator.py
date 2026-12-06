@@ -169,9 +169,10 @@ def setup_fonts():
 
 def reshape_title_text(text: str) -> str:
     """Reshapes Persian title/header text for B Titr and wraps unsupported Latin/symbol glyphs in fallback font."""
+    import html
     disp = reshape_text(text)
     if not disp or not _TITLE_FONT_CHARS or TITLE_FONT_NAME != "BTitr":
-        return disp
+        return html.escape(disp, quote=False) if disp else disp
     out = []
     in_fallback = False
     for ch in disp:
@@ -182,7 +183,7 @@ def reshape_title_text(text: str) -> str:
         elif supported and in_fallback:
             out.append("</font>")
             in_fallback = False
-        out.append(ch)
+        out.append(html.escape(ch, quote=False))
     if in_fallback:
         out.append("</font>")
     return "".join(out)
@@ -411,7 +412,7 @@ class PDFGenerator:
         if logo_path and os.path.exists(logo_path):
             try:
                 from reportlab.platypus import Image as RLImage
-                logo_img = RLImage(logo_path, width=48, height=48)
+                logo_img = RLImage(logo_path, width=48, height=48, kind="proportional")
                 logo_img.hAlign = 'LEFT'
             except Exception:
                 logo_img = None
@@ -625,7 +626,7 @@ class PDFGenerator:
         if logo_path and os.path.exists(logo_path):
             try:
                 from reportlab.platypus import Image as RLImage
-                logo_img = RLImage(logo_path, width=48, height=48)
+                logo_img = RLImage(logo_path, width=48, height=48, kind="proportional")
                 logo_img.hAlign = 'LEFT'
             except Exception:
                 logo_img = None
@@ -828,7 +829,7 @@ class PDFGenerator:
         if logo_path and os.path.exists(logo_path):
             try:
                 from reportlab.platypus import Image as RLImage
-                logo_img = RLImage(logo_path, width=48, height=48)
+                logo_img = RLImage(logo_path, width=48, height=48, kind="proportional")
                 logo_img.hAlign = 'LEFT'
             except Exception:
                 logo_img = None

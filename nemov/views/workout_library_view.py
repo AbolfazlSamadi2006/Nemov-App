@@ -1,10 +1,11 @@
 from datetime import datetime
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QMessageBox, QTextEdit, QFileDialog, QCheckBox, QFrame, QScrollArea,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QMessageBox, QTextEdit, QFileDialog, QCheckBox, QFrame, QScrollArea,
     QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QAbstractItemView
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QRect, QModelIndex, QEvent
 from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent, QPen
+import config
 from nemov.services.workout_service import WorkoutService
 from nemov.views.components.media_viewer_dialog import MediaViewerDialog
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner

@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtCore import pyqtSignal, Qt
 from nemov.services.member_service import MemberService
+from nemov.models.database_models import Member
 from nemov.services.workout_service import WorkoutService
 from nemov.services.nutrition_service import NutritionService
 from nemov.views.health_record_view import HealthRecordView
