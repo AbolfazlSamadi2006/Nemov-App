@@ -481,6 +481,8 @@ async def api_media_upload(
         return _rate_limit_json(retry, f"تعداد درخواست‌های آپلود رسانه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
 
     fn = (filename or file.filename or "media.mp4").strip()
+    if not fn or ".." in fn or "/" in fn or "\\" in fn:
+        return JSONResponse({"success": False, "detail": "نام فایل نامعتبر است."}, status_code=400)
     is_image, ctype = _resolve_media_type_and_mime(
         fn,
         is_image_hint=True if "/image/" in str(request.url.path) else None,
