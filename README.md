@@ -6,7 +6,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/نسخه-v3.4.5-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.5)
+[![Version](https://img.shields.io/badge/نسخه-v3.4.6-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.6)
 [![Platform](https://img.shields.io/badge/پلتفرم-Windows%2010%20%7C%2011%20(64--bit)-blue.svg?style=for-the-badge&logo=windows)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB.svg?style=for-the-badge&logo=python)](https://python.org)
 [![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52.svg?style=for-the-badge&logo=qt)](https://www.riverbankcomputing.com/software/pyqt/)
@@ -15,7 +15,7 @@
 
 <br/><br/>
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.5/Nemov_Setup_v3.4.5.exe">
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.6/Nemov_Setup_v3.4.6.exe">
   <img src="resources/github_assets/download_btn_v3_4_5.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۵ (Nemov_Setup_v3.4.5.exe)" />
 </a>
 
@@ -97,7 +97,7 @@
 
 ### ۱. نصب سریع برای مربیان و کاربران نهایی (Windows Installer)
 1. فایل نصاب آخرین نسخه را از بخش **[Releases](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)** دانلود نمایید:
-   - فایل: `Nemov_Setup_v3.4.5.exe`
+   - فایل: `Nemov_Setup_v3.4.6.exe`
 2. فایل ستاپ را اجرا کرده و مسیر نصب دلخواه را انتخاب کنید.
 3. پس از اتمام نصب، آیکون نرم‌افزار روی دسکتاپ و منوی استارت ایجاد شده و برنامه آماده استفاده خواهد بود.
 
@@ -131,7 +131,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 <div align="center">
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.5/Nemov_Setup_v3.4.5.exe">
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.6/Nemov_Setup_v3.4.6.exe">
   <img src="resources/github_assets/download_btn_v3_4_5.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۵ (Nemov_Setup_v3.4.5.exe)" />
 </a>
 
