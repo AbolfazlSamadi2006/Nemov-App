@@ -83,6 +83,35 @@ def normalize_phone(raw: str) -> str:
     return ""
 
 
+DEFAULT_ADMIN_SECRET_PATH = "/nemov-ops-console-private"
+_RESERVED_PUBLIC_PREFIXES = (
+    "/admin",
+    "/api",
+    "/static",
+    "/checkout",
+    "/dashboard",
+    "/payment",
+    "/faq",
+    "/terms",
+    "/privacy",
+    "/contact",
+    "/health",
+    "/robots.txt",
+)
+
+
+def normalize_admin_path(raw: str) -> str:
+    """Normalizes hidden admin URL prefix and prevents accidental exposure on `/admin` or public paths."""
+    cleaned = "/" + (raw or "").strip().strip("/")
+    lowered = cleaned.lower()
+    if cleaned == "/" or any(
+        lowered == prefix or lowered.startswith(prefix + "/")
+        for prefix in _RESERVED_PUBLIC_PREFIXES
+    ):
+        return DEFAULT_ADMIN_SECRET_PATH
+    return cleaned
+
+
 def utc_now() -> datetime:
     """Returns timezone-aware current UTC datetime."""
     return datetime.now(timezone.utc)
@@ -226,6 +255,12 @@ class Settings:
     support_phone: str = "09336427711"
     support_email: str = "support@nemovapp.ir"
     support_telegram: str = "https://t.me/AqaSamadi"
+    admin_secret_path: str = DEFAULT_ADMIN_SECRET_PATH
+    admin_username: str = "abolfazl"
+    admin_password: str = "NemovOwnerDev!2026"
+    admin_password_hash: str = ""
+    admin_totp_secret: str = ""
+    admin_session_ttl_seconds: int = 8 * 3600
 
 
 def load_settings(database_url: Optional[str] = None) -> Settings:
@@ -262,4 +297,10 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         support_phone=os.environ.get("SUPPORT_PHONE", "09336427711").strip(),
         support_email=os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip(),
         support_telegram=os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip(),
+        admin_secret_path=normalize_admin_path(os.environ.get("ADMIN_SECRET_PATH", "")),
+        admin_username=(os.environ.get("ADMIN_USERNAME", "abolfazl").strip() or "abolfazl"),
+        admin_password=os.environ.get("ADMIN_PASSWORD", "NemovOwnerDev!2026"),
+        admin_password_hash=os.environ.get("ADMIN_PASSWORD_HASH", "").strip(),
+        admin_totp_secret=os.environ.get("ADMIN_TOTP_SECRET", "").strip(),
+        admin_session_ttl_seconds=int(os.environ.get("ADMIN_SESSION_TTL_SECONDS", str(8 * 3600))),
     )

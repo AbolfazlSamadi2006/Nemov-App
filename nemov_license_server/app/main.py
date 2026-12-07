@@ -1,16 +1,18 @@
 """FastAPI application factory and Phase 1 client licensing API endpoints."""
 
+import hmac
 from pathlib import Path
 from typing import Optional
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import service, web_renderer
-from .config import Settings, load_settings
+from . import admin_auth, admin_renderer, admin_service, service, web_renderer
+from .config import Settings, load_settings, normalize_admin_path
 from .crypto import Ed25519KeyManager, verify_session_token
 from .database import build_engine, create_session_factory, init_db, seed_default_plans
 from .models import Account
@@ -53,6 +55,40 @@ class HeartbeatBody(BaseModel):
 class CheckoutBody(BaseModel):
     plan_code: str = Field(..., max_length=32)
     period_code: str = Field(..., max_length=32)
+
+
+class UpdatePlanPriceBody(BaseModel):
+    plan_code: str = Field(..., max_length=32)
+    period_code: str = Field(..., max_length=32)
+    price_toman: int
+    discount_percent: Optional[int] = None
+    badge_text: Optional[str] = None
+    max_devices: Optional[int] = None
+
+
+class GrantSubscriptionBody(BaseModel):
+    phone: str = Field(..., max_length=32)
+    full_name: str = Field(default="", max_length=120)
+    plan_code: str = Field(..., max_length=32)
+    duration_days: int = 30
+    mode: str = Field(default="replace", max_length=16)
+    amount_toman: int = 0
+    note: str = Field(default="", max_length=256)
+
+
+class RevokeSubscriptionBody(BaseModel):
+    account_id: int
+    reason: str = Field(default="", max_length=256)
+
+
+class BlockAccountBody(BaseModel):
+    blocked: bool = True
+
+
+class ResetDevicesBody(BaseModel):
+    device_id: Optional[int] = None
+    deactivate_all: bool = False
+    reset_switch_quota: bool = False
 
 
 def _client_ip(request: Request) -> str:
@@ -323,8 +359,252 @@ def create_app(
     def page_contact():
         return HTMLResponse(web_renderer.render_contact_page(cfg))
 
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    def robots_txt():
+        return PlainTextResponse(
+            "User-agent: *\n"
+            "Allow: /\n"
+            "Disallow: /checkout\n"
+            "Disallow: /dashboard\n"
+            "Disallow: /payment/\n"
+            "Disallow: /api/\n"
+        )
+
+    admin_prefix = normalize_admin_path(cfg.admin_secret_path)
+
+    def _no_cache(resp):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return resp
+
+    def _get_admin_claims(request: Request) -> Optional[dict]:
+        tok = request.cookies.get(admin_auth.ADMIN_COOKIE_NAME, "")
+        if not tok:
+            return None
+        try:
+            return admin_auth.verify_admin_session_token(tok, cfg.session_secret_key)
+        except ValueError:
+            return None
+
+    def _require_admin(request: Request, verify_csrf: bool = True) -> dict:
+        claims = _get_admin_claims(request)
+        if claims is None:
+            raise service.ServiceError(401, "ADMIN_UNAUTHORIZED", "احراز هویت مدیریت انجام نشده است.")
+        if verify_csrf:
+            sent_csrf = (request.headers.get("X-CSRF-Token") or "").strip()
+            expected_csrf = str(claims.get("csrf") or "")
+            if not sent_csrf or not expected_csrf or not hmac.compare_digest(sent_csrf, expected_csrf):
+                raise service.ServiceError(403, "INVALID_CSRF", "توکن امنیتی CSRF نامعتبر است.")
+        return claims
+
+    @app.get(admin_prefix, response_class=HTMLResponse)
+    def admin_root(request: Request, db: Session = Depends(get_db)):
+        claims = _get_admin_claims(request)
+        if claims is None:
+            return _no_cache(RedirectResponse(url=f"{admin_prefix}/login", status_code=302))
+        summary = admin_service.get_admin_dashboard_summary(db, cfg)
+        html_doc = admin_renderer.render_admin_dashboard_page(
+            admin_prefix=admin_prefix,
+            csrf_token=str(claims.get("csrf") or ""),
+            summary=summary,
+        )
+        return _no_cache(HTMLResponse(html_doc))
+
+    @app.get(f"{admin_prefix}/login", response_class=HTMLResponse)
+    def admin_login_get(request: Request):
+        if _get_admin_claims(request) is not None:
+            return _no_cache(RedirectResponse(url=admin_prefix, status_code=302))
+        return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg)))
+
+    @app.post(f"{admin_prefix}/login")
+    async def admin_login_post(request: Request, db: Session = Depends(get_db)):
+        ip = _client_ip(request)
+        ok_rl, retry = service.check_rate_limit(db, f"rl:admin_login:{ip}", limit=5, window_seconds=900)
+        if not ok_rl:
+            err_msg = f"تعداد تلاش‌های ناموفق زیاد بود. لطفاً {retry} ثانیه دیگر تلاش کنید."
+            accept = request.headers.get("accept", "")
+            if "application/json" in request.headers.get("content-type", "") or "application/json" in accept:
+                return _no_cache(JSONResponse(status_code=429, content={"success": False, "code": "ADMIN_RATE_LIMITED", "detail": err_msg}))
+            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, err_msg), status_code=429))
+
+        ctype = request.headers.get("content-type", "").lower()
+        is_json = "application/json" in ctype
+        if is_json:
+            payload = await request.json()
+            username = str(payload.get("username") or "")
+            password = str(payload.get("password") or "")
+            totp_code = str(payload.get("totp_code") or "")
+        else:
+            raw_body = (await request.body()).decode("utf-8", errors="ignore")
+            parsed = parse_qs(raw_body, keep_blank_values=True)
+            username = (parsed.get("username") or [""])[0]
+            password = (parsed.get("password") or [""])[0]
+            totp_code = (parsed.get("totp_code") or [""])[0]
+
+        ok_cred, msg_cred = admin_auth.verify_admin_credentials(username, password, totp_code, cfg)
+        if not ok_cred:
+            admin_service.record_admin_audit(
+                db, actor=username or "unknown", action="admin_login_failed",
+                target_type="admin", target_id=ip, details={"reason": msg_cred}, ip_address=ip,
+            )
+            db.commit()
+            if is_json:
+                return _no_cache(JSONResponse(status_code=401, content={"success": False, "code": "INVALID_ADMIN_CREDENTIALS", "detail": msg_cred}))
+            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, msg_cred), status_code=401))
+
+        sess_tok, csrf_tok = admin_auth.create_admin_session_token(
+            username=cfg.admin_username,
+            secret_key=cfg.session_secret_key,
+            ttl_seconds=cfg.admin_session_ttl_seconds,
+        )
+        admin_service.record_admin_audit(
+            db, actor=cfg.admin_username, action="admin_login_success",
+            target_type="admin", target_id=ip, details={}, ip_address=ip,
+        )
+        db.commit()
+
+        resp = (
+            JSONResponse({"success": True, "csrf_token": csrf_tok})
+            if is_json
+            else RedirectResponse(url=admin_prefix, status_code=302)
+        )
+        is_https = cfg.public_base_url.startswith("https://") and request.url.scheme == "https"
+        resp.set_cookie(
+            key=admin_auth.ADMIN_COOKIE_NAME,
+            value=sess_tok,
+            max_age=cfg.admin_session_ttl_seconds,
+            httponly=True,
+            samesite="lax",
+            secure=is_https,
+            path="/",
+        )
+        return _no_cache(resp)
+
+    @app.post(f"{admin_prefix}/logout")
+    async def admin_logout(request: Request):
+        claims = _get_admin_claims(request)
+        if claims is not None:
+            raw_body = (await request.body()).decode("utf-8", errors="ignore")
+            parsed = parse_qs(raw_body, keep_blank_values=True)
+            sent_csrf = (request.headers.get("X-CSRF-Token") or (parsed.get("csrf_token") or [""])[0]).strip()
+            expected_csrf = str(claims.get("csrf") or "")
+            if not sent_csrf or not hmac.compare_digest(sent_csrf, expected_csrf):
+                raise service.ServiceError(403, "INVALID_CSRF", "توکن امنیتی CSRF نامعتبر است.")
+        resp = RedirectResponse(url=f"{admin_prefix}/login", status_code=302)
+        resp.delete_cookie(admin_auth.ADMIN_COOKIE_NAME, path="/")
+        return _no_cache(resp)
+
+    @app.get(f"{admin_prefix}/api/summary")
+    def admin_api_summary(request: Request, db: Session = Depends(get_db)):
+        _require_admin(request, verify_csrf=False)
+        return _no_cache(JSONResponse(admin_service.get_admin_dashboard_summary(db, cfg)))
+
+    @app.get(f"{admin_prefix}/api/accounts")
+    def admin_api_accounts(request: Request, q: str = "", db: Session = Depends(get_db)):
+        _require_admin(request, verify_csrf=False)
+        return _no_cache(JSONResponse({"accounts": admin_service.search_accounts(db, q, cfg)}))
+
+    @app.post(f"{admin_prefix}/api/plans/price")
+    def admin_api_update_price(
+        body: UpdatePlanPriceBody,
+        request: Request,
+        db: Session = Depends(get_db),
+    ):
+        claims = _require_admin(request, verify_csrf=True)
+        res = admin_service.update_plan_price(
+            session=db,
+            plan_code=body.plan_code,
+            period_code=body.period_code,
+            price_toman=body.price_toman,
+            discount_percent=body.discount_percent,
+            badge_text=body.badge_text,
+            max_devices=body.max_devices,
+            actor=str(claims.get("sub") or "owner"),
+            ip_address=_client_ip(request),
+        )
+        return _no_cache(JSONResponse(res))
+
+    @app.post(f"{admin_prefix}/api/subscriptions/grant")
+    def admin_api_grant_sub(
+        body: GrantSubscriptionBody,
+        request: Request,
+        db: Session = Depends(get_db),
+    ):
+        claims = _require_admin(request, verify_csrf=True)
+        res = admin_service.grant_manual_subscription(
+            session=db,
+            phone_raw=body.phone,
+            full_name=body.full_name,
+            plan_code=body.plan_code,
+            duration_days=body.duration_days,
+            mode=body.mode,
+            note=body.note,
+            amount_toman=body.amount_toman,
+            settings=cfg,
+            actor=str(claims.get("sub") or "owner"),
+            ip_address=_client_ip(request),
+        )
+        return _no_cache(JSONResponse(res))
+
+    @app.post(f"{admin_prefix}/api/subscriptions/revoke")
+    def admin_api_revoke_sub(
+        body: RevokeSubscriptionBody,
+        request: Request,
+        db: Session = Depends(get_db),
+    ):
+        claims = _require_admin(request, verify_csrf=True)
+        res = admin_service.revoke_account_subscriptions(
+            session=db,
+            account_id=body.account_id,
+            reason=body.reason,
+            settings=cfg,
+            actor=str(claims.get("sub") or "owner"),
+            ip_address=_client_ip(request),
+        )
+        return _no_cache(JSONResponse(res))
+
+    @app.post(f"{admin_prefix}/api/accounts/{{account_id}}/block")
+    def admin_api_block_account(
+        account_id: int,
+        body: BlockAccountBody,
+        request: Request,
+        db: Session = Depends(get_db),
+    ):
+        claims = _require_admin(request, verify_csrf=True)
+        res = admin_service.set_account_blocked(
+            session=db,
+            account_id=account_id,
+            blocked=body.blocked,
+            settings=cfg,
+            actor=str(claims.get("sub") or "owner"),
+            ip_address=_client_ip(request),
+        )
+        return _no_cache(JSONResponse(res))
+
+    @app.post(f"{admin_prefix}/api/accounts/{{account_id}}/devices/reset")
+    def admin_api_reset_devices(
+        account_id: int,
+        body: ResetDevicesBody,
+        request: Request,
+        db: Session = Depends(get_db),
+    ):
+        claims = _require_admin(request, verify_csrf=True)
+        res = admin_service.admin_reset_devices(
+            session=db,
+            account_id=account_id,
+            device_id=body.device_id,
+            deactivate_all=body.deactivate_all,
+            reset_switch_quota=body.reset_switch_quota,
+            settings=cfg,
+            actor=str(claims.get("sub") or "owner"),
+            ip_address=_client_ip(request),
+        )
+        return _no_cache(JSONResponse(res))
+
     @app.api_route("/admin", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     @app.api_route("/admin/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+    @app.api_route("/wp-admin", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+    @app.api_route("/wp-admin/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     def hide_default_admin_route(rest: str = ""):
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
