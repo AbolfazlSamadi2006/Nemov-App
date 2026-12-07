@@ -18,8 +18,9 @@ a = Analysis(
         'cv2',
         'imageio_ffmpeg',
         'openpyxl',
-        'requests'
-    ] + collect_submodules('reportlab') + collect_submodules('nemov') + collect_submodules('yalda'),
+        'requests',
+        'cryptography'
+    ] + collect_submodules('reportlab') + collect_submodules('cryptography') + collect_submodules('nemov') + collect_submodules('yalda'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

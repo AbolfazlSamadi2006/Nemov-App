@@ -217,6 +217,11 @@ FONT_FAMILY = "Vazirmatn"
 DEFAULT_CLOUD_BACKUP_URL = os.environ.get("NEMOV_CLOUD_URL", os.environ.get("YALDA_CLOUD_URL", "https://storage.nemovapp.ir"))
 CLOUD_BACKUP_SECRET_KEY = os.environ.get("NEMOV_CLOUD_SECRET", "nemov_cloud_security")
 
+# License & Subscription Server Settings
+DEFAULT_LICENSE_SERVER_URL = os.environ.get("NEMOV_LICENSE_URL", "https://license.nemovapp.ir").strip().rstrip("/")
+LICENSE_PUBLIC_KEY_B64 = os.environ.get("NEMOV_LICENSE_PUBLIC_KEY_B64", "").strip()
+LICENSE_ENFORCEMENT_MODE = os.environ.get("NEMOV_LICENSE_ENFORCEMENT", "soft").strip().lower()
+
 # Support Email Settings (Gmail SMTP)
 SUPPORT_EMAIL_ADDRESS = "gymassistantapp.support@gmail.com"
 SUPPORT_EMAIL_DISPLAY_ADDRESS = "support@nemovapp.ir"

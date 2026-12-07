@@ -1,10 +1,13 @@
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QHBoxLayout, QStackedWidget, QMessageBox, QDialog
+    QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QStackedWidget, QMessageBox, QDialog
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QIcon
+import webbrowser
 import config
 from nemov.views.components.sidebar import Sidebar
+from nemov.views.components.connectivity_bar import ConnectivityBar
+from nemov.views.components.subscription_header_bar import SubscriptionHeaderBar
 from nemov.views.dashboard_view import DashboardView
 from nemov.views.member_detail_view import MemberDetailView
 from nemov.views.member_form_dialog import MemberFormDialog
@@ -101,9 +104,25 @@ class MainWindow(QMainWindow):
         self.sidebar.collapse_toggled.connect(self._on_sidebar_user_toggled)
         main_layout.addWidget(self.sidebar)
 
-        # Stacked Container for Views
+        # Stacked Container for Views wrapped with top Connectivity & Subscription Bars
+        content_host = QWidget()
+        content_layout = QVBoxLayout(content_host)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+
+        self.connectivity_bar = ConnectivityBar(parent=content_host)
+        content_layout.addWidget(self.connectivity_bar)
+
+        self.subscription_bar = SubscriptionHeaderBar(parent=content_host)
+        self.subscription_bar.manage_account_requested.connect(self.open_license_account_dialog)
+        self.subscription_bar.renew_requested.connect(self.open_renew_checkout_url)
+        self.subscription_bar.refresh_requested.connect(self._trigger_license_heartbeat)
+        content_layout.addWidget(self.subscription_bar)
+        self.refresh_license_status_ui()
+
         self.stack = QStackedWidget()
-        main_layout.addWidget(self.stack)
+        content_layout.addWidget(self.stack, 1)
+        main_layout.addWidget(content_host, 1)
 
         # Dashboard View (Index 0) loaded immediately
         self.view_dashboard = DashboardView()
@@ -254,6 +273,8 @@ class MainWindow(QMainWindow):
             self.sidebar.navigate("dashboard")
 
     def switch_page(self, page_id: str):
+        if not self._check_page_access(page_id):
+            return
         self.sidebar.refresh_notifications()
         page_dict = {
             "dashboard": lambda: self.view_dashboard,
@@ -539,6 +560,130 @@ class MainWindow(QMainWindow):
         self.view_nutrition.set_selected_member(member_id)
         self._sync_excluded_draft_ids()
 
+    def open_license_account_dialog(self):
+        from nemov.views.components.device_manager_dialog import LicenseActivationDialog
+        dlg = LicenseActivationDialog(parent=self)
+        dlg.license_updated.connect(lambda _st: self.refresh_license_status_ui())
+        dlg.exec()
+        self.refresh_license_status_ui()
+
+    def open_renew_checkout_url(self):
+        from nemov.services.license_service import LicenseService
+        svc = LicenseService.get_instance()
+        webbrowser.open(f"{svc.server_url}/checkout")
+
+    def refresh_license_status_ui(self):
+        if not hasattr(self, "subscription_bar") or not self.subscription_bar:
+            return
+        try:
+            from nemov.services.license_service import LicenseService
+            st = LicenseService.get_instance().get_effective_state()
+            self.subscription_bar.apply_state(st)
+        except Exception:
+            pass
+
+    def _trigger_license_heartbeat(self):
+        try:
+            from nemov.services.license_service import LicenseService, LicenseHeartbeatWorker
+            svc = LicenseService.get_instance()
+            if not svc.has_stored_session():
+                self.refresh_license_status_ui()
+                return
+            if getattr(self, "_license_hb_worker", None) and self._license_hb_worker.isRunning():
+                return
+            self._license_hb_worker = LicenseHeartbeatWorker(svc, parent=self)
+            self._license_hb_worker.finished_signal.connect(self._on_license_heartbeat_finished)
+            self._license_hb_worker.start()
+        except Exception:
+            pass
+
+    def _on_license_heartbeat_finished(self, ok: bool, data: dict):
+        if hasattr(self, "connectivity_bar") and self.connectivity_bar:
+            self.connectivity_bar.set_online(bool(ok or data.get("online", False)))
+        self.refresh_license_status_ui()
+        if not ok and data.get("code") == "DEVICE_DEACTIVATED":
+            QMessageBox.warning(
+                self,
+                "خروج از دستگاه",
+                data.get("detail", "این دستگاه از حساب کاربری خارج شده است."),
+            )
+
+    def _show_upgrade_or_readonly_dialog(self, title: str, message: str, checkout_plan: str = "") -> None:
+        from nemov.services.license_service import LicenseService
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(message)
+        btn_site = box.addButton("مشاهده و خرید / تمدید اشتراک", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("بستن", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() == btn_site:
+            url = f"{LicenseService.get_instance().server_url}/checkout"
+            if checkout_plan:
+                url += f"?plan={checkout_plan}"
+            webbrowser.open(url)
+
+    def _check_page_access(self, page_id: str) -> bool:
+        from nemov.services.license_service import LicenseService
+        st = LicenseService.get_instance().get_effective_state()
+        if st.get("is_developer_bypass") or not st.get("is_enforced"):
+            return True
+
+        if st.get("is_read_only"):
+            if page_id in ("workouts", "nutrition"):
+                self._show_upgrade_or_readonly_dialog(
+                    "حالت فقط خواندنی (انقضای اشتراک)",
+                    "مهلت اشتراک و ۱ روز ارفاقی شما به پایان رسیده است.\n"
+                    "تمام اطلاعات ورزشکاران و حسابداری شما کاملاً محفوظ است و قابل مشاهده می‌باشد، "
+                    "اما برای ثبت یا طراحی برنامه جدید لطفاً اشتراک خود را تمدید کنید.",
+                )
+                return False
+            return True
+
+        features = st.get("features") or {}
+        if page_id == "accounting" and not features.get("accounting"):
+            self._show_upgrade_or_readonly_dialog(
+                "ویژه پلن نقره‌ای و طلایی",
+                "بخش حسابداری، شهریه و خروجی اکسل مالی از پلن نقره‌ای به بالا فعال است.\n"
+                "برای فعال‌سازی، اشتراک خود را به نقره‌ای یا طلایی ارتقا دهید.",
+                checkout_plan="silver",
+            )
+            return False
+
+        if page_id == "sms" and not features.get("sms_panel"):
+            self._show_upgrade_or_readonly_dialog(
+                "ویژه پلن طلایی",
+                "پنل ارسال پیامک هوشمند (SMS) اختصاصی پلن طلایی است.\n"
+                "برای فعال‌سازی، اشتراک خود را به طلایی ارتقا دهید.",
+                checkout_plan="gold",
+            )
+            return False
+
+        return True
+
+    def _check_write_access(self, target: str) -> bool:
+        from nemov.services.license_service import LicenseService
+        st = LicenseService.get_instance().get_effective_state()
+        if st.get("is_developer_bypass") or not st.get("is_enforced"):
+            return True
+
+        if st.get("is_read_only"):
+            self._show_upgrade_or_readonly_dialog(
+                "حالت فقط خواندنی (انقضای اشتراک)",
+                "اشتراک شما منقضی شده و دسترسی در حالت فقط خواندنی است.\n"
+                "برای ثبت اطلاعات جدید لطفاً اشتراک خود را تمدید نمایید.",
+            )
+            return False
+
+        if target == "pay_tuition" and not (st.get("features") or {}).get("accounting"):
+            self._show_upgrade_or_readonly_dialog(
+                "ویژه پلن نقره‌ای و طلایی",
+                "ثبت شهریه و مدیریت حسابداری از پلن نقره‌ای به بالا فعال است.",
+                checkout_plan="silver",
+            )
+            return False
+        return True
+
     def refresh_on_login(self):
         """Refreshes sidebar, resets active index to Dashboard, and loads dashboard data instantly."""
         from nemov.database.connection import reset_data_changed
@@ -553,6 +698,9 @@ class MainWindow(QMainWindow):
             self.sidebar.refresh_notifications()
             self._sync_excluded_draft_ids()
 
+        self.refresh_license_status_ui()
+        self._trigger_license_heartbeat()
+
         try:
             self.view_dashboard.refresh_dashboard()
         except Exception:
@@ -561,6 +709,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(0)
 
     def handle_dashboard_navigation(self, target: str):
+        if not self._check_write_access(target):
+            return
         if target == "add_member":
             try:
                 dialog = MemberFormDialog(self)

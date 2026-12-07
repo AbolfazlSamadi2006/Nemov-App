@@ -296,6 +296,13 @@ class LoginView(QWidget):
         self.btn_cloud.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cloud.clicked.connect(self.open_cloud_restore_dialog)
         card_layout.addWidget(self.btn_cloud)
+
+        # Central Nemov License & 5-Day Trial Account Button
+        self.btn_license_account = QPushButton("🔐 حساب اشتراک نِمو (۵ روز تست رایگان)")
+        self.btn_license_account.setFixedHeight(36)
+        self.btn_license_account.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_license_account.clicked.connect(self.open_license_account_dialog)
+        card_layout.addWidget(self.btn_license_account)
         card_layout.addSpacing(6)
 
         # Submit Login Button
@@ -474,6 +481,26 @@ class LoginView(QWidget):
                 QPushButton:hover {{
                     background-color: {cloud_hover};
                     color: {"#FFFFFF" if palette.is_dark else "#1E40AF"};
+                }}
+            """)
+
+        if hasattr(self, "btn_license_account"):
+            lic_bg = "#3B2F0B" if palette.is_dark else "#FEFCE8"
+            lic_text = "#FDE047" if palette.is_dark else "#854D0E"
+            lic_border = "#CA8A04" if palette.is_dark else "#FDE047"
+            lic_hover = "#713F12" if palette.is_dark else "#FEF08A"
+            self.btn_license_account.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {lic_bg};
+                    color: {lic_text};
+                    border: 1px solid {lic_border};
+                    border-radius: 6px;
+                    font-size: 12px;
+                    font-weight: bold;
+                }}
+                QPushButton:hover {{
+                    background-color: {lic_hover};
+                    color: {"#FFFFFF" if palette.is_dark else "#713F12"};
                 }}
             """)
 
@@ -706,6 +733,11 @@ class LoginView(QWidget):
     def open_cloud_restore_dialog(self):
         dlg = CloudRestoreDialog(self)
         dlg.restore_success.connect(self.login_success.emit)
+        dlg.exec()
+
+    def open_license_account_dialog(self):
+        from nemov.views.components.device_manager_dialog import LicenseActivationDialog
+        dlg = LicenseActivationDialog(parent=self)
         dlg.exec()
 
     def refresh_completer(self):
