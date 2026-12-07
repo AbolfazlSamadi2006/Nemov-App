@@ -17,7 +17,8 @@ from fastapi.middleware.gzip import GZipMiddleware
 from db import DatabaseManager, to_shamsi
 from s3_storage import ArvanS3Storage
 from templates_renderer import (
-    LANDING_HTML,
+    render_landing_page,
+    render_legal_page,
     render_login_page,
     render_dashboard_page,
     render_video_player,
@@ -204,9 +205,33 @@ def sitemap():
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://nemovapp.ir/</loc>
-    <lastmod>2026-11-25</lastmod>
+    <lastmod>2026-12-07</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://nemovapp.ir/terms</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://nemovapp.ir/privacy</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://nemovapp.ir/refund</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://nemovapp.ir/contact</loc>
+    <lastmod>2026-12-07</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
   </url>
 </urlset>"""
     return Response(content=body, media_type="application/xml")
@@ -217,7 +242,27 @@ def sitemap():
 # ------------------------------------------------------------------
 @app.get("/landing", response_class=HTMLResponse)
 def landing_page():
-    return HTMLResponse(content=LANDING_HTML)
+    return HTMLResponse(content=render_landing_page())
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def legal_terms_page():
+    return HTMLResponse(content=render_legal_page("terms"))
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def legal_privacy_page():
+    return HTMLResponse(content=render_legal_page("privacy"))
+
+
+@app.get("/refund", response_class=HTMLResponse)
+def legal_refund_page():
+    return HTMLResponse(content=render_legal_page("refund"))
+
+
+@app.get("/contact", response_class=HTMLResponse)
+def legal_contact_page():
+    return HTMLResponse(content=render_legal_page("contact"))
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -303,7 +348,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
 def root(request: Request):
     host = (request.url.hostname or "").lower()
     if not is_admin_subdomain(host) and not request.query_params.get("tab"):
-        return HTMLResponse(content=LANDING_HTML)
+        return HTMLResponse(content=render_landing_page())
     if not is_authenticated(request):
         return HTMLResponse(content=render_login_page())
     return _render_dashboard_response(request)

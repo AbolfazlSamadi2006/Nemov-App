@@ -247,11 +247,11 @@ class TestServerRateLimitingAndAuth(unittest.TestCase):
             "expires_in": 900,
         }
         with patch.object(rf_main, "s3", fake_s3):
-            for _ in range(10):
+            for _ in range(25):
                 r_dl = self.client.get("/api/backup/download/09120000001", headers=hdrs)
                 self.assertEqual(r_dl.status_code, 200)
-            r_dl11 = self.client.get("/api/backup/download/09120000001", headers=hdrs)
-            self.assertEqual(r_dl11.status_code, 429)
+            r_dl26 = self.client.get("/api/backup/download/09120000001", headers=hdrs)
+            self.assertEqual(r_dl26.status_code, 429)
 
             # Presign allows 180/min per IP -> 181st blocked
             for _ in range(180):

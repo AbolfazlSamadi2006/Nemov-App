@@ -1,5 +1,6 @@
 import html
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -601,3 +602,271 @@ def render_not_found_page(title: str = "رسانه یافت نشد", msg: str = 
 <html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{escape_html(title)}</title>
 <style>{SHARED_FONT_CSS} body {{ background:#0F0F0F; color:#fff; font-family:var(--font-body); display:flex; align-items:center; justify-content:center; min-height:100vh; text-align:center; }} .box {{ background:#1A1A1A; border:1px solid #333; padding:30px; border-radius:12px; max-width:380px; }} h2 {{ color:#DC2626; margin-bottom:10px; }}</style>
 </head><body><div class="box"><h2>⚠️ {escape_html(title)}</h2><p>{escape_html(msg)}</p></div></body></html>"""
+
+
+def _render_enamad_seal_html() -> str:
+    enamad_id = os.environ.get("ENAMAD_ID", "").strip()
+    enamad_code = os.environ.get("ENAMAD_CODE", "").strip()
+    if enamad_id and enamad_code:
+        eid = escape_html(enamad_id)
+        ecode = escape_html(enamad_code)
+        return (
+            f'<a referrerpolicy="origin" target="_blank" rel="noopener noreferrer" '
+            f'href="https://trustseal.enamad.ir/?id={eid}&amp;Code={ecode}" '
+            f'class="enamad-seal-card" title="نماد اعتماد الکترونیکی">'
+            f'<img referrerpolicy="origin" loading="lazy" decoding="async" '
+            f'src="https://trustseal.enamad.ir/logo.aspx?id={eid}&amp;Code={ecode}" '
+            f'alt="نماد اعتماد الکترونیکی اینماد" id="{ecode}" />'
+            f"</a>"
+        )
+    return (
+        '<div class="enamad-seal-card enamad-placeholder" id="enamad-seal-placeholder">'
+        '<div style="font-size:12.5px;font-weight:800;color:#E2E8F0;margin-bottom:4px;">جایگاه نماد اعتماد (اینماد)</div>'
+        '<div style="font-size:11px;color:#94A3B8;">درگاه رسمی زرین‌پال • Nemov</div>'
+        "</div>"
+    )
+
+
+def render_landing_page() -> str:
+    """Renders nemovapp.ir main landing page with dynamic lazy eNAMAD slot injection."""
+    return LANDING_HTML.replace("<!-- ENAMAD_SEAL_SLOT -->", _render_enamad_seal_html())
+
+
+def render_legal_page(page_key: str) -> str:
+    """Renders eNAMAD-compliant legal/support pages (/terms, /privacy, /refund, /contact)."""
+    support_phone = os.environ.get("SUPPORT_PHONE", "09336427711").strip() or "09336427711"
+    support_phone_fa = support_phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+    support_email = os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip() or "support@nemovapp.ir"
+    support_tg = os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip() or "https://t.me/AqaSamadi"
+
+    pages: dict[str, tuple[str, str]] = {
+        "terms": (
+            "قوانین و مقررات استفاده از نِمو",
+            """
+            <h1>قوانین و شرایط استفاده از نرم‌افزار و اشتراک نِمو</h1>
+            <p class="lead">استفاده از نرم‌افزار مدیریت ورزشی نِمو (Nemov) و تهیه اشتراک از طریق وب‌سایت رسمی تابع قوانین جمهوری اسلامی ایران و مفاد زیر است:</p>
+            <h2>۱. دوره تست رایگان ۵ روزه پیش از خرید</h2>
+            <p>به‌منظور اطمینان کامل مربیان و مدیران باشگاه‌ها، ۵ روز اشتراک کامل سطح طلایی پیش از خرید ارائه می‌شود تا تمامی امکانات در محیط واقعی باشگاه بررسی گردد.</p>
+            <h2>۲. فعال‌سازی آنی و مالکیت اشتراک</h2>
+            <p>تحویل اشتراک کاملاً الکترونیکی و بدون نیاز به کد لایسنس دستی است. بلافاصله پس از تایید پرداخت در درگاه رسمی زرین‌پال، اعتبار و سطح خریداری‌شده روی حساب موبایل شما فعال می‌گردد.</p>
+            <h2>۳. تعداد دستگاه مجاز و جابه‌جایی سلف‌سرویس</h2>
+            <p>پلن برنزی شامل ۱ دستگاه فعال، نقره‌ای شامل ۲ دستگاه هم‌زمان و طلایی شامل ۳ دستگاه هم‌زمان است. هر سه پلن از ذخیره ابری آخرین وضعیت در سرور پشتیبانی می‌کنند و جابه‌جایی دستگاه از داخل برنامه امکان‌پذیر است.</p>
+            <h2>۴. مهلت ارفاقی و حفظ دائمی اطلاعات پس از انقضا</h2>
+            <p>پس از پایان اعتبار اشتراک، ۱ روز کامل مهلت ارفاقی رایگان با همان امکانات فعال است و پس از آن داده‌های مربی دست‌نخورده باقی مانده و نرم‌افزار وارد حالت فقط‌خواندنی می‌شود.</p>
+            """,
+        ),
+        "privacy": (
+            "سیاست حفظ حریم خصوصی نِمو",
+            """
+            <h1>سیاست حفظ حریم خصوصی کاربران نِمو</h1>
+            <p class="lead">حفظ امنیت و محرمانگی اطلاعات مربیان، باشگاه‌ها و پرونده‌های ورزشکاران بالاترین اولویت مهندسی سامانه نِمو است.</p>
+            <h2>۱. داده‌های مورد نیاز حساب کاربری و لایسنس</h2>
+            <p>برای احراز هویت و فعال‌سازی اشتراک، تنها شماره موبایل مربی، نام اختیاری، سوابق فاکتورهای پرداخت و هش غیرقابل بازگشت شناسه سخت‌افزاری دستگاه (HWID Hash) ثبت می‌شود.</p>
+            <h2>۲. امنیت رمزنگاری و امضای دیجیتال</h2>
+            <p>تمام ارتباطات تحت پروتکل رمزنگاری‌شده HTTPS انجام می‌شود، گواهی‌های اشتراک با امضای دیجیتال Ed25519 صادر می‌شوند و رمزهای عبور با PBKDF2-SHA256 نگهداری می‌گردند.</p>
+            <h2>۳. مالکیت انحصاری داده‌های باشگاه</h2>
+            <p>فایل پایگاه‌داده ورزشکاران، برنامه‌های تمرینی، رژیم‌ها و اسناد مالی منحصراً متعلق به مربی و باشگاه است و به‌هیچ‌عنوان در اختیار اشخاص ثالث یا تبلیغ‌کنندگان قرار نمی‌گیرد.</p>
+            """,
+        ),
+        "refund": (
+            "سیاست بازگشت وجه و لغو اشتراک",
+            """
+            <h1>سیاست بازگشت وجه و شفافیت مالی نِمو</h1>
+            <p class="lead">نِمو متعهد به شفافیت کامل مالی در درگاه پرداخت شاپرک و رضایت مربیان است.</p>
+            <h2>۱. ۵ روز تست رایگان پیش از هرگونه پرداخت</h2>
+            <p>پیش از پرداخت هیچ وجهی، هر مربی به مدت ۵ روز کامل به سطح طلایی دسترسی رایگان دارد تا کیفیت، سرعت و تطابق نرم‌افزار با نیاز باشگاه خود را ارزیابی کند.</p>
+            <h2>۲. کسر وجه ناموفق در درگاه بانکی</h2>
+            <p>در صورت بروز اختلال بانکی و کسر وجه بدون تایید نهایی و فعال شدن اشتراک، مبلغ طبق چرخه خودکار شبکه شاپرک (حداکثر تا ۷۲ ساعت کاری) به حساب مبدا عودت داده می‌شود.</p>
+            <h2>۳. خطای فنی حل‌نشده و ارتقا/بازگشت وجه تا ۷ روز</h2>
+            <p>اگر در ۷ روز نخست پس از خرید اشتراک، خطای فنی تاییدشده‌ای مانع از بهره‌برداری نرم‌افزار بر روی سیستم استاندارد ویندوز شود و تیم پشتیبانی نتواند آن را برطرف نماید، امکان بررسی و استرداد وجه با هماهنگی پشتیبانی رسمی وجود دارد.</p>
+            """,
+        ),
+        "contact": (
+            "تماس با ما و پشتیبانی رسمی نِمو",
+            f"""
+            <h1>تماس با تیم پشتیبانی و توسعه نِمو</h1>
+            <p class="lead">برای مشاوره انتخاب پلن، راه‌اندازی باشگاه، انتقال دستگاه یا پشتیبانی فنی از راه‌های رسمی زیر با ما در ارتباط باشید:</p>
+            <div class="contact-card-box">
+                <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
+                <div><strong>نشانی دفتر و باشگاه مرجع:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
+                <div><strong>تلفن تماس و پشتیبانی:</strong> <a href="tel:{escape_html(support_phone)}" dir="ltr">{escape_html(support_phone_fa)}</a></div>
+                <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
+                <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>
+                <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ الی ۲۱</div>
+            </div>
+            """,
+        ),
+    }
+
+    page_title, inner_html = pages.get(page_key, pages["terms"])
+    safe_title = escape_html(page_title)
+    enamad_html = _render_enamad_seal_html()
+
+    def _nav_cls(k: str) -> str:
+        return "active" if k == page_key else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{safe_title} | نرم‌افزار مدیریت ورزشی نِمُو</title>
+    <link rel="icon" type="image/png" href="/images/nemov_logo.png">
+    <style>
+        {SHARED_FONT_CSS}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            background: #090A0E;
+            color: #E2E8F0;
+            font-family: 'B Koodak', -apple-system, BlinkMacSystemFont, 'Vazirmatn', Tahoma, sans-serif;
+            line-height: 1.8;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow-x: clip;
+        }}
+        .legal-nav {{
+            background: rgba(9, 10, 14, 0.94);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 12px 20px;
+            position: sticky;
+            top: 0;
+            z-index: 20;
+        }}
+        .legal-nav-inner {{
+            max-width: 1040px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }}
+        .brand-link {{
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            color: #FFFFFF;
+            text-decoration: none;
+            font-weight: 800;
+            font-size: 16px;
+        }}
+        .brand-link img {{ width: 38px; height: 38px; border-radius: 9px; object-fit: contain; }}
+        .nav-actions {{ display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }}
+        .btn-back {{
+            color: #CBD5E1;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 700;
+            padding: 7px 14px;
+            border-radius: 9px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.04);
+        }}
+        .btn-buy {{
+            color: #FFFFFF;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 800;
+            padding: 7px 16px;
+            border-radius: 9px;
+            background: linear-gradient(135deg, #DC2626, #991B1B);
+        }}
+        .legal-main {{
+            flex: 1;
+            max-width: 920px;
+            width: 100%;
+            margin: 34px auto;
+            padding: 0 16px;
+        }}
+        .legal-tabs {{
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+        }}
+        .legal-tabs a {{
+            color: #94A3B8;
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 700;
+            padding: 6px 14px;
+            border-radius: 10px;
+            background: rgba(18, 21, 30, 0.8);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }}
+        .legal-tabs a.active {{
+            color: #FFFFFF;
+            background: rgba(220, 38, 38, 0.22);
+            border-color: rgba(239, 68, 68, 0.5);
+        }}
+        .legal-card {{
+            background: linear-gradient(165deg, rgba(20, 24, 36, 0.94), rgba(12, 14, 21, 0.98));
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 18px;
+            padding: 28px 26px;
+        }}
+        .legal-card h1 {{ font-size: 22px; font-weight: 800; color: #FFFFFF; margin-bottom: 12px; }}
+        .legal-card .lead {{ color: #CBD5E1; font-size: 14px; margin-bottom: 18px; }}
+        .legal-card h2 {{ font-size: 16px; font-weight: 800; color: #FCA5A5; margin: 18px 0 6px; }}
+        .legal-card p {{ color: #94A3B8; font-size: 13.5px; }}
+        .contact-card-box {{
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background: rgba(9, 11, 17, 0.72);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 14px;
+            padding: 18px;
+            font-size: 14px;
+        }}
+        .contact-card-box a {{ color: #FCA5A5; text-decoration: none; font-weight: 700; }}
+        .legal-footer {{
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            background: #060709;
+            padding: 24px 16px;
+            text-align: center;
+        }}
+        .enamad-seal-card {{
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 10px 16px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            margin-bottom: 10px;
+            text-decoration: none;
+        }}
+        .enamad-seal-card img {{ max-width: 100px; max-height: 100px; border-radius: 8px; background: #FFF; padding: 4px; }}
+    </style>
+</head>
+<body>
+    <header class="legal-nav">
+        <div class="legal-nav-inner">
+            <a href="/" class="brand-link">
+                <img src="/images/nemov_logo.png" alt="نِمو">
+                <span>نرم‌افزار مدیریت ورزشی نِمُو</span>
+            </a>
+            <div class="nav-actions">
+                <a href="/" class="btn-back">بازگشت به صفحه اصلی</a>
+                <a href="https://license.nemovapp.ir/checkout" class="btn-buy">خرید اشتراک نِمو</a>
+            </div>
+        </div>
+    </header>
+    <main class="legal-main">
+        <nav class="legal-tabs" aria-label="صفحات حقوقی و پشتیبانی">
+            <a href="/terms" class="{_nav_cls('terms')}">قوانین و مقررات</a>
+            <a href="/privacy" class="{_nav_cls('privacy')}">حریم خصوصی</a>
+            <a href="/refund" class="{_nav_cls('refund')}">سیاست بازگشت وجه</a>
+            <a href="/contact" class="{_nav_cls('contact')}">تماس با ما</a>
+        </nav>
+        <article class="legal-card">{inner_html}</article>
+    </main>
+    <footer class="legal-footer">
+        {enamad_html}
+        <div style="font-size:12px;color:#64748B;">تمامی حقوق برای نرم‌افزار مدیریت ورزشی نِمُو محفوظ است © ۲۰۲۶</div>
+    </footer>
+</body>
+</html>"""
