@@ -29,33 +29,40 @@ class CloudBackupThread(QThread):
 
     def run(self):
         try:
+            from nemov.services.cloud_sync_service import can_use_cloud_media, sync_database_with_cloud
+
             succ = 0
-            if self.sync_videos:
+            if self.sync_videos and can_use_cloud_media():
                 self.progress_signal.emit(10, "در حال بررسی ویدیوها و رسانه‌های جدید...")
                 from nemov.services.cloud_sync_service import sync_all_pending_exercise_media
-                
+
                 def on_sync_progress(idx, total, name):
                     pct = 12 + int((idx / max(1, total)) * 55)
                     self.progress_signal.emit(pct, f"در حال بارگذاری ویدیوی «{name}» ({idx}/{total})...")
 
                 succ, fail, errors = sync_all_pending_exercise_media(progress_callback=on_sync_progress)
                 time.sleep(0.2)
-                self.progress_signal.emit(70, "در حال اتصال به سرور جهت ارسال پایگاه‌داده...")
+                self.progress_signal.emit(70, "در حال اتصال به سرور جهت همگام‌سازی پایگاه‌داده...")
             else:
                 self.progress_signal.emit(15, "در حال آماده‌سازی و استخراج پایگاه‌داده...")
                 time.sleep(0.2)
-                self.progress_signal.emit(45, "در حال اتصال به سرور نِمُو...")
+                self.progress_signal.emit(45, "در حال بررسی همگام‌سازی با سرور نِمُو...")
 
             time.sleep(0.2)
-            self.progress_signal.emit(75, "در حال بارگذاری اطلاعات در سرور...")
-            from nemov.services.backup_service import upload_cloud_backup
-            success, msg = upload_cloud_backup(trainer_phone=self.phone, trainer_name=self.trainer_name)
+            self.progress_signal.emit(75, "در حال همگام‌سازی و بارگذاری اطلاعات در سرور...")
+            res = sync_database_with_cloud(
+                trainer_phone=self.phone,
+                trainer_name=self.trainer_name,
+                mode="push",
+            )
+            success = bool(res.get("ok"))
+            msg = str(res.get("message") or "")
             if success:
-                final_msg = f"همگام‌سازی {succ} ویدیو انجام شد و نسخه پشتیبان با موفقیت در سرور ذخیره گردید." if (self.sync_videos and succ > 0) else msg
-                self.progress_signal.emit(100, "پشتیبان‌گیری در سرور با موفقیت تکمیل شد.")
+                final_msg = f"همگام‌سازی {succ} ویدیو انجام شد و {msg}" if (self.sync_videos and succ > 0) else msg
+                self.progress_signal.emit(100, "همگام‌سازی ابری با موفقیت تکمیل شد.")
                 self.finished_signal.emit(True, final_msg)
             else:
-                self.finished_signal.emit(False, msg)
+                self.finished_signal.emit(False, msg or "خطا در همگام‌سازی ابری.")
         except Exception as e:
             self.finished_signal.emit(False, str(e))
 
@@ -234,6 +241,8 @@ class BackupView(QWidget):
                     color: #FFFFFF;
                 }}
             """)
+        if hasattr(self, "btn_cloud_history"):
+            self.btn_cloud_history.setStyleSheet(sec_btn_qss)
         if hasattr(self, "btn_restore_file"):
             self.btn_restore_file.setStyleSheet(sec_btn_qss)
         if hasattr(self, "chk_autosave"):
@@ -1022,6 +1031,13 @@ class BackupView(QWidget):
         self.btn_restore_cloud.setToolTip("بازگردانی آخرین نسخه پشتیبان از سرور ابری نِمُو (رانفلر و ابر آروان)")
         self.btn_restore_cloud.clicked.connect(self.open_cloud_restore_dialog)
         toolbar_layout.addWidget(self.btn_restore_cloud)
+
+        self.btn_cloud_history = QPushButton("🕘 تاریخچه ابری")
+        self.btn_cloud_history.setFixedHeight(36)
+        self.btn_cloud_history.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cloud_history.setToolTip("مشاهده و بازگردانی از بین ۱۰ نسخه اخیر در ابر نِمو (مخصوص پلن طلایی)")
+        self.btn_cloud_history.clicked.connect(self.open_cloud_history_dialog)
+        toolbar_layout.addWidget(self.btn_cloud_history)
 
         self.btn_restore_file = QPushButton("📁 بازگردانی از فایل خارجی")
         self.btn_restore_file.setFixedHeight(36)
@@ -2530,24 +2546,29 @@ class BackupView(QWidget):
 
         elif choice == BackupDestinationDialog.CHOICE_SERVER:
             u = CurrentUser.get()
-            phone = u.phone if (u and u.phone) else "09336427711"
+            try:
+                from nemov.services.license_service import LicenseService
+                acct_phone = (LicenseService.get_instance().get_account_summary().get("phone") or "").strip()
+            except Exception:
+                acct_phone = ""
+            phone = acct_phone or (u.phone if (u and u.phone) else "09336427711")
             trainer_name = u.full_name if u else "مربی محترم"
 
-            from nemov.services.cloud_sync_service import get_pending_sync_count
-            pending_count = get_pending_sync_count()
-
+            from nemov.services.cloud_sync_service import can_use_cloud_media, get_pending_sync_count
             sync_videos = False
-            if pending_count > 0:
-                from nemov.views.components.cloud_backup_choice_dialog import CloudBackupChoiceDialog
-                dlg_choice = CloudBackupChoiceDialog(pending_count=pending_count, parent=self)
-                if dlg_choice.exec() != QDialog.DialogCode.Accepted:
-                    return
-                if dlg_choice.selected_choice == CloudBackupChoiceDialog.CHOICE_CANCEL:
-                    return
-                elif dlg_choice.selected_choice == CloudBackupChoiceDialog.CHOICE_SYNC_AND_BACKUP:
-                    sync_videos = True
-                else:
-                    sync_videos = False
+            if can_use_cloud_media():
+                pending_count = get_pending_sync_count()
+                if pending_count > 0:
+                    from nemov.views.components.cloud_backup_choice_dialog import CloudBackupChoiceDialog
+                    dlg_choice = CloudBackupChoiceDialog(pending_count=pending_count, parent=self)
+                    if dlg_choice.exec() != QDialog.DialogCode.Accepted:
+                        return
+                    if dlg_choice.selected_choice == CloudBackupChoiceDialog.CHOICE_CANCEL:
+                        return
+                    elif dlg_choice.selected_choice == CloudBackupChoiceDialog.CHOICE_SYNC_AND_BACKUP:
+                        sync_videos = True
+                    else:
+                        sync_videos = False
 
             self._start_cloud_backup_async(phone, trainer_name, sync_videos=sync_videos)
 
@@ -2638,6 +2659,41 @@ class BackupView(QWidget):
         u = CurrentUser.get()
         init_phone = u.phone if u else ""
         dlg = CloudRestoreDialog(self, initial_phone=init_phone)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.load_all_data()
+
+    def open_cloud_history_dialog(self):
+        from nemov.services.cloud_sync_service import can_use_cloud_history
+        if not can_use_cloud_history():
+            import webbrowser
+            from nemov.services.license_service import LicenseService
+            box = QMessageBox(self)
+            box.setWindowTitle("ویژه پلن طلایی")
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+            box.setText(
+                "تاریخچه چندنسخه‌ای بکاپ ابری (نگهداری و بازگردانی تا ۱۰ نسخه قبلی) اختصاصی پلن طلایی است.\n"
+                "در پلن‌های برنزی و نقره‌ای آخرین نسخه اطلاعات همیشه در ابر ذخیره و همگام‌سازی می‌شود."
+            )
+            btn_up = box.addButton("ارتقا به پلن طلایی", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("بستن", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() == btn_up:
+                webbrowser.open(f"{LicenseService.get_instance().server_url}/checkout?plan=gold")
+            return
+
+        from nemov.views.components.cloud_history_dialog import CloudHistoryDialog
+        u = CurrentUser.get()
+        try:
+            from nemov.services.license_service import LicenseService
+            acct_phone = (LicenseService.get_instance().get_account_summary().get("phone") or "").strip()
+        except Exception:
+            acct_phone = ""
+        phone = acct_phone or (u.phone if (u and u.phone) else "")
+        if not phone:
+            QMessageBox.information(self, "شماره مربی", "لطفاً ابتدا حساب اشتراک نِمو یا شماره موبایل مربی را در پروفایل ثبت کنید.")
+            return
+        dlg = CloudHistoryDialog(phone=phone, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.load_all_data()
 

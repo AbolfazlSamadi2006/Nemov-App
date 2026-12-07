@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import time
 from urllib.parse import quote
 import boto3
@@ -15,6 +16,7 @@ class ArvanS3Storage:
         self.bucket = os.environ.get("S3_BUCKET", "nemov-storage").strip()
         self.access_key = os.environ.get("S3_ACCESS_KEY", "").strip()
         self.secret_key = os.environ.get("S3_SECRET_KEY", "").strip()
+        self.local_fallback_dir = os.environ.get("S3_LOCAL_FALLBACK_DIR", "").strip()
         self._client = None
         self._media_cache = None
         self._media_cache_time = 0.0
@@ -34,6 +36,31 @@ class ArvanS3Storage:
     def is_configured(self) -> bool:
         return bool(self.access_key and self.secret_key and self.bucket)
 
+    def _local_fallback_path(self, key: str) -> Path | None:
+        if not self.local_fallback_dir:
+            return None
+        base = Path(self.local_fallback_dir).resolve()
+        rel = key.lstrip("/").replace("\\", "/")
+        if ".." in rel.split("/"):
+            raise ValueError("Invalid storage key")
+        return base / rel
+
+    def backup_exists(self, phone: str) -> bool:
+        if not self.client:
+            if self.local_fallback_dir:
+                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
+                    p = self._local_fallback_path(key)
+                    if p and p.exists():
+                        return True
+            return False
+        for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
+            try:
+                self.client.head_object(Bucket=self.bucket, Key=key)
+                return True
+            except ClientError:
+                continue
+        return False
+
     def get_public_media_url(self, filename: str, is_image: bool = False) -> str:
         folder = "image" if is_image else "video"
         host = self.endpoint.replace("https://", "").replace("http://", "").rstrip("/")
@@ -41,6 +68,13 @@ class ArvanS3Storage:
 
     def upload_backup(self, phone: str, file_bytes: bytes):
         if not self.client:
+            if self.local_fallback_dir:
+                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
+                    p = self._local_fallback_path(key)
+                    if p is not None:
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(file_bytes)
+                return
             raise RuntimeError("S3 storage credentials are not configured.")
         for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
             self.client.put_object(
@@ -53,6 +87,11 @@ class ArvanS3Storage:
 
     def download_backup(self, phone: str) -> bytes | None:
         if not self.client:
+            if self.local_fallback_dir:
+                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
+                    p = self._local_fallback_path(key)
+                    if p and p.exists():
+                        return p.read_bytes()
             return None
         for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
             try:
@@ -64,6 +103,18 @@ class ArvanS3Storage:
 
     def delete_backup(self, phone: str):
         if not self.client:
+            if self.local_fallback_dir:
+                for key in (
+                    f"backups/{phone}/nemov.db",
+                    f"backups/{phone}/yalda.db",
+                    f"backups/{phone}/metadata.json",
+                ):
+                    p = self._local_fallback_path(key)
+                    if p and p.exists():
+                        try:
+                            p.unlink()
+                        except Exception:
+                            pass
             return
         for key in (
             f"backups/{phone}/nemov.db",
@@ -74,6 +125,56 @@ class ArvanS3Storage:
                 self.client.delete_object(Bucket=self.bucket, Key=key)
             except Exception:
                 pass
+
+    def upload_backup_snapshot(self, phone: str, revision: int, file_bytes: bytes) -> str:
+        """Uploads a versioned Gold snapshot (`backups/<phone>/history/rev_<N>.db`)."""
+        key = f"backups/{phone}/history/rev_{int(revision)}.db"
+        if not self.client:
+            if self.local_fallback_dir:
+                p = self._local_fallback_path(key)
+                if p is not None:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(file_bytes)
+                return key
+            raise RuntimeError("S3 storage credentials are not configured.")
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=file_bytes,
+            ContentType="application/octet-stream",
+            ACL="private",
+        )
+        return key
+
+    def download_backup_snapshot(self, s3_key: str) -> bytes | None:
+        if not self.client:
+            if self.local_fallback_dir:
+                p = self._local_fallback_path(s3_key)
+                if p and p.exists():
+                    return p.read_bytes()
+            return None
+        try:
+            resp = self.client.get_object(Bucket=self.bucket, Key=s3_key)
+            return resp["Body"].read()
+        except ClientError:
+            return None
+
+    def delete_object_key(self, s3_key: str) -> None:
+        if not s3_key:
+            return
+        if not self.client:
+            if self.local_fallback_dir:
+                p = self._local_fallback_path(s3_key)
+                if p and p.exists():
+                    try:
+                        p.unlink()
+                    except Exception:
+                        pass
+            return
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=s3_key)
+        except Exception:
+            pass
 
     def generate_presigned_upload_url(
         self,

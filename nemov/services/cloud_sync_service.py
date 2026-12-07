@@ -1,4 +1,8 @@
 import os
+import re
+import hashlib
+import shutil
+import sqlite3
 import uuid
 import json
 import ssl
@@ -11,9 +15,11 @@ import threading
 import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from PIL import Image
+from PyQt6.QtCore import QThread, pyqtSignal
 import config
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import Exercise
@@ -322,12 +328,52 @@ def _upload_media_bytes_with_fallback(
     return False, default_fail_msg, filename
 
 
+def _get_license_effective_state() -> dict:
+    try:
+        from nemov.services.license_service import LicenseService
+        return LicenseService.get_instance().get_effective_state()
+    except Exception:
+        return {"is_developer_bypass": False, "is_enforced": False, "is_read_only": False, "features": {}}
+
+
+def can_use_cloud_media() -> bool:
+    """Returns True if exercise cloud video/image sync is permitted (Gold plan / Trial / Bypass)."""
+    st = _get_license_effective_state()
+    if st.get("is_developer_bypass") or not st.get("is_enforced"):
+        return True
+    if st.get("is_read_only"):
+        return False
+    return bool((st.get("features") or {}).get("cloud_media", False))
+
+
+def can_use_cloud_history() -> bool:
+    """Returns True if multi-version cloud backup history is permitted (Gold plan / Trial / Bypass)."""
+    st = _get_license_effective_state()
+    if st.get("is_developer_bypass") or not st.get("is_enforced"):
+        return True
+    if st.get("is_read_only"):
+        return False
+    return bool((st.get("features") or {}).get("cloud_backup_history", False))
+
+
+def can_use_cloud_sync_latest() -> bool:
+    """Returns True for Bronze, Silver, and Gold active plans to keep latest state synced across devices."""
+    st = _get_license_effective_state()
+    if st.get("is_developer_bypass") or not st.get("is_enforced"):
+        return True
+    if st.get("is_read_only"):
+        return False
+    return bool((st.get("features") or {}).get("cloud_sync_latest", False))
+
+
 def upload_exercise_video_to_cloud(video_path: str, custom_filename: str = None) -> tuple[bool, str, str]:
     """
     Uploads a local exercise video file to the Runflare / ArvanCloud video endpoint.
     Automatically ensures web-standard H.264 format with faststart before upload.
     Returns: (success: bool, url_or_error: str, filename: str)
     """
+    if not can_use_cloud_media():
+        return False, "آپلود و همگام‌سازی ویدیوهای تمرینی روی سرور اختصاصی پلن طلایی است.", ""
     if not video_path or not os.path.exists(video_path):
         return False, "فایل ویدیویی روی دیسک یافت نشد.", ""
 
@@ -400,6 +446,8 @@ def upload_exercise_image_to_cloud(image_path: str, custom_filename: str = None)
     Automatically ensures web-optimized format (JPEG quality 92) before upload.
     Returns: (success: bool, url_or_error: str, filename: str)
     """
+    if not can_use_cloud_media():
+        return False, "آپلود و همگام‌سازی تصاویر تمرینی روی سرور اختصاصی پلن طلایی است.", ""
     if not image_path or not os.path.exists(image_path):
         return False, "فایل تصویری روی دیسک یافت نشد.", ""
 
@@ -558,6 +606,8 @@ def sync_all_pending_exercise_media(
     fires right after each item commits cleanly so UI counters can decrement one-by-one.
     Returns: (success_count, fail_count, list_of_errors)
     """
+    if not can_use_cloud_media():
+        return 0, 1, ["همگام‌سازی ویدیوها و تصاویر تمرینی روی سرور ابری ویژه پلن طلایی است."]
     session = get_session()
     try:
         all_exercises = session.query(Exercise).filter(
@@ -694,3 +744,508 @@ def check_internet_connection(timeout: float = 3.0) -> bool:
             continue
 
     return False
+
+
+# ------------------------------------------------------------------
+# Smart Multi-Device DB Sync (db_revision + Smart Merge + Gold History)
+# ------------------------------------------------------------------
+def _clean_sync_phone(phone: str) -> str:
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    return re.sub(r"\D", "", str(phone or "").translate(trans))
+
+
+def _sync_state_path() -> Path:
+    return Path(config.DATA_DIR) / "cloud_sync_state.json"
+
+
+def load_cloud_sync_state(phone: str) -> dict:
+    """Loads locally tracked `{db_revision, sha256, synced_at_iso}` for a trainer phone."""
+    cp = _clean_sync_phone(phone)
+    p = _sync_state_path()
+    if not cp or not p.exists():
+        return {"db_revision": 0, "sha256": "", "synced_at_iso": ""}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        entry = raw.get(cp) if isinstance(raw, dict) else None
+        if isinstance(entry, dict):
+            return {
+                "db_revision": int(entry.get("db_revision") or 0),
+                "sha256": str(entry.get("sha256") or ""),
+                "synced_at_iso": str(entry.get("synced_at_iso") or ""),
+            }
+    except Exception:
+        pass
+    return {"db_revision": 0, "sha256": "", "synced_at_iso": ""}
+
+
+def save_cloud_sync_state(phone: str, db_revision: int, sha256: str) -> None:
+    """Atomically persists synced `db_revision` and snapshot `sha256` for `phone`."""
+    cp = _clean_sync_phone(phone)
+    if not cp:
+        return
+    p = _sync_state_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data: dict = {}
+    if p.exists():
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    data[cp] = {
+        "db_revision": int(db_revision),
+        "sha256": str(sha256 or ""),
+        "synced_at_iso": datetime.now(timezone.utc).isoformat(),
+    }
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def compute_clean_db_snapshot_and_hash(db_path: Path, tmp_snapshot_path: Path) -> str:
+    """Takes a WAL-clean atomic SQLite snapshot at `tmp_snapshot_path` and returns its SHA-256."""
+    from nemov.services.backup_service import _atomic_sqlite_backup
+    src_p = Path(db_path)
+    dst_p = Path(tmp_snapshot_path)
+    if not src_p.exists():
+        return ""
+    if not _atomic_sqlite_backup(src_p, dst_p):
+        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_p, dst_p)
+    h = hashlib.sha256()
+    with open(dst_p, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _count_local_user_records(db_path: Path) -> int:
+    """Counts non-seed user records so a brand-new empty DB can cleanly Auto-Pull."""
+    p = Path(db_path)
+    if not p.exists():
+        return 0
+    total = 0
+    try:
+        conn = sqlite3.connect(str(p), timeout=5.0)
+        try:
+            tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            for tbl in ("members", "workout_assignments", "nutrition_assignments", "tuition_payments", "club_expenses"):
+                if tbl in tables:
+                    row = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()
+                    total += int(row[0] or 0) if row else 0
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+    return total
+
+
+def get_cloud_backup_meta(trainer_phone: str, server_url: str = None, timeout: float = 10.0) -> tuple[bool, dict]:
+    """Queries `/api/backup/meta/{phone}` for `exists`, `db_revision`, and `sha256`."""
+    cp = _clean_sync_phone(trainer_phone)
+    if not cp:
+        return False, {"code": "INVALID_PHONE", "detail": "شماره موبایل مربی نامعتبر است."}
+
+    base_url = (server_url or config.DEFAULT_CLOUD_BACKUP_URL).rstrip("/")
+    session = _get_http_session()
+    try:
+        resp = session.request(
+            "GET",
+            f"{base_url}/api/backup/meta/{cp}",
+            headers={
+                "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
+                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+                "Accept": "application/json",
+            },
+            timeout=timeout,
+        )
+        try:
+            data = resp.json()
+        except Exception:
+            data = {"detail": f"پاسخ نامعتبر از سرور ({resp.status_code})"}
+        data["online"] = True
+        if resp.status_code == 200 and data.get("success", True):
+            return True, data
+        data["status_code"] = resp.status_code
+        return False, data
+    except Exception as exc:
+        return False, {"code": "OFFLINE", "online": False, "detail": _format_network_error_message(exc)}
+
+
+def list_cloud_backup_history(
+    trainer_phone: str,
+    server_url: str = None,
+    timeout: float = 15.0,
+) -> tuple[bool, list[dict], str]:
+    """Fetches up to 10 versioned cloud backup snapshots (Gold tier only)."""
+    if not can_use_cloud_history():
+        return False, [], "تاریخچه چندنسخه‌ای بکاپ ابری (بازگشت به نسخه‌های قبلی) ویژه پلن طلایی است."
+
+    cp = _clean_sync_phone(trainer_phone)
+    if not cp:
+        return False, [], "شماره موبایل مربی نامعتبر است."
+
+    base_url = (server_url or config.DEFAULT_CLOUD_BACKUP_URL).rstrip("/")
+    session = _get_http_session()
+    try:
+        resp = session.request(
+            "GET",
+            f"{base_url}/api/backup/history/{cp}",
+            headers={
+                "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
+                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+                "Accept": "application/json",
+            },
+            timeout=timeout,
+        )
+        data = resp.json()
+        if resp.status_code == 200 and data.get("success", True):
+            return True, list(data.get("items") or []), ""
+        return False, [], str(data.get("detail") or f"خطای سرور ({resp.status_code})")
+    except Exception as exc:
+        return False, [], _format_network_error_message(exc)
+
+
+def restore_cloud_backup_revision(
+    trainer_phone: str,
+    revision: int,
+    server_url: str = None,
+) -> tuple[bool, str]:
+    """Downloads a specific Gold history snapshot `revision` and restores it cleanly."""
+    if not can_use_cloud_history():
+        return False, "بازگردانی از تاریخچه چندنسخه‌ای ابری ویژه پلن طلایی است."
+
+    cp = _clean_sync_phone(trainer_phone)
+    if not cp:
+        return False, "شماره موبایل مربی نامعتبر است."
+
+    from nemov.services.backup_service import download_cloud_backup_to_file, replace_local_database_safely
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_rev_"))
+    try:
+        dl_path = tmp_dir / f"rev_{int(revision)}.db"
+        ok, info = download_cloud_backup_to_file(cp, dl_path, server_url=server_url, revision=int(revision))
+        if not ok:
+            return False, str(info.get("detail") or "خطا در دریافت نسخه تاریخچه.")
+
+        if not replace_local_database_safely(dl_path):
+            return False, "خطا در جایگزینی فایل پایگاه‌داده محلی."
+
+        head_rev = int(revision)
+        meta_ok, meta = get_cloud_backup_meta(cp, server_url=server_url)
+        if meta_ok:
+            head_rev = max(head_rev, int(meta.get("db_revision") or 0))
+        post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post.db")
+        save_cloud_sync_state(cp, head_rev, post_sha or info.get("sha256", ""))
+        return True, f"نسخه شماره {int(revision)} با موفقیت بازیابی و بارگذاری شد."
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def sync_database_with_cloud(
+    trainer_phone: str,
+    trainer_name: str = "",
+    server_url: str = None,
+    mode: str = "auto",
+    save_history: bool | None = None,
+    device_name: str = "",
+) -> dict:
+    """
+    Synchronizes local database with cloud server using `db_revision` optimistic concurrency
+    and deterministic SQLite Smart Merge on multi-device offline conflicts.
+
+    Modes:
+      - `pull`: startup check — Auto-Pull if server ahead & no local edits, or Smart Merge if both edited.
+      - `push`: manual/logout push — uploads if local edited, or Smart Merge if server ahead.
+      - `auto`: bidirectional background sync.
+    """
+    from nemov.services.backup_service import (
+        download_cloud_backup_to_file,
+        replace_local_database_safely,
+        upload_cloud_backup_detailed,
+    )
+    from nemov.services.db_merge_service import merge_sqlite_databases
+
+    cp = _clean_sync_phone(trainer_phone)
+    if not cp:
+        return {"ok": False, "code": "INVALID_PHONE", "action": "error", "message": "شماره موبایل مربی نامعتبر است."}
+
+    st = _get_license_effective_state()
+    enforced = bool(st.get("is_enforced") and not st.get("is_developer_bypass"))
+    read_only = bool(enforced and st.get("is_read_only"))
+
+    if read_only and mode == "push":
+        return {
+            "ok": False,
+            "code": "READ_ONLY",
+            "action": "blocked",
+            "online": True,
+            "message": "اشتراک شما منقضی شده و برنامه در حالت فقط‌خواندنی است؛ امکان ارسال تغییرات به سرور وجود ندارد.",
+        }
+
+    if enforced and not read_only and not can_use_cloud_sync_latest():
+        return {
+            "ok": False,
+            "code": "FEATURE_BLOCKED",
+            "action": "blocked",
+            "online": True,
+            "message": "همگام‌سازی ابری برای اشتراک فعلی غیرفعال است.",
+        }
+
+    eff_save_history = can_use_cloud_history() if save_history is None else bool(save_history)
+    dev_label = (device_name or socket.gethostname() or "کامپیوتر دسکتاپ").strip()
+
+    meta_ok, meta = get_cloud_backup_meta(cp, server_url=server_url)
+    if not meta_ok:
+        is_online = bool(meta.get("online", False))
+        return {
+            "ok": False,
+            "code": meta.get("code", "OFFLINE" if not is_online else "META_ERROR"),
+            "online": is_online,
+            "action": "offline" if not is_online else "error",
+            "message": str(meta.get("detail") or "عدم ارتباط با سرور ابری."),
+        }
+
+    remote_exists = bool(meta.get("exists"))
+    remote_rev = int(meta.get("db_revision") or 0)
+    remote_sha = str(meta.get("sha256") or "")
+
+    state = load_cloud_sync_state(cp)
+    local_rev = int(state.get("db_revision") or 0)
+    last_sha = str(state.get("sha256") or "")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_sync_"))
+    try:
+        local_snap = tmp_dir / "local_snap.db"
+        local_exists = Path(config.DB_PATH).exists() and Path(config.DB_PATH).stat().st_size >= 100
+        local_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, local_snap) if local_exists else ""
+
+        if not local_exists:
+            local_has_edits = False
+        elif last_sha:
+            local_has_edits = (local_sha != last_sha)
+        elif remote_exists or remote_rev > 0:
+            local_has_edits = (_count_local_user_records(local_snap) > 0)
+        else:
+            local_has_edits = (_count_local_user_records(local_snap) > 0) or (mode == "push")
+
+        if remote_sha and local_sha and remote_sha == local_sha:
+            save_cloud_sync_state(cp, remote_rev, local_sha)
+            return {
+                "ok": True,
+                "online": True,
+                "action": "up_to_date",
+                "db_revision": remote_rev,
+                "db_reloaded": False,
+                "message": "اطلاعات شما کاملاً با سرور همگام است.",
+            }
+
+        def _do_smart_merge_and_replace(target_remote_rev: int) -> tuple[bool, dict]:
+            remote_file = tmp_dir / "remote_head.db"
+            dl_ok, dl_info = download_cloud_backup_to_file(cp, remote_file, server_url=server_url)
+            if not dl_ok:
+                return False, {
+                    "ok": False,
+                    "online": bool(dl_info.get("online", False)),
+                    "code": dl_info.get("code", "DOWNLOAD_ERROR"),
+                    "action": "error",
+                    "message": str(dl_info.get("detail") or "خطا در دریافت نسخه سرور برای ادغام."),
+                }
+            if not local_exists:
+                if not replace_local_database_safely(remote_file):
+                    return False, {"ok": False, "online": True, "action": "error", "message": "خطا در جایگزینی دیتابیس."}
+                post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post_pull.db")
+                eff_rev = max(target_remote_rev, int(dl_info.get("db_revision") or 0))
+                save_cloud_sync_state(cp, eff_rev, post_sha)
+                return True, {
+                    "ok": True,
+                    "online": True,
+                    "action": "pulled",
+                    "db_revision": eff_rev,
+                    "db_reloaded": True,
+                    "message": f"آخرین نسخه اطلاعات از سرور دریافت شد (نسخه {eff_rev}).",
+                }
+
+            merged_file = tmp_dir / "merged.db"
+            report = merge_sqlite_databases(local_snap, remote_file, merged_file)
+            if not replace_local_database_safely(merged_file):
+                return False, {"ok": False, "online": True, "action": "error", "message": "خطا در ذخیره دیتابیس ادغام‌شده."}
+
+            eff_remote_rev = max(target_remote_rev, int(dl_info.get("db_revision") or 0))
+            if read_only:
+                post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post_ro.db")
+                save_cloud_sync_state(cp, eff_remote_rev, post_sha)
+                return True, {
+                    "ok": False,
+                    "online": True,
+                    "code": "READ_ONLY",
+                    "action": "merged_local",
+                    "db_revision": eff_remote_rev,
+                    "db_reloaded": True,
+                    "merge_report": report.to_dict(),
+                    "message": "داده‌های سرور ادغام شدند، اما به دلیل حالت فقط‌خواندنی، ارسال به سرور مسدود است.",
+                }
+
+            up_ok, up_info = upload_cloud_backup_detailed(
+                trainer_phone=cp,
+                trainer_name=trainer_name or "مربی",
+                server_url=server_url,
+                base_revision=eff_remote_rev,
+                device_name=dev_label,
+                save_history=eff_save_history,
+                source_db_path=merged_file,
+            )
+            if not up_ok:
+                post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post_fail.db")
+                save_cloud_sync_state(cp, eff_remote_rev, post_sha)
+                return False, {
+                    "ok": False,
+                    "online": bool(up_info.get("online", False)),
+                    "code": up_info.get("code", "UPLOAD_ERROR"),
+                    "action": "error",
+                    "message": str(up_info.get("detail") or "خطا در ارسال نسخه ادغام‌شده."),
+                }
+
+            new_rev = int(up_info.get("db_revision") or (eff_remote_rev + 1))
+            post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post_merged.db")
+            save_cloud_sync_state(cp, new_rev, post_sha)
+            return True, {
+                "ok": True,
+                "online": True,
+                "action": "merged_and_pushed",
+                "db_revision": new_rev,
+                "history_saved": bool(up_info.get("history_saved", False)),
+                "db_reloaded": True,
+                "merge_report": report.to_dict(),
+                "message": f"{report.summary_fa} (نسخه {new_rev})",
+            }
+
+        # Branch A: Server is strictly ahead of our last synced revision
+        if remote_exists and remote_rev > local_rev:
+            if not local_has_edits and mode in ("auto", "pull"):
+                remote_file = tmp_dir / "remote_pull.db"
+                dl_ok, dl_info = download_cloud_backup_to_file(cp, remote_file, server_url=server_url)
+                if not dl_ok:
+                    return {
+                        "ok": False,
+                        "online": bool(dl_info.get("online", False)),
+                        "code": dl_info.get("code", "DOWNLOAD_ERROR"),
+                        "action": "error",
+                        "message": str(dl_info.get("detail") or "خطا در دریافت آخرین نسخه از سرور."),
+                    }
+                if not replace_local_database_safely(remote_file):
+                    return {"ok": False, "online": True, "action": "error", "message": "خطا در بارگذاری نسخه دریافتی."}
+                post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, tmp_dir / "post_pull_only.db")
+                eff_rev = max(remote_rev, int(dl_info.get("db_revision") or 0))
+                save_cloud_sync_state(cp, eff_rev, post_sha)
+                return {
+                    "ok": True,
+                    "online": True,
+                    "action": "pulled",
+                    "db_revision": eff_rev,
+                    "db_reloaded": True,
+                    "message": f"آخرین نسخه اطلاعات از سرور دریافت و همگام‌سازی شد (نسخه {eff_rev}).",
+                }
+            _ok_m, res_m = _do_smart_merge_and_replace(remote_rev)
+            return res_m
+
+        # Branch B: Push local changes (with optimistic base_revision and automatic 409 conflict merge)
+        should_push = (
+            mode == "push"
+            or (mode == "auto" and (local_has_edits or not remote_exists))
+        )
+        if should_push and local_exists:
+            if read_only:
+                return {
+                    "ok": False,
+                    "online": True,
+                    "code": "READ_ONLY",
+                    "action": "blocked",
+                    "message": "اشتراک منقضی شده و حالت فقط‌خواندنی فعال است؛ ارسال تغییرات ممکن نیست.",
+                }
+            base_rev = local_rev if remote_exists else 0
+            up_ok, up_info = upload_cloud_backup_detailed(
+                trainer_phone=cp,
+                trainer_name=trainer_name or "مربی",
+                server_url=server_url,
+                base_revision=base_rev,
+                device_name=dev_label,
+                save_history=eff_save_history,
+                source_db_path=local_snap,
+            )
+            if not up_ok and up_info.get("code") == "SYNC_CONFLICT":
+                conflict_rev = int(up_info.get("server_revision") or remote_rev)
+                _ok_m, res_m = _do_smart_merge_and_replace(conflict_rev)
+                return res_m
+            if not up_ok:
+                return {
+                    "ok": False,
+                    "online": bool(up_info.get("online", False)),
+                    "code": up_info.get("code", "UPLOAD_ERROR"),
+                    "action": "error",
+                    "message": str(up_info.get("detail") or "خطا در ارسال اطلاعات به سرور."),
+                }
+            new_rev = int(up_info.get("db_revision") or (remote_rev + 1))
+            save_cloud_sync_state(cp, new_rev, local_sha)
+            return {
+                "ok": True,
+                "online": True,
+                "action": "pushed",
+                "db_revision": new_rev,
+                "history_saved": bool(up_info.get("history_saved", False)),
+                "db_reloaded": False,
+                "message": str(up_info.get("message") or f"اطلاعات با موفقیت همگام‌سازی شد (نسخه {new_rev})."),
+            }
+
+        # Branch C: Already up to date
+        if local_sha and remote_exists:
+            save_cloud_sync_state(cp, remote_rev, local_sha)
+        return {
+            "ok": True,
+            "online": True,
+            "action": "up_to_date",
+            "db_revision": remote_rev,
+            "db_reloaded": False,
+            "message": "اطلاعات شما کاملاً با سرور همگام است.",
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class CloudSmartSyncWorker(QThread):
+    """Non-blocking background worker performing db_revision Auto-Pull/Push & Smart Merge."""
+
+    finished_signal = pyqtSignal(dict)
+
+    def __init__(
+        self,
+        trainer_phone: str,
+        trainer_name: str = "",
+        mode: str = "pull",
+        server_url: str | None = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.trainer_phone = trainer_phone
+        self.trainer_name = trainer_name
+        self.mode = mode
+        self.server_url = server_url
+
+    def run(self):
+        try:
+            res = sync_database_with_cloud(
+                trainer_phone=self.trainer_phone,
+                trainer_name=self.trainer_name,
+                server_url=self.server_url,
+                mode=self.mode,
+            )
+            self.finished_signal.emit(res)
+        except Exception as exc:
+            self.finished_signal.emit({"ok": False, "online": False, "action": "error", "message": str(exc)})

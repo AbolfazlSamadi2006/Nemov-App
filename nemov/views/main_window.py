@@ -700,6 +700,7 @@ class MainWindow(QMainWindow):
 
         self.refresh_license_status_ui()
         self._trigger_license_heartbeat()
+        self._trigger_startup_cloud_sync()
 
         try:
             self.view_dashboard.refresh_dashboard()
@@ -707,6 +708,50 @@ class MainWindow(QMainWindow):
             pass
 
         self.stack.setCurrentIndex(0)
+
+    def _trigger_startup_cloud_sync(self):
+        """Runs non-blocking Auto-Pull (+ Smart Merge if local offline edits exist) on login."""
+        try:
+            from nemov.services.autosave_service import is_autosave_enabled
+            from nemov.services.license_service import LicenseService
+            from nemov.services.cloud_sync_service import CloudSmartSyncWorker
+
+            svc = LicenseService.get_instance()
+            if not (is_autosave_enabled() or svc.has_stored_session()):
+                return
+
+            if getattr(self, "_startup_cloud_worker", None) and self._startup_cloud_worker.isRunning():
+                return
+
+            u = CurrentUser.get()
+            acct_phone = (svc.get_account_summary().get("phone") or "").strip()
+            phone = acct_phone or (u.phone if (u and u.phone) else "")
+            if not phone:
+                return
+            trainer_name = u.display_name if u else "مربی"
+
+            self._startup_cloud_worker = CloudSmartSyncWorker(
+                trainer_phone=phone,
+                trainer_name=trainer_name,
+                mode="pull",
+                parent=self,
+            )
+            self._startup_cloud_worker.finished_signal.connect(self._on_startup_cloud_sync_finished)
+            self._startup_cloud_worker.start()
+        except Exception:
+            pass
+
+    def _on_startup_cloud_sync_finished(self, res: dict):
+        try:
+            if hasattr(self, "connectivity_bar") and self.connectivity_bar and ("online" in res):
+                self.connectivity_bar.set_online(bool(res.get("online", True)))
+            if res.get("db_reloaded"):
+                try:
+                    self.view_dashboard.refresh_dashboard()
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def handle_dashboard_navigation(self, target: str):
         if not self._check_write_access(target):
@@ -781,9 +826,12 @@ class MainWindow(QMainWindow):
     def logout(self):
         self._flush_all_local_state_silently()
         try:
+            from nemov.database.connection import has_data_changed
             from nemov.services.autosave_service import AutoSaveManager, is_autosave_enabled
-            if is_autosave_enabled():
-                AutoSaveManager.get_instance().trigger_autosave_if_eligible()
+            from nemov.services.license_service import LicenseService
+            svc = LicenseService.get_instance()
+            if (is_autosave_enabled() or svc.has_stored_session()) and has_data_changed() and svc.can_write():
+                AutoSaveManager.get_instance().trigger_autosave_if_eligible(ignore_setting_gate=True)
         except Exception:
             pass
         # Clear in-memory cached forms after flushing drafts so another trainer login starts clean

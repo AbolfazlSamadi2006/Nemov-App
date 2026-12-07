@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import time
@@ -319,11 +320,56 @@ def dashboard(request: Request):
 # ------------------------------------------------------------------
 # Backup API Endpoints
 # ------------------------------------------------------------------
+@app.get("/api/backup/meta/{phone_raw}")
+def api_backup_meta(phone_raw: str, request: Request, x_api_key: str | None = Header(default=None)):
+    if not (is_authenticated(request) or check_api_key(x_api_key)):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+    p = clean_phone(phone_raw)
+    if not p:
+        return JSONResponse({"success": False, "detail": "شماره مربی نامعتبر است."}, status_code=400)
+
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp_meta:{p}:{ip}", limit=60, window_seconds=600)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد استعلام‌های همگام‌سازی بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+
+    meta = db.get_backup_meta(p)
+    if not meta:
+        return JSONResponse({
+            "success": True,
+            "exists": False,
+            "phone": p,
+            "db_revision": 0,
+            "sha256": "",
+            "file_size_mb": 0.0,
+            "last_backup_iso": "",
+            "last_backup_shamsi": "-",
+            "updated_by_device": "",
+        })
+
+    rev = int(meta.get("db_revision") or 0)
+    exists = bool(rev > 0 or s3.backup_exists(p))
+    return JSONResponse({
+        "success": True,
+        "exists": exists,
+        "phone": p,
+        "db_revision": rev,
+        "sha256": meta.get("sha256") or "",
+        "file_size_mb": float(meta.get("file_size_mb") or 0.0),
+        "last_backup_iso": meta.get("last_backup_iso") or "",
+        "last_backup_shamsi": meta.get("last_backup_shamsi") or "-",
+        "updated_by_device": meta.get("updated_by_device") or "",
+    })
+
+
 @app.post("/api/backup/upload")
 async def api_backup_upload(
     request: Request,
     phone: str = Form(""),
     trainer_name: str = Form("مربی"),
+    base_revision: int = Form(-1),
+    device_name: str = Form(""),
+    save_history: str = Form("0"),
     file: UploadFile = File(...),
     x_api_key: str | None = Header(default=None),
 ):
@@ -334,21 +380,72 @@ async def api_backup_upload(
         return JSONResponse({"success": False, "detail": "شماره مربی نامعتبر است."}, status_code=400)
 
     ip = get_client_ip(request)
-    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=10, window_seconds=600)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=25, window_seconds=600)
     if not ok_rl:
         return _rate_limit_json(retry, f"تعداد درخواست‌های پشتیبان‌گیری بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
 
+    existing = db.get_backup_meta(p)
+    current_rev = int(existing.get("db_revision") or 0) if existing else 0
+    if int(base_revision) >= 0 and current_rev > int(base_revision):
+        return JSONResponse(
+            {
+                "success": False,
+                "code": "SYNC_CONFLICT",
+                "detail": "نسخه جدیدتری روی سرور ثبت شده است. همگام‌سازی و ادغام هوشمند انجام می‌شود.",
+                "server_revision": current_rev,
+                "client_base_revision": int(base_revision),
+                "server_sha256": (existing or {}).get("sha256", ""),
+                "server_updated_shamsi": (existing or {}).get("last_backup_shamsi", "-"),
+                "server_updated_by_device": (existing or {}).get("updated_by_device", ""),
+            },
+            status_code=409,
+        )
+
     data = await file.read()
     size_mb = round(len(data) / (1024 * 1024), 2)
+    sha256_hex = hashlib.sha256(data).hexdigest()
     now_iso = datetime.now(timezone.utc).isoformat()
     shamsi_dt = to_shamsi()
+    clean_device = (device_name or "").strip()[:120]
+    new_rev = current_rev + 1
+    want_history = str(save_history).strip().lower() in ("1", "true", "yes")
 
     try:
         s3.upload_backup(p, data)
-        db.upsert_backup(p, trainer_name or "مربی", now_iso, shamsi_dt, size_mb)
+        stored_rev = db.upsert_backup(
+            p,
+            trainer_name or "مربی",
+            now_iso,
+            shamsi_dt,
+            size_mb,
+            db_revision=new_rev,
+            sha256=sha256_hex,
+            device_name=clean_device,
+        )
+        history_saved = False
+        if want_history:
+            snap_key = s3.upload_backup_snapshot(p, stored_rev, data)
+            pruned_keys = db.add_backup_history(
+                phone=p,
+                revision=stored_rev,
+                sha256=sha256_hex,
+                size_mb=size_mb,
+                device_name=clean_device,
+                iso_dt=now_iso,
+                shamsi_dt=shamsi_dt,
+                s3_key=snap_key,
+                max_keep=10,
+            )
+            for stale_key in pruned_keys:
+                s3.delete_object_key(stale_key)
+            history_saved = True
+
         return JSONResponse({
             "success": True,
-            "message": f"نسخه پشتیبان با موفقیت در سرور ابری ذخیره شد (حجم: {size_mb:.2f} MB)",
+            "db_revision": stored_rev,
+            "sha256": sha256_hex,
+            "history_saved": history_saved,
+            "message": f"نسخه پشتیبان با موفقیت در سرور ابری ذخیره شد (حجم: {size_mb:.2f} MB • نسخه {stored_rev})",
             "timestamp": shamsi_dt,
         })
     except Exception as e:
@@ -361,16 +458,72 @@ def api_backup_download(phone_raw: str, request: Request, x_api_key: str | None 
         return Response("دسترسی غیرمجاز", status_code=401)
     p = clean_phone(phone_raw)
     ip = get_client_ip(request)
-    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=10, window_seconds=600)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp:{p}:{ip}", limit=25, window_seconds=600)
     if not ok_rl:
         return _rate_limit_json(retry, f"تعداد دانلود پشتیبان بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
     data = s3.download_backup(p)
     if data is None:
         return Response("فایل پشتیبان برای این مربی در مخزن ابری یافت نشد.", status_code=404)
+    meta = db.get_backup_meta(p) or {}
+    rev = int(meta.get("db_revision") or 0)
+    sha256_hex = (meta.get("sha256") or "") or hashlib.sha256(data).hexdigest()
     return Response(
         content=data,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="nemov_{p}.db"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="nemov_{p}.db"',
+            "X-Nemov-Db-Revision": str(rev),
+            "X-Nemov-Db-Sha256": sha256_hex,
+        },
+    )
+
+
+@app.get("/api/backup/history/{phone_raw}")
+def api_backup_history_list(phone_raw: str, request: Request, x_api_key: str | None = Header(default=None)):
+    if not (is_authenticated(request) or check_api_key(x_api_key)):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+    p = clean_phone(phone_raw)
+    if not p:
+        return JSONResponse({"success": False, "detail": "شماره مربی نامعتبر است."}, status_code=400)
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp_hist:{p}:{ip}", limit=30, window_seconds=600)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های تاریخچه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+    items = db.list_backup_history(p, limit=10)
+    return JSONResponse({"success": True, "phone": p, "items": items})
+
+
+@app.get("/api/backup/history/{phone_raw}/{revision}")
+def api_backup_history_download(
+    phone_raw: str,
+    revision: int,
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+):
+    if not (is_authenticated(request) or check_api_key(x_api_key)):
+        return Response("دسترسی غیرمجاز", status_code=401)
+    p = clean_phone(phone_raw)
+    if not p:
+        return JSONResponse({"success": False, "detail": "شماره مربی نامعتبر است."}, status_code=400)
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:bkp_hist:{p}:{ip}", limit=30, window_seconds=600)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های تاریخچه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+    entry = db.get_backup_history_entry(p, int(revision))
+    if not entry or not entry.get("s3_key"):
+        return JSONResponse({"success": False, "detail": "نسخه تاریخچه موردنظر یافت نشد."}, status_code=404)
+    data = s3.download_backup_snapshot(entry["s3_key"])
+    if data is None:
+        return JSONResponse({"success": False, "detail": "فایل نسخه تاریخچه در مخزن ابری یافت نشد."}, status_code=404)
+    sha256_hex = (entry.get("sha256") or "") or hashlib.sha256(data).hexdigest()
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="nemov_{p}_rev{int(revision)}.db"',
+            "X-Nemov-Db-Revision": str(int(revision)),
+            "X-Nemov-Db-Sha256": sha256_hex,
+        },
     )
 
 
@@ -380,6 +533,9 @@ def api_backup_delete(phone_raw: str, request: Request, x_api_key: str | None = 
     if not (is_authenticated(request) or check_api_key(x_api_key)):
         return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
     p = clean_phone(phone_raw)
+    for hist in db.list_backup_history(p, limit=100):
+        if hist.get("s3_key"):
+            s3.delete_object_key(hist["s3_key"])
     s3.delete_backup(p)
     db.delete_backup(p)
     if request.method == "DELETE" or x_api_key or "application/json" in request.headers.get("accept", ""):

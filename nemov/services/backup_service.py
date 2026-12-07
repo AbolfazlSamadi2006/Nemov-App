@@ -1,6 +1,10 @@
+import gc
+import hashlib
 import os
+import re
 import shutil
 import sqlite3
+import tempfile
 import zipfile
 import socket
 import json
@@ -153,6 +157,86 @@ def _format_network_error_message(exc: Exception) -> str:
     return f"خطا در ارتباط با سرور: {err_str}"
 
 
+def replace_local_database_safely(src_db_path: Path) -> bool:
+    """
+    Safely replaces the active SQLite database from `src_db_path`:
+    1) creates a pre-overwrite local safety copy,
+    2) disposes SQLAlchemy session/engine handles to clear Windows file locks,
+    3) swaps the file atomically and removes stale WAL sidecars,
+    4) mirrors to AppData and runs schema migrations.
+    """
+    src_p = Path(src_db_path)
+    if not src_p.exists() or src_p.stat().st_size < 100:
+        return False
+
+    if config.DB_PATH.exists():
+        try:
+            create_local_backup()
+        except Exception:
+            pass
+
+    import nemov.database.connection as db_conn
+
+    try:
+        db_conn.SessionLocal.remove()
+    except Exception:
+        pass
+    try:
+        db_conn.engine.dispose()
+    except Exception:
+        pass
+    gc.collect()
+
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _remove_wal_sidecars(config.DB_PATH)
+    staged_target = config.DB_PATH.with_suffix(".db.restore_staged")
+    ok = _atomic_sqlite_backup(src_p, staged_target)
+    if not ok:
+        shutil.copy2(src_p, staged_target)
+
+    last_perm_err = None
+    for attempt in range(3):
+        try:
+            os.replace(staged_target, config.DB_PATH)
+            last_perm_err = None
+            break
+        except PermissionError as exc:
+            last_perm_err = exc
+            gc.collect()
+            if attempt < 2:
+                time.sleep(0.05)
+    if last_perm_err is not None:
+        raise last_perm_err
+    _remove_wal_sidecars(config.DB_PATH)
+
+    try:
+        config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        main_resolved = config.DB_PATH.resolve()
+        for mirror_name in ("nemov.db", "yalda.db"):
+            mirror_p = config.APPDATA_DATA_DIR / mirror_name
+            try:
+                if mirror_p.resolve() == main_resolved:
+                    continue
+            except Exception:
+                pass
+            _remove_wal_sidecars(mirror_p)
+            shutil.copy2(config.DB_PATH, mirror_p)
+    except Exception:
+        pass
+
+    try:
+        from nemov.database.connection import check_and_migrate_db
+        check_and_migrate_db()
+    except Exception:
+        pass
+    return True
+
+
+def _clean_phone_digits(phone: str) -> str:
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    return re.sub(r"\D", "", str(phone or "").translate(trans))
+
+
 def is_internet_connected(timeout: float = 3.0) -> bool:
     """Checks if active internet connection is available."""
     # First check cloud backup server or HTTPS
@@ -184,66 +268,104 @@ def is_internet_connected(timeout: float = 3.0) -> bool:
     return False
 
 
-def upload_cloud_backup(trainer_phone: str, trainer_name: str = "", server_url: str = None) -> tuple[bool, str]:
-    """Uploads the database to the Yalda Cloud Backup Server with automatic retry on transient drops."""
-    if not config.DB_PATH.exists():
-        return False, "فایل پایگاه‌داده یافت نشد."
-        
-    # 1. Verify Internet Connection
-    if not is_internet_connected():
-        return False, "اتصال اینترنت برقرار نیست. لطفاً سیستم خود را به اینترنت متصل کنید و دوباره تلاش نمایید."
-        
-    url = server_url or config.DEFAULT_CLOUD_BACKUP_URL
-    if not url.endswith("/"):
-        upload_endpoint = f"{url}/api/backup/upload"
-    else:
-        upload_endpoint = f"{url}api/backup/upload"
-        
-    # Always refresh local backup
-    create_local_backup()
-    
-    # 2. Prepare Multipart Form Data
+def _is_endpoint_or_internet_reachable(server_url: str | None = None, timeout: float = 3.0) -> bool:
+    if server_url:
+        try:
+            req = urllib.request.Request(f"{server_url.rstrip('/')}/health", method="GET")
+            req.add_header("User-Agent", f"YaldaGymNetCheck/{config.APP_VERSION}")
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx):
+                return True
+        except urllib.error.HTTPError:
+            return True
+        except Exception:
+            # Explicit custom/local server URL was given and did not respond
+            if "127.0.0.1" in server_url or "localhost" in server_url:
+                return False
+    return is_internet_connected(timeout=timeout)
+
+
+def upload_cloud_backup_detailed(
+    trainer_phone: str,
+    trainer_name: str = "",
+    server_url: str = None,
+    base_revision: int = -1,
+    device_name: str = "",
+    save_history: bool = False,
+    source_db_path: Path | None = None,
+) -> tuple[bool, dict]:
+    """
+    Uploads a clean atomic SQLite snapshot to `/api/backup/upload` with optimistic revision
+    control (`base_revision`), returning `(ok, details_dict)` including HTTP `409` conflicts.
+    """
+    src_path = Path(source_db_path) if source_db_path is not None else config.DB_PATH
+    if not src_path.exists():
+        return False, {"code": "NO_LOCAL_DB", "detail": "فایل پایگاه‌داده یافت نشد."}
+
+    url = (server_url or config.DEFAULT_CLOUD_BACKUP_URL).rstrip("/")
+    if not _is_endpoint_or_internet_reachable(url):
+        return False, {
+            "code": "OFFLINE",
+            "online": False,
+            "detail": "اتصال اینترنت برقرار نیست. لطفاً سیستم خود را به اینترنت متصل کنید و دوباره تلاش نمایید.",
+        }
+
+    upload_endpoint = f"{url}/api/backup/upload"
+    is_main_db = False
     try:
+        is_main_db = src_path.resolve() == config.DB_PATH.resolve()
+    except Exception:
+        is_main_db = src_path == config.DB_PATH
+
+    if is_main_db:
+        create_local_backup()
+
+    tmp_snapshot: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix="nemov_up_", suffix=".db")
+        os.close(fd)
+        tmp_snapshot = Path(tmp_name)
+        if not _atomic_sqlite_backup(src_path, tmp_snapshot):
+            shutil.copy2(src_path, tmp_snapshot)
+
+        db_bytes = tmp_snapshot.read_bytes()
+        dev_label = (device_name or socket.gethostname() or "").strip()
+
         boundary = "----WebKitFormBoundaryYaldaGym" + os.urandom(8).hex()
-        
-        with open(config.DB_PATH, "rb") as f:
-            db_bytes = f.read()
-            
         body = bytearray()
-        
-        # Field: phone
+        for fname, fval in (
+            ("phone", trainer_phone),
+            ("trainer_name", trainer_name),
+            ("base_revision", str(int(base_revision))),
+            ("device_name", dev_label),
+            ("save_history", "1" if save_history else "0"),
+        ):
+            body.extend(f"--{boundary}\r\n".encode("utf-8"))
+            body.extend(f'Content-Disposition: form-data; name="{fname}"\r\n\r\n'.encode("utf-8"))
+            body.extend(f"{fval}\r\n".encode("utf-8"))
+
         body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(b'Content-Disposition: form-data; name="phone"\r\n\r\n')
-        body.extend(f"{trainer_phone}\r\n".encode("utf-8"))
-        
-        # Field: trainer_name
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(b'Content-Disposition: form-data; name="trainer_name"\r\n\r\n')
-        body.extend(f"{trainer_name}\r\n".encode("utf-8"))
-        
-        # Field: file
-        body.extend(f"--{boundary}\r\n".encode("utf-8"))
-        body.extend(b'Content-Disposition: form-data; name="file"; filename="yalda.db"\r\n')
+        body.extend(b'Content-Disposition: form-data; name="file"; filename="nemov.db"\r\n')
         body.extend(b"Content-Type: application/octet-stream\r\n\r\n")
         body.extend(db_bytes)
         body.extend(b"\r\n")
-        
-        # Closing boundary
         body.extend(f"--{boundary}--\r\n".encode("utf-8"))
-        
+
         db_size_mb = len(db_bytes) / (1024 * 1024)
         adaptive_timeout = max(90, int(db_size_mb * 40))
-        
+
         req = urllib.request.Request(upload_endpoint, data=bytes(body), method="POST")
         req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
         req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
         req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
         req.add_header("Connection", "close")
-        
+
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        
+
         max_retries = 3
         last_exc = None
         for attempt in range(1, max_retries + 1):
@@ -251,47 +373,94 @@ def upload_cloud_backup(trainer_phone: str, trainer_name: str = "", server_url: 
                 with urllib.request.urlopen(req, timeout=adaptive_timeout, context=ctx) as response:
                     resp_data = json.loads(response.read().decode("utf-8"))
                     if response.status in (200, 201) and resp_data.get("success", True):
-                        return True, "نسخه پشتیبان با موفقیت در سرور و حافظه سیستم ذخیره شد."
-                    else:
-                        return False, resp_data.get("message", "خطا در ثبت بک‌آپ روی سرور.")
+                        return True, {
+                            "status_code": response.status,
+                            "online": True,
+                            "db_revision": int(resp_data.get("db_revision") or 0),
+                            "sha256": resp_data.get("sha256") or hashlib.sha256(db_bytes).hexdigest(),
+                            "history_saved": bool(resp_data.get("history_saved", False)),
+                            "message": resp_data.get("message", "نسخه پشتیبان با موفقیت در سرور و حافظه سیستم ذخیره شد."),
+                            "detail": resp_data.get("message", "نسخه پشتیبان با موفقیت در سرور و حافظه سیستم ذخیره شد."),
+                        }
+                    msg = resp_data.get("detail", resp_data.get("message", "خطا در ثبت بک‌آپ روی سرور."))
+                    return False, {"status_code": response.status, "online": True, "detail": msg}
             except urllib.error.HTTPError as e:
+                if e.code == 409:
+                    try:
+                        err_body = json.loads(e.read().decode("utf-8"))
+                    except Exception:
+                        err_body = {"code": "SYNC_CONFLICT", "detail": "نسخه جدیدتری روی سرور ثبت شده است."}
+                    err_body.setdefault("code", "SYNC_CONFLICT")
+                    err_body["status_code"] = 409
+                    err_body["online"] = True
+                    return False, err_body
                 if e.code in (502, 503, 504) and attempt < max_retries:
                     time.sleep(2 * attempt)
                     continue
                 try:
                     err_body = json.loads(e.read().decode("utf-8"))
-                    return False, err_body.get("detail", err_body.get("message", f"خطای سرور: {e.code}"))
+                    msg = err_body.get("detail", err_body.get("message", f"خطای سرور: {e.code}"))
+                    return False, {"status_code": e.code, "online": True, "detail": msg}
                 except Exception:
-                    return False, f"خطای ارتباط با سرور (کد {e.code})"
+                    return False, {"status_code": e.code, "online": True, "detail": f"خطای ارتباط با سرور (کد {e.code})"}
             except Exception as e:
                 last_exc = e
                 if _is_transient_network_error(e) and attempt < max_retries:
                     time.sleep(2 * attempt)
                     continue
                 break
-                
+
         if last_exc:
-            return False, _format_network_error_message(last_exc)
-        return False, "خطا در برقراری ارتباط با سرور."
-        
+            return False, {"code": "OFFLINE", "online": False, "detail": _format_network_error_message(last_exc)}
+        return False, {"code": "OFFLINE", "online": False, "detail": "خطا در برقراری ارتباط با سرور."}
     except Exception as e:
-        return False, f"خطا در آماده‌سازی نسخه پشتیبان: {str(e)}"
+        return False, {"code": "PREPARE_ERROR", "detail": f"خطا در آماده‌سازی نسخه پشتیبان: {str(e)}"}
+    finally:
+        if tmp_snapshot and tmp_snapshot.exists():
+            try:
+                tmp_snapshot.unlink()
+            except Exception:
+                pass
 
 
-def download_and_restore_cloud_backup(trainer_phone: str, server_url: str = None) -> tuple[bool, str]:
-    """Downloads the latest database backup for the given trainer phone from cloud server and restores it."""
-    clean_phone = "".join(filter(str.isdigit, str(trainer_phone)))
-    if not clean_phone:
-        return False, "شماره موبایل مربی نامعتبر است."
+def upload_cloud_backup(trainer_phone: str, trainer_name: str = "", server_url: str = None) -> tuple[bool, str]:
+    """Uploads the database to the Nemov Cloud Backup Server with automatic retry on transient drops."""
+    ok, info = upload_cloud_backup_detailed(
+        trainer_phone=trainer_phone,
+        trainer_name=trainer_name,
+        server_url=server_url,
+        base_revision=-1,
+        save_history=False,
+    )
+    if ok:
+        return True, "نسخه پشتیبان با موفقیت در سرور و حافظه سیستم ذخیره شد."
+    return False, str(info.get("detail") or info.get("message") or "خطا در برقراری ارتباط با سرور.")
 
-    if not is_internet_connected():
-        return False, "اتصال اینترنت برقرار نیست. لطفاً اتصال اینترنت خود را بررسی نمایید."
 
-    url = server_url or config.DEFAULT_CLOUD_BACKUP_URL
-    if not url.endswith("/"):
-        download_endpoint = f"{url}/api/backup/download/{clean_phone}"
+def download_cloud_backup_to_file(
+    trainer_phone: str,
+    target_path: Path,
+    server_url: str = None,
+    revision: int | None = None,
+    timeout: float = 45.0,
+) -> tuple[bool, dict]:
+    """Downloads latest (or specific `revision`) cloud backup DB atomically to `target_path`."""
+    clean_p = _clean_phone_digits(trainer_phone)
+    if not clean_p:
+        return False, {"code": "INVALID_PHONE", "detail": "شماره موبایل مربی نامعتبر است."}
+
+    url = (server_url or config.DEFAULT_CLOUD_BACKUP_URL).rstrip("/")
+    if not _is_endpoint_or_internet_reachable(url):
+        return False, {
+            "code": "OFFLINE",
+            "online": False,
+            "detail": "اتصال اینترنت برقرار نیست. لطفاً اتصال اینترنت خود را بررسی نمایید.",
+        }
+
+    if revision is not None:
+        download_endpoint = f"{url}/api/backup/history/{clean_p}/{int(revision)}"
     else:
-        download_endpoint = f"{url}api/backup/download/{clean_phone}"
+        download_endpoint = f"{url}/api/backup/download/{clean_p}"
 
     max_retries = 3
     last_exc = None
@@ -306,58 +475,40 @@ def download_and_restore_cloud_backup(trainer_phone: str, server_url: str = None
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
 
-            with urllib.request.urlopen(req, timeout=45, context=ctx) as response:
-                if response.status == 200:
-                    data_bytes = response.read()
-                    if not data_bytes or len(data_bytes) < 100:
-                        return False, "فایل دیتابیس دریافتی از سرور خالی یا نامعتبر است."
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as response:
+                if response.status != 200:
+                    return False, {"status_code": response.status, "online": True, "detail": f"سرور با وضعیت {response.status} پاسخ داد."}
+                data_bytes = response.read()
+                if not data_bytes or len(data_bytes) < 100 or not data_bytes.startswith(b"SQLite format 3\x00"):
+                    return False, {"code": "INVALID_DB", "online": True, "detail": "فایل دیتابیس دریافتی از سرور خالی یا نامعتبر است."}
 
-                    # Safety: Save current DB before overwriting
-                    if config.DB_PATH.exists():
-                        try:
-                            create_local_backup()
-                        except Exception:
-                            pass
+                target_p = Path(target_path)
+                target_p.parent.mkdir(parents=True, exist_ok=True)
+                staged = target_p.with_suffix(".dl.tmp")
+                staged.write_bytes(data_bytes)
+                os.replace(staged, target_p)
 
-                    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-                    _remove_wal_sidecars(config.DB_PATH)
-                    with open(config.DB_PATH, "wb") as f:
-                        f.write(data_bytes)
-
-                    # Sync to AppData
-                    try:
-                        config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
-                        _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
-                        shutil.copy2(config.DB_PATH, config.APPDATA_DATA_DIR / "nemov.db")
-                        try:
-                            _remove_wal_sidecars(config.APPDATA_DATA_DIR / "yalda.db")
-                            shutil.copy2(config.DB_PATH, config.APPDATA_DATA_DIR / "yalda.db")
-                        except Exception:
-                            pass
-                    except Exception:
-                        pass
-
-                    # Run database migrations in case schema needs updates
-                    try:
-                        from nemov.database.connection import check_and_migrate_db
-                        check_and_migrate_db()
-                    except Exception:
-                        pass
-
-                    return True, "اطلاعات و پایگاه‌داده با موفقیت از سرور دریافت و بازیابی شد."
-                else:
-                    return False, f"سرور با وضعیت {response.status} پاسخ داد."
-
+                hdr_rev = response.headers.get("X-Nemov-Db-Revision") or "0"
+                try:
+                    rev_num = int(hdr_rev)
+                except ValueError:
+                    rev_num = int(revision or 0)
+                sha_hex = (response.headers.get("X-Nemov-Db-Sha256") or "").strip() or hashlib.sha256(data_bytes).hexdigest()
+                return True, {
+                    "online": True,
+                    "db_revision": rev_num,
+                    "sha256": sha_hex,
+                    "detail": "اطلاعات و پایگاه‌داده با موفقیت از سرور دریافت و بازیابی شد.",
+                }
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                return False, "هیچ نسخه پشتیبانی برای این شماره موبایل در سرور یافت نشد."
-            elif e.code == 401:
-                return False, "کلید احراز هویت سرور نامعتبر است."
-            elif e.code in (502, 503, 504) and attempt < max_retries:
+                return False, {"status_code": 404, "online": True, "code": "NOT_FOUND", "detail": "هیچ نسخه پشتیبانی برای این شماره موبایل در سرور یافت نشد."}
+            if e.code == 401:
+                return False, {"status_code": 401, "online": True, "code": "UNAUTHORIZED", "detail": "کلید احراز هویت سرور نامعتبر است."}
+            if e.code in (502, 503, 504) and attempt < max_retries:
                 time.sleep(2 * attempt)
                 continue
-            else:
-                return False, f"خطای ارتباط با سرور (کد {e.code})"
+            return False, {"status_code": e.code, "online": True, "detail": f"خطای ارتباط با سرور (کد {e.code})"}
         except Exception as e:
             last_exc = e
             if _is_transient_network_error(e) and attempt < max_retries:
@@ -366,8 +517,51 @@ def download_and_restore_cloud_backup(trainer_phone: str, server_url: str = None
             break
 
     if last_exc:
-        return False, _format_network_error_message(last_exc)
-    return False, "خطا در دریافت اطلاعات از سرور."
+        return False, {"code": "OFFLINE", "online": False, "detail": _format_network_error_message(last_exc)}
+    return False, {"code": "OFFLINE", "online": False, "detail": "خطا در دریافت اطلاعات از سرور."}
+
+
+def download_and_restore_cloud_backup(trainer_phone: str, server_url: str = None) -> tuple[bool, str]:
+    """Downloads the latest database backup for the given trainer phone from cloud server and restores it."""
+    clean_p = _clean_phone_digits(trainer_phone)
+    if not clean_p:
+        return False, "شماره موبایل مربی نامعتبر است."
+
+    tmp_dl: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix="nemov_dl_", suffix=".db")
+        os.close(fd)
+        tmp_dl = Path(tmp_name)
+
+        ok, info = download_cloud_backup_to_file(clean_p, tmp_dl, server_url=server_url)
+        if not ok:
+            return False, str(info.get("detail") or "خطا در دریافت اطلاعات از سرور.")
+
+        if not replace_local_database_safely(tmp_dl):
+            return False, "خطا در جایگزینی ایمن فایل پایگاه‌داده محلی."
+
+        try:
+            from nemov.services.cloud_sync_service import save_cloud_sync_state, compute_clean_db_snapshot_and_hash
+            snap_tmp = Path(f"{tmp_dl}.post")
+            try:
+                post_sha = compute_clean_db_snapshot_and_hash(config.DB_PATH, snap_tmp)
+            finally:
+                if snap_tmp.exists():
+                    try:
+                        snap_tmp.unlink()
+                    except Exception:
+                        pass
+            save_cloud_sync_state(clean_p, int(info.get("db_revision") or 0), post_sha or info.get("sha256", ""))
+        except Exception:
+            pass
+
+        return True, "اطلاعات و پایگاه‌داده با موفقیت از سرور دریافت و بازیابی شد."
+    finally:
+        if tmp_dl and tmp_dl.exists():
+            try:
+                tmp_dl.unlink()
+            except Exception:
+                pass
 
 
 class BackupService:

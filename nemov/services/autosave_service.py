@@ -76,23 +76,27 @@ class AutoSaveWorker(QThread):
 
     def run(self):
         try:
-            from nemov.services.backup_service import is_internet_connected, upload_cloud_backup, BackupService
-            # Check connection with fast timeout
-            if not is_internet_connected(timeout=2.0):
-                self.autosave_done.emit(False, "No internet connection")
-                return
+            from nemov.services.backup_service import BackupService
+            from nemov.services.cloud_sync_service import sync_database_with_cloud
 
-            # Perform database upload to Runflare Cloud Server & ArvanCloud Storage
-            success, msg = upload_cloud_backup(trainer_phone=self.phone, trainer_name=self.trainer_name)
-            if success:
-                try:
-                    BackupService.record_cloud_backup(self.phone)
-                except Exception:
-                    pass
-                log_info(f"AutoSave completed successfully to Runflare Cloud Server for {self.phone}")
+            res = sync_database_with_cloud(
+                trainer_phone=self.phone,
+                trainer_name=self.trainer_name,
+                mode="auto",
+            )
+            ok = bool(res.get("ok"))
+            msg = str(res.get("message") or "")
+            action = res.get("action", "")
+            if ok:
+                if action in ("pushed", "merged_and_pushed"):
+                    try:
+                        BackupService.record_cloud_backup(self.phone)
+                    except Exception:
+                        pass
+                log_info(f"AutoSave smart sync completed ({action}) for {self.phone}")
                 self.autosave_done.emit(True, msg)
             else:
-                log_info(f"AutoSave skipped or transient fail: {msg}")
+                log_info(f"AutoSave skipped or fail ({action}): {msg}")
                 self.autosave_done.emit(False, msg)
         except Exception as e:
             log_error(f"AutoSaveWorker exception: {e}")
@@ -214,10 +218,17 @@ class AutoSaveManager(QObject):
             log_error(f"Local exit flush exception: {e}")
         return False
 
-    def trigger_autosave_if_eligible(self):
-        """Checks conditions and runs background autosave if enabled, user logged in, and data changed."""
-        if not is_autosave_enabled():
+    def trigger_autosave_if_eligible(self, ignore_setting_gate: bool = False):
+        """Checks conditions and runs background smart sync if enabled, user logged in, writable, and data changed."""
+        if not ignore_setting_gate and not is_autosave_enabled():
             return
+
+        try:
+            from nemov.services.license_service import LicenseService
+            if not LicenseService.get_instance().can_write():
+                return
+        except Exception:
+            pass
 
         u = CurrentUser.get()
         if not u:
@@ -233,12 +244,18 @@ class AutoSaveManager(QObject):
         # Check if changes occurred since last backup
         is_dirty = has_data_changed() or (self._last_backup_mtime > 0 and db_mtime > self._last_backup_mtime)
 
-        # If a backup has already run and no new data was modified, skip this 5-minute turn!
+        # If a backup has already run and no new data was modified, skip this turn!
         if self._last_backup_mtime > 0 and not is_dirty:
-            log_info("AutoSave check (5m interval): No new data changes detected since last backup. Skipping cloud upload.")
+            log_info("AutoSave check: No new data changes detected since last backup. Skipping cloud upload.")
             return
 
-        phone = u.phone if (u and u.phone) else "09336427711"
+        try:
+            from nemov.services.license_service import LicenseService
+            acct_phone = (LicenseService.get_instance().get_account_summary().get("phone") or "").strip()
+        except Exception:
+            acct_phone = ""
+
+        phone = acct_phone or (u.phone if (u and u.phone) else "09336427711")
         trainer_name = u.full_name if u else "مربی محترم"
 
         self.worker = AutoSaveWorker(phone=phone, trainer_name=trainer_name, parent=self)

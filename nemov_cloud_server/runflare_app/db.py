@@ -63,6 +63,7 @@ class DatabaseManager:
     def __init__(self):
         self.db_url = os.environ.get("DATABASE_URL", "").strip()
         self.use_pg = bool(self.db_url and HAS_PSYCOPG and self.db_url.startswith("postgres"))
+        self.sqlite_path = Path(os.environ.get("NEMOV_LOCAL_SQLITE", str(LOCAL_SQLITE)))
         self.last_error = ""
         self._rl_table_ready = False
 
@@ -75,12 +76,30 @@ class DatabaseManager:
             finally:
                 conn.close()
         else:
-            conn = sqlite3.connect(str(LOCAL_SQLITE))
+            self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(self.sqlite_path))
             conn.row_factory = sqlite3.Row
             try:
                 yield conn
             finally:
                 conn.close()
+
+    def _ensure_backup_schema(self, cur, conn):
+        """Idempotently adds revision/history schema for existing PostgreSQL & SQLite deployments."""
+        if self.use_pg:
+            cur.execute("ALTER TABLE backup_metadata ADD COLUMN IF NOT EXISTS db_revision INTEGER NOT NULL DEFAULT 0;")
+            cur.execute("ALTER TABLE backup_metadata ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64) DEFAULT '';")
+            cur.execute("ALTER TABLE backup_metadata ADD COLUMN IF NOT EXISTS updated_by_device VARCHAR(120) DEFAULT '';")
+        else:
+            cur.execute("PRAGMA table_info(backup_metadata)")
+            cols = {row[1] if not isinstance(row, dict) else row["name"] for row in cur.fetchall()}
+            if "db_revision" not in cols:
+                cur.execute("ALTER TABLE backup_metadata ADD COLUMN db_revision INTEGER NOT NULL DEFAULT 0;")
+            if "sha256" not in cols:
+                cur.execute("ALTER TABLE backup_metadata ADD COLUMN sha256 VARCHAR(64) DEFAULT '';")
+            if "updated_by_device" not in cols:
+                cur.execute("ALTER TABLE backup_metadata ADD COLUMN updated_by_device VARCHAR(120) DEFAULT '';")
+            conn.commit()
 
     def _ensure_rate_limits_table(self, cur, conn):
         if self._rl_table_ready:
@@ -151,9 +170,28 @@ class DatabaseManager:
                     last_backup_iso VARCHAR(64) DEFAULT '',
                     last_backup_shamsi VARCHAR(64) DEFAULT '-',
                     file_size_mb DOUBLE PRECISION DEFAULT 0,
-                    filename VARCHAR(128) DEFAULT 'nemov.db'
+                    filename VARCHAR(128) DEFAULT 'nemov.db',
+                    db_revision INTEGER NOT NULL DEFAULT 0,
+                    sha256 VARCHAR(64) DEFAULT '',
+                    updated_by_device VARCHAR(120) DEFAULT ''
                 );
             """)
+            pk_col = "SERIAL PRIMARY KEY" if self.use_pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS backup_history (
+                    id {pk_col},
+                    phone VARCHAR(32) NOT NULL,
+                    revision INTEGER NOT NULL,
+                    sha256 VARCHAR(64) DEFAULT '',
+                    file_size_mb DOUBLE PRECISION DEFAULT 0,
+                    device_name VARCHAR(120) DEFAULT '',
+                    created_at_iso VARCHAR(64) DEFAULT '',
+                    created_at_shamsi VARCHAR(64) DEFAULT '-',
+                    s3_key VARCHAR(255) NOT NULL
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_backup_history_phone_rev ON backup_history (phone, revision DESC);")
+            self._ensure_backup_schema(cur, conn)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS rate_limits (
                     rl_key VARCHAR(180) PRIMARY KEY,
@@ -247,30 +285,131 @@ class DatabaseManager:
             cur.execute("SELECT * FROM backup_metadata ORDER BY last_backup_iso DESC")
             return [dict(r) for r in cur.fetchall()]
 
-    def upsert_backup(self, phone: str, trainer_name: str, iso_dt: str, shamsi_dt: str, size_mb: float):
+    def get_backup_meta(self, phone: str) -> dict | None:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM backup_metadata WHERE phone = {ph}", (phone,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def upsert_backup(
+        self,
+        phone: str,
+        trainer_name: str,
+        iso_dt: str,
+        shamsi_dt: str,
+        size_mb: float,
+        db_revision: int | None = None,
+        sha256: str = "",
+        device_name: str = "",
+    ) -> int:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if db_revision is None:
+                cur.execute(f"SELECT db_revision FROM backup_metadata WHERE phone = {ph}", (phone,))
+                row = cur.fetchone()
+                prev_rev = int((dict(row).get("db_revision") or 0)) if row else 0
+                next_rev = prev_rev + 1
+            else:
+                next_rev = int(db_revision)
+
+            cur.execute(
+                f"""
+                INSERT INTO backup_metadata (phone, trainer_name, last_backup_iso, last_backup_shamsi, file_size_mb, filename, db_revision, sha256, updated_by_device)
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, 'nemov.db', {ph}, {ph}, {ph})
+                ON CONFLICT (phone) DO UPDATE SET
+                    trainer_name = EXCLUDED.trainer_name,
+                    last_backup_iso = EXCLUDED.last_backup_iso,
+                    last_backup_shamsi = EXCLUDED.last_backup_shamsi,
+                    file_size_mb = EXCLUDED.file_size_mb,
+                    db_revision = EXCLUDED.db_revision,
+                    sha256 = EXCLUDED.sha256,
+                    updated_by_device = EXCLUDED.updated_by_device
+                """,
+                (phone, trainer_name, iso_dt, shamsi_dt, size_mb, next_rev, sha256 or "", device_name or ""),
+            )
+            if not self.use_pg:
+                conn.commit()
+            return next_rev
+
+    def add_backup_history(
+        self,
+        phone: str,
+        revision: int,
+        sha256: str,
+        size_mb: float,
+        device_name: str,
+        iso_dt: str,
+        shamsi_dt: str,
+        s3_key: str,
+        max_keep: int = 10,
+    ) -> list[str]:
+        ph = self._ph()
+        pruned_keys: list[str] = []
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO backup_history (phone, revision, sha256, file_size_mb, device_name, created_at_iso, created_at_shamsi, s3_key)
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (phone, int(revision), sha256 or "", float(size_mb), device_name or "", iso_dt, shamsi_dt, s3_key),
+            )
+            cur.execute(
+                f"SELECT id, s3_key FROM backup_history WHERE phone = {ph} ORDER BY revision DESC, id DESC",
+                (phone,),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+            if len(rows) > max_keep:
+                for stale in rows[max_keep:]:
+                    cur.execute(f"DELETE FROM backup_history WHERE id = {ph}", (stale["id"],))
+                    if stale.get("s3_key"):
+                        pruned_keys.append(str(stale["s3_key"]))
+            if not self.use_pg:
+                conn.commit()
+        return pruned_keys
+
+    def list_backup_history(self, phone: str, limit: int = 10) -> list[dict]:
         ph = self._ph()
         with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(
                 f"""
-                INSERT INTO backup_metadata (phone, trainer_name, last_backup_iso, last_backup_shamsi, file_size_mb, filename)
-                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, 'nemov.db')
-                ON CONFLICT (phone) DO UPDATE SET
-                    trainer_name = EXCLUDED.trainer_name,
-                    last_backup_iso = EXCLUDED.last_backup_iso,
-                    last_backup_shamsi = EXCLUDED.last_backup_shamsi,
-                    file_size_mb = EXCLUDED.file_size_mb
+                SELECT id, phone, revision, sha256, file_size_mb, device_name, created_at_iso, created_at_shamsi, s3_key
+                FROM backup_history
+                WHERE phone = {ph}
+                ORDER BY revision DESC, id DESC
+                LIMIT {ph}
                 """,
-                (phone, trainer_name, iso_dt, shamsi_dt, size_mb),
+                (phone, int(limit)),
             )
-            if not self.use_pg:
-                conn.commit()
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_backup_history_entry(self, phone: str, revision: int) -> dict | None:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT id, phone, revision, sha256, file_size_mb, device_name, created_at_iso, created_at_shamsi, s3_key
+                FROM backup_history
+                WHERE phone = {ph} AND revision = {ph}
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (phone, int(revision)),
+            )
+            r = cur.fetchone()
+            return dict(r) if r else None
 
     def delete_backup(self, phone: str):
         ph = self._ph()
         with self._connect() as conn:
             cur = conn.cursor()
             cur.execute(f"DELETE FROM backup_metadata WHERE phone = {ph}", (phone,))
+            cur.execute(f"DELETE FROM backup_history WHERE phone = {ph}", (phone,))
             if not self.use_pg:
                 conn.commit()
 

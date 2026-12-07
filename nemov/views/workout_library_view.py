@@ -1600,7 +1600,30 @@ class WorkoutLibraryView(QWidget):
             self.reload_exercises()
             QMessageBox.information(self, "موفقیت", "حرکت ورزشی با موفقیت ویرایش شد.")
 
+    def _ensure_cloud_media_access(self) -> bool:
+        from nemov.services.cloud_sync_service import can_use_cloud_media
+        if can_use_cloud_media():
+            return True
+        import webbrowser
+        from nemov.services.license_service import LicenseService
+        box = QMessageBox(self)
+        box.setWindowTitle("ویژه پلن طلایی")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        box.setText(
+            "آپلود و نگهداری ویدیوها و تصاویر حرکات ورزشی روی فضای ابری اختصاصی پلن طلایی است.\n"
+            "برای استفاده از مخزن رسانه ابری، اشتراک خود را به پلن طلایی ارتقا دهید."
+        )
+        btn_up = box.addButton("ارتقا به پلن طلایی", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("بستن", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() == btn_up:
+            webbrowser.open(f"{LicenseService.get_instance().server_url}/checkout?plan=gold")
+        return False
+
     def sync_videos_to_cloud(self):
+        if not self._ensure_cloud_media_access():
+            return
         from nemov.services.cloud_sync_service import (
             check_internet_connection,
             get_pending_sync_count
@@ -1657,6 +1680,8 @@ class WorkoutLibraryView(QWidget):
         self._launch_cloud_sync(exercise_ids=None, total_global=pending_count)
 
     def sync_selected_videos_to_cloud(self):
+        if not self._ensure_cloud_media_access():
+            return
         from nemov.services.cloud_sync_service import check_internet_connection
 
         if self.sync_worker and self.sync_worker.isRunning():

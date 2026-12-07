@@ -49,6 +49,10 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + padding)
 
 
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
 def verify_signed_license_token(token: str, public_key_b64: str) -> dict[str, Any]:
     """Verifies an Ed25519 `v1.<payload>.<sig>` license token offline without contacting the server."""
     parts = (token or "").strip().split(".")
@@ -60,6 +64,8 @@ def verify_signed_license_token(token: str, public_key_b64: str) -> dict[str, An
     try:
         payload_bytes = _b64url_decode(parts[1])
         sig_bytes = _b64url_decode(parts[2])
+        if _b64url_encode(payload_bytes) != parts[1] or _b64url_encode(sig_bytes) != parts[2]:
+            raise ValueError("غیرمتعارف بودن کدگذاری گواهی لایسنس")
         pub_bytes = _b64url_decode(public_key_b64.strip())
         pub_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
         pub_key.verify(sig_bytes, payload_bytes)
