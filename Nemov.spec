@@ -24,7 +24,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tests', 'pytest'],
+    excludes=['tests', 'pytest', 'nemov_license_server', 'nemov_cloud_server'],
     noarchive=False,
     optimize=0,
 )

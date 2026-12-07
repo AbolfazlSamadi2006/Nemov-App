@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from . import admin_auth, admin_renderer, admin_service, service, web_renderer
 from .config import Settings, load_settings, normalize_admin_path
 from .crypto import Ed25519KeyManager, verify_session_token
-from .database import build_engine, create_session_factory, init_db, seed_default_plans
+from .database import build_engine, create_session_factory, init_db, seed_default_plans, startup_lock
 from .models import Account
 from .sms_client import SmsIrClient, SmsSender
 from .zarinpal import ZarinpalClient, ZarinpalGateway
@@ -108,11 +108,12 @@ def create_app(
     """Creates an isolated, testable FastAPI application for Nemov licensing."""
     cfg = settings or load_settings(database_url=database_url)
     engine = build_engine(cfg.database_url)
-    init_db(engine)
     session_factory = create_session_factory(engine)
 
-    with session_factory() as seed_sess:
-        seed_default_plans(seed_sess)
+    with startup_lock(engine):
+        init_db(engine)
+        with session_factory() as seed_sess:
+            seed_default_plans(seed_sess)
 
     keys = key_manager or Ed25519KeyManager.from_env_or_file(
         cfg.ed25519_private_key_b64,
