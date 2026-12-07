@@ -10,10 +10,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .config import (
+    PERIOD_CATALOG,
     Settings,
     as_utc,
     normalize_digits,
     normalize_phone,
+    to_shamsi,
     utc_now,
 )
 from .crypto import (
@@ -29,12 +31,15 @@ from .models import (
     Device,
     DeviceSwitchLog,
     OtpCode,
+    Payment,
     Plan,
+    PlanPrice,
     RateLimitEntry,
     Subscription,
     TrialClaim,
 )
 from .sms_client import SmsSender
+from .zarinpal import ZarinpalGateway
 
 
 class ServiceError(Exception):
@@ -858,3 +863,306 @@ def license_heartbeat(
         "active_devices_count": active_count,
         "remaining_slots": max(0, max(1, int(sub_state["max_devices"])) - active_count),
     }
+
+
+def _plan_and_period_metadata(session: Session) -> dict[str, Plan]:
+    plans = session.scalars(select(Plan)).all()
+    return {p.code: p for p in plans}
+
+
+def serialize_payment(pay: Payment, plans_by_code: Optional[dict[str, Plan]] = None) -> dict[str, Any]:
+    """Serializes a Payment transaction row for receipts and account history."""
+    plan = (plans_by_code or {}).get(pay.plan_code)
+    period_meta = PERIOD_CATALOG.get(pay.period_code, {})
+    return {
+        "id": pay.id,
+        "invoice_no": pay.invoice_no,
+        "plan_code": pay.plan_code,
+        "plan_title_fa": plan.title_fa if plan else pay.plan_code,
+        "star_color": plan.star_color if plan else "bronze",
+        "period_code": pay.period_code,
+        "period_title_fa": period_meta.get("title_fa", pay.period_code),
+        "amount_toman": pay.amount_toman,
+        "amount_rial": pay.amount_rial,
+        "authority": pay.authority or "",
+        "ref_id": pay.ref_id or "",
+        "status": pay.status,
+        "created_at": as_utc(pay.created_at).isoformat() if pay.created_at else None,
+        "created_at_shamsi": to_shamsi(pay.created_at) if pay.created_at else "",
+        "verified_at": as_utc(pay.verified_at).isoformat() if pay.verified_at else None,
+        "verified_at_shamsi": to_shamsi(pay.verified_at) if pay.verified_at else "",
+    }
+
+
+def create_checkout(
+    session: Session,
+    account: Account,
+    plan_code: str,
+    period_code: str,
+    callback_url: str,
+    settings: Settings,
+    gateway: ZarinpalGateway,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Validates plan/period pricing from DB, requests Zarinpal authority, and records pending Payment."""
+    ts_now = as_utc(now) or utc_now()
+    if account.is_blocked:
+        raise ServiceError(403, "ACCOUNT_BLOCKED", "حساب کاربری شما مسدود شده است.")
+
+    clean_plan = (plan_code or "").strip().lower()
+    clean_period = (period_code or "").strip().lower()
+    plan = session.scalar(select(Plan).where(Plan.code == clean_plan, Plan.is_active.is_(True)))
+    if plan is None:
+        raise ServiceError(404, "PLAN_NOT_FOUND", "پلن اشتراک انتخاب‌شده یافت نشد.")
+
+    price_row = session.scalar(
+        select(PlanPrice).where(
+            PlanPrice.plan_id == plan.id,
+            PlanPrice.period_code == clean_period,
+            PlanPrice.is_active.is_(True),
+        )
+    )
+    if price_row is None:
+        raise ServiceError(404, "PERIOD_NOT_FOUND", "دوره زمانی انتخاب‌شده برای این پلن فعال نیست.")
+
+    amount_toman = int(price_row.price_toman)
+    amount_rial = amount_toman * 10
+    invoice_no = f"NMV-{ts_now.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
+    description = f"خرید اشتراک {plan.title_fa} ({price_row.title_fa}) نرم‌افزار نِمو - فاکتور {invoice_no}"
+
+    ok, authority, payment_url, err_msg = gateway.request_payment(
+        amount_rial=amount_rial,
+        callback_url=callback_url,
+        description=description,
+        mobile=account.phone,
+        email=account.email or "",
+    )
+    if not ok or not authority:
+        raise ServiceError(502, "PAYMENT_GATEWAY_ERROR", err_msg or "امکان اتصال به درگاه زرین‌پال برقرار نشد.")
+
+    pay = Payment(
+        account_id=account.id,
+        plan_code=plan.code,
+        period_code=price_row.period_code,
+        amount_toman=amount_toman,
+        amount_rial=amount_rial,
+        authority=authority,
+        status="pending",
+        invoice_no=invoice_no,
+        created_at=ts_now,
+    )
+    session.add(pay)
+    session.commit()
+    session.refresh(pay)
+
+    return {
+        "success": True,
+        "invoice_no": pay.invoice_no,
+        "authority": authority,
+        "payment_url": payment_url,
+        "amount_toman": amount_toman,
+        "amount_rial": amount_rial,
+        "plan_code": plan.code,
+        "plan_title_fa": plan.title_fa,
+        "period_code": price_row.period_code,
+        "period_title_fa": price_row.title_fa,
+        "sandbox": settings.zarinpal_sandbox,
+    }
+
+
+def _activate_subscription_after_payment(
+    session: Session,
+    account: Account,
+    plan: Plan,
+    price_row: Optional[PlanPrice],
+    payment: Payment,
+    settings: Settings,
+    now: datetime,
+) -> Subscription:
+    """Applies renewal stacking for same active plan, or activates upgrade/new subscription."""
+    duration_days = (
+        int(price_row.duration_days)
+        if price_row is not None
+        else int(PERIOD_CATALOG.get(payment.period_code, {}).get("duration_days", 30))
+    )
+
+    existing_subs = session.scalars(
+        select(Subscription)
+        .where(
+            Subscription.account_id == account.id,
+            Subscription.status.notin_(("revoked", "superseded")),
+        )
+        .order_by(Subscription.id.desc())
+    ).all()
+
+    primary_existing = _select_primary_subscription(existing_subs, now)
+    can_stack_same_plan = (
+        primary_existing is not None
+        and primary_existing.status == "active"
+        and primary_existing.plan_code == plan.code
+        and as_utc(primary_existing.expires_at) is not None
+        and as_utc(primary_existing.expires_at) > now
+    )
+
+    if can_stack_same_plan:
+        new_starts_at = as_utc(primary_existing.starts_at) or now
+        new_expires_at = as_utc(primary_existing.expires_at) + timedelta(days=duration_days)
+    else:
+        new_starts_at = now
+        new_expires_at = now + timedelta(days=duration_days)
+
+    new_grace_until = new_expires_at + timedelta(days=settings.grace_days)
+
+    for prev in existing_subs:
+        prev.status = "superseded"
+
+    new_sub = Subscription(
+        account_id=account.id,
+        plan_code=plan.code,
+        period_code=payment.period_code,
+        status="active",
+        starts_at=new_starts_at,
+        expires_at=new_expires_at,
+        grace_until=new_grace_until,
+        source="zarinpal",
+        note=f"پرداخت موفق فاکتور {payment.invoice_no} (کد رهگیری: {payment.ref_id or '-'})",
+    )
+    session.add(new_sub)
+    session.flush()
+    return new_sub
+
+
+def complete_zarinpal_callback(
+    session: Session,
+    authority: str,
+    status_param: str,
+    settings: Settings,
+    gateway: ZarinpalGateway,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Idempotently handles Zarinpal return callback, verifies payment, and activates subscription."""
+    ts_now = as_utc(now) or utc_now()
+    clean_auth = (authority or "").strip()
+    if not clean_auth:
+        return {
+            "ok": False,
+            "status": "invalid",
+            "message": "شناسه تراکنش (Authority) در بازگشت از درگاه یافت نشد.",
+            "payment": None,
+            "subscription": None,
+        }
+
+    pay = session.scalar(select(Payment).where(Payment.authority == clean_auth))
+    if pay is None:
+        return {
+            "ok": False,
+            "status": "not_found",
+            "message": "تراکنش با این شناسه در سیستم ثبت نشده است.",
+            "payment": None,
+            "subscription": None,
+        }
+
+    account = session.get(Account, pay.account_id)
+    plans_by_code = _plan_and_period_metadata(session)
+    plan = plans_by_code.get(pay.plan_code)
+
+    if pay.status == "verified":
+        sub_state = compute_subscription_state(session, account, settings, now=ts_now) if account else None
+        exp_iso = sub_state.get("expires_at") if sub_state else None
+        exp_shamsi = to_shamsi(datetime.fromisoformat(exp_iso), include_time=False) if exp_iso else ""
+        return {
+            "ok": True,
+            "already_verified": True,
+            "status": "verified",
+            "message": "این پرداخت قبلاً تایید شده و اشتراک شما فعال است.",
+            "payment": serialize_payment(pay, plans_by_code),
+            "subscription": sub_state,
+            "expires_at_shamsi": exp_shamsi,
+        }
+
+    if (status_param or "").strip().upper() != "OK":
+        if pay.status == "pending":
+            pay.status = "cancelled"
+            session.commit()
+        return {
+            "ok": False,
+            "already_verified": False,
+            "status": "cancelled",
+            "message": "پرداخت توسط کاربر لغو شد یا در درگاه تکمیل نگردید.",
+            "payment": serialize_payment(pay, plans_by_code),
+            "subscription": None,
+        }
+
+    vres = gateway.verify_payment(authority=clean_auth, amount_rial=pay.amount_rial)
+    if not vres.get("ok"):
+        pay.status = "failed"
+        session.commit()
+        return {
+            "ok": False,
+            "already_verified": False,
+            "status": "failed",
+            "message": vres.get("message") or "تایید پرداخت نزد زرین‌پال ناموفق بود.",
+            "payment": serialize_payment(pay, plans_by_code),
+            "subscription": None,
+        }
+
+    pay.status = "verified"
+    pay.ref_id = str(vres.get("ref_id") or "")
+    pay.verified_at = ts_now
+
+    if account and plan:
+        price_row = session.scalar(
+            select(PlanPrice).where(
+                PlanPrice.plan_id == plan.id,
+                PlanPrice.period_code == pay.period_code,
+            )
+        )
+        new_sub = _activate_subscription_after_payment(
+            session=session,
+            account=account,
+            plan=plan,
+            price_row=price_row,
+            payment=pay,
+            settings=settings,
+            now=ts_now,
+        )
+        exp_shamsi = to_shamsi(new_sub.expires_at, include_time=False)
+    else:
+        exp_shamsi = ""
+
+    session.commit()
+    sub_state = compute_subscription_state(session, account, settings, now=ts_now) if account else None
+    return {
+        "ok": True,
+        "already_verified": False,
+        "status": "verified",
+        "message": "پرداخت با موفقیت انجام شد و اشتراک شما به صورت خودکار فعال گردید.",
+        "payment": serialize_payment(pay, plans_by_code),
+        "subscription": sub_state,
+        "expires_at_shamsi": exp_shamsi,
+    }
+
+
+def list_account_payments(session: Session, account: Account) -> list[dict[str, Any]]:
+    """Lists payment invoices for an account sorted newest first."""
+    plans_by_code = _plan_and_period_metadata(session)
+    rows = session.scalars(
+        select(Payment)
+        .where(Payment.account_id == account.id)
+        .order_by(Payment.id.desc())
+    ).all()
+    return [serialize_payment(r, plans_by_code) for r in rows]
+
+
+def get_payment_by_invoice(session: Session, account: Account, invoice_no: str) -> dict[str, Any]:
+    """Fetches a single invoice owned by the authenticated account."""
+    pay = session.scalar(
+        select(Payment).where(
+            Payment.account_id == account.id,
+            Payment.invoice_no == (invoice_no or "").strip(),
+        )
+    )
+    if pay is None:
+        raise ServiceError(404, "INVOICE_NOT_FOUND", "فاکتور مورد نظر یافت نشد.")
+    plans_by_code = _plan_and_period_metadata(session)
+    return serialize_payment(pay, plans_by_code)

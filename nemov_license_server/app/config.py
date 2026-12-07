@@ -1,7 +1,7 @@
 """Configuration, constants, and normalization helpers for nemov_license_server."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from typing import Any, Optional
@@ -11,11 +11,61 @@ DEFAULT_SQLITE_PATH = BASE_DIR / "license_local.db"
 DEFAULT_DEV_KEY_PATH = BASE_DIR / ".dev_ed25519.key"
 
 _DIGIT_TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_PERSIAN_DIGIT_TRANS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 
 
 def normalize_digits(text: str) -> str:
     """Converts Persian and Arabic-Indic numerals in text to ASCII digits."""
     return str(text or "").translate(_DIGIT_TRANS)
+
+
+def to_persian_digits(text: Any) -> str:
+    """Converts ASCII numerals to Persian digits for storefront display."""
+    return str(text if text is not None else "").translate(_PERSIAN_DIGIT_TRANS)
+
+
+def format_toman(amount: int) -> str:
+    """Formats an integer Toman amount with Persian numerals and thousand separators."""
+    return to_persian_digits(f"{int(amount):,}")
+
+
+def to_shamsi(dt: Optional[datetime] = None, include_time: bool = True) -> str:
+    """Converts a UTC/naive datetime to Iran Shamsi calendar string (UTC+3:30)."""
+    base = as_utc(dt) if dt is not None else utc_now()
+    iran_dt = base + timedelta(hours=3, minutes=30)
+    g_y, g_m, g_d = iran_dt.year, iran_dt.month, iran_dt.day
+    g_days_in_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if (g_y % 4 == 0 and g_y % 100 != 0) or (g_y % 400 == 0):
+        g_days_in_month[1] = 29
+    gy = g_y - 1600
+    gm = g_m - 1
+    gd = g_d - 1
+    g_day_no = 365 * gy + (gy + 3) // 4 - (gy + 99) // 100 + (gy + 399) // 400
+    for i in range(gm):
+        g_day_no += g_days_in_month[i]
+    g_day_no += gd
+    j_day_no = g_day_no - 79
+    j_np = j_day_no // 12053
+    j_day_no %= 12053
+    jy = 979 + 33 * j_np + 4 * (j_day_no // 1461)
+    j_day_no %= 1461
+    if j_day_no >= 366:
+        jy += (j_day_no - 1) // 365
+        j_day_no = (j_day_no - 1) % 365
+    jm, jd = 0, 0
+    for i in range(11):
+        days = 31 if i < 6 else 30
+        if j_day_no < days:
+            jm = i + 1
+            jd = j_day_no + 1
+            break
+        j_day_no -= days
+    if jm == 0:
+        jm = 12
+        jd = j_day_no + 1
+    if include_time:
+        return to_persian_digits(f"{jy}/{jm:02d}/{jd:02d} {iran_dt.hour:02d}:{iran_dt.minute:02d}")
+    return to_persian_digits(f"{jy}/{jm:02d}/{jd:02d}")
 
 
 def normalize_phone(raw: str) -> str:
@@ -167,6 +217,15 @@ class Settings:
     otp_max_attempts: int = 5
     session_ttl_seconds: int = 30 * 86400
     offline_token_ttl_days: int = 366
+    public_base_url: str = "https://license.nemovapp.ir"
+    main_site_url: str = "https://nemovapp.ir"
+    zarinpal_merchant_id: str = "00000000-0000-0000-0000-000000000000"
+    zarinpal_sandbox: bool = True
+    enamad_id: str = ""
+    enamad_code: str = ""
+    support_phone: str = "09336427711"
+    support_email: str = "support@nemovapp.ir"
+    support_telegram: str = "https://t.me/AqaSamadi"
 
 
 def load_settings(database_url: Optional[str] = None) -> Settings:
@@ -191,4 +250,16 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         max_device_switches_per_month=int(os.environ.get("MAX_DEVICE_SWITCHES_PER_MONTH", "5")),
         otp_expiry_seconds=int(os.environ.get("OTP_EXPIRY_SECONDS", "300")),
         otp_cooldown_seconds=int(os.environ.get("OTP_COOLDOWN_SECONDS", "60")),
+        public_base_url=(os.environ.get("PUBLIC_BASE_URL", "https://license.nemovapp.ir").strip().rstrip("/")),
+        main_site_url=(os.environ.get("MAIN_SITE_URL", "https://nemovapp.ir").strip().rstrip("/")),
+        zarinpal_merchant_id=(
+            os.environ.get("ZARINPAL_MERCHANT_ID", "").strip()
+            or "00000000-0000-0000-0000-000000000000"
+        ),
+        zarinpal_sandbox=os.environ.get("ZARINPAL_SANDBOX", "true").strip().lower() in ("1", "true", "yes"),
+        enamad_id=os.environ.get("ENAMAD_ID", "").strip(),
+        enamad_code=os.environ.get("ENAMAD_CODE", "").strip(),
+        support_phone=os.environ.get("SUPPORT_PHONE", "09336427711").strip(),
+        support_email=os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip(),
+        support_telegram=os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip(),
     )

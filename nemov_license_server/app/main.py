@@ -1,18 +1,21 @@
 """FastAPI application factory and Phase 1 client licensing API endpoints."""
 
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import service
+from . import service, web_renderer
 from .config import Settings, load_settings
 from .crypto import Ed25519KeyManager, verify_session_token
 from .database import build_engine, create_session_factory, init_db, seed_default_plans
 from .models import Account
 from .sms_client import SmsIrClient, SmsSender
+from .zarinpal import ZarinpalClient, ZarinpalGateway
 
 
 class RequestOtpBody(BaseModel):
@@ -47,6 +50,11 @@ class HeartbeatBody(BaseModel):
     app_version: str = Field(default="", max_length=32)
 
 
+class CheckoutBody(BaseModel):
+    plan_code: str = Field(..., max_length=32)
+    period_code: str = Field(..., max_length=32)
+
+
 def _client_ip(request: Request) -> str:
     fwd = request.headers.get("x-forwarded-for", "").strip()
     if fwd:
@@ -58,6 +66,7 @@ def create_app(
     database_url: Optional[str] = None,
     key_manager: Optional[Ed25519KeyManager] = None,
     sms_sender: Optional[SmsSender] = None,
+    zarinpal_gateway: Optional[ZarinpalGateway] = None,
     settings: Optional[Settings] = None,
 ) -> FastAPI:
     """Creates an isolated, testable FastAPI application for Nemov licensing."""
@@ -74,6 +83,10 @@ def create_app(
         dev_key_path=cfg.dev_key_path,
     )
     sms = sms_sender or SmsIrClient(api_key=cfg.sms_api_key, template_id=cfg.sms_otp_template_id)
+    gateway = zarinpal_gateway or ZarinpalClient(
+        merchant_id=cfg.zarinpal_merchant_id,
+        sandbox=cfg.zarinpal_sandbox,
+    )
 
     app = FastAPI(
         title="Nemov License Server",
@@ -87,6 +100,11 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.key_manager = keys
     app.state.sms_sender = sms
+    app.state.zarinpal_gateway = gateway
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.exists():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     def get_db():
         db_sess = session_factory()
@@ -225,6 +243,85 @@ def create_app(
             key_manager=keys,
             settings=cfg,
         )
+
+    @app.post("/api/v1/payments/checkout")
+    def api_checkout(
+        body: CheckoutBody,
+        request: Request,
+        account: Account = Depends(get_current_account),
+        db: Session = Depends(get_db),
+    ):
+        base = cfg.public_base_url or str(request.base_url).rstrip("/")
+        callback_url = f"{base}/payment/callback"
+        return service.create_checkout(
+            session=db,
+            account=account,
+            plan_code=body.plan_code,
+            period_code=body.period_code,
+            callback_url=callback_url,
+            settings=cfg,
+            gateway=gateway,
+        )
+
+    @app.get("/api/v1/payments/history")
+    def api_payments_history(
+        account: Account = Depends(get_current_account),
+        db: Session = Depends(get_db),
+    ):
+        return {"payments": service.list_account_payments(db, account)}
+
+    @app.get("/api/v1/payments/invoice/{invoice_no}")
+    def api_payment_invoice(
+        invoice_no: str,
+        account: Account = Depends(get_current_account),
+        db: Session = Depends(get_db),
+    ):
+        return {"payment": service.get_payment_by_invoice(db, account, invoice_no)}
+
+    @app.get("/", response_class=HTMLResponse)
+    def page_home(db: Session = Depends(get_db)):
+        plans = service.get_plans_catalog(db)
+        return HTMLResponse(web_renderer.render_plans_page(plans, cfg))
+
+    @app.get("/checkout", response_class=HTMLResponse)
+    def page_checkout(plan: str = "silver", period: str = "monthly", db: Session = Depends(get_db)):
+        plans = service.get_plans_catalog(db)
+        return HTMLResponse(web_renderer.render_checkout_page(plans, plan, period, cfg))
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def page_dashboard():
+        return HTMLResponse(web_renderer.render_dashboard_page(cfg))
+
+    @app.get("/payment/callback", response_class=HTMLResponse)
+    def page_payment_callback(
+        Authority: str = "",
+        Status: str = "",
+        db: Session = Depends(get_db),
+    ):
+        result = service.complete_zarinpal_callback(
+            session=db,
+            authority=Authority,
+            status_param=Status,
+            settings=cfg,
+            gateway=gateway,
+        )
+        return HTMLResponse(web_renderer.render_payment_result_page(result, cfg))
+
+    @app.get("/faq", response_class=HTMLResponse)
+    def page_faq():
+        return HTMLResponse(web_renderer.render_faq_page(cfg))
+
+    @app.get("/terms", response_class=HTMLResponse)
+    def page_terms():
+        return HTMLResponse(web_renderer.render_terms_page(cfg))
+
+    @app.get("/privacy", response_class=HTMLResponse)
+    def page_privacy():
+        return HTMLResponse(web_renderer.render_privacy_page(cfg))
+
+    @app.get("/contact", response_class=HTMLResponse)
+    def page_contact():
+        return HTMLResponse(web_renderer.render_contact_page(cfg))
 
     @app.api_route("/admin", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
     @app.api_route("/admin/{rest:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
