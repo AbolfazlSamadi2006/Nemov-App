@@ -1,6 +1,7 @@
 """Phase 7 tests: PostgreSQL startup hardening, production secrets CLI, guide & uvicorn smoke boot."""
 
 from concurrent.futures import ThreadPoolExecutor
+import importlib
 import io
 import os
 from pathlib import Path
@@ -13,9 +14,11 @@ import time
 import unittest
 from unittest.mock import MagicMock
 
+from fastapi.testclient import TestClient
 import requests
 from sqlalchemy import select
 
+import config
 from nemov.services.license_service import verify_signed_license_token
 from nemov_license_server.app import admin_auth
 from nemov_license_server.app.config import Settings, load_settings, normalize_admin_path
@@ -266,6 +269,172 @@ class LicenseDeployPhase7Test(unittest.TestCase):
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
+
+    def test_06_asgi_host_router_dispatches_license_and_cloud_cleanly(self):
+        runflare_dir = str(ROOT_DIR / "nemov_cloud_server" / "runflare_app")
+        added_path = False
+        if runflare_dir not in sys.path:
+            sys.path.insert(0, runflare_dir)
+            added_path = True
+
+        bundle = generate_production_bundle(admin_username="abolfazl")
+        lic_db = self.tmp_dir / "router_license.db"
+        cloud_db = self.tmp_dir / "router_cloud.db"
+        env_overrides = {
+            "NEMOV_LOCAL_SQLITE": str(cloud_db),
+            "DATABASE_URL": f"sqlite:///{lic_db}",
+            "LICENSE_ED25519_PRIVATE_KEY_B64": bundle["LICENSE_ED25519_PRIVATE_KEY_B64"],
+            "SESSION_SECRET_KEY": bundle["SESSION_SECRET_KEY"],
+            "ADMIN_SECRET_PATH": bundle["ADMIN_SECRET_PATH"],
+            "ADMIN_USERNAME": bundle["ADMIN_USERNAME"],
+            "ADMIN_PASSWORD_HASH": bundle["ADMIN_PASSWORD_HASH"],
+            "ADMIN_TOTP_SECRET": bundle["ADMIN_TOTP_SECRET"],
+            "OTP_DEV_ECHO": "false",
+        }
+        prev_env = {k: os.environ.get(k) for k in env_overrides}
+        rf_main = None
+        try:
+            for k, v in env_overrides.items():
+                os.environ[k] = v
+            for mod_name in ("main", "asgi_router", "db", "s3_storage", "templates_renderer"):
+                sys.modules.pop(mod_name, None)
+
+            rf_main = importlib.import_module("main")
+            with TestClient(rf_main.app, follow_redirects=False) as client:
+                # 1) Main site host -> cloud landing page
+                r_home = client.get("/", headers={"Host": "nemovapp.ir"})
+                self.assertEqual(r_home.status_code, 200)
+                self.assertIn("۳.۴.۶", r_home.text)
+                self.assertIn('id="pricing"', r_home.text)
+
+                r_terms = client.get("/terms", headers={"Host": "nemovapp.ir"})
+                self.assertEqual(r_terms.status_code, 200)
+
+                # 2) License host -> nemov_license_server endpoints & hidden admin
+                r_health = client.get("/health", headers={"Host": "license.nemovapp.ir"})
+                self.assertEqual(r_health.status_code, 200)
+                self.assertEqual(r_health.json().get("status"), "ok")
+
+                r_pub = client.get("/api/v1/public-key", headers={"Host": "license.nemovapp.ir"})
+                self.assertEqual(r_pub.status_code, 200)
+                self.assertEqual(r_pub.json().get("public_key_b64"), bundle["NEMOV_LICENSE_PUBLIC_KEY_B64"])
+
+                r_plans = client.get("/api/v1/plans", headers={"Host": "license.nemovapp.ir"})
+                self.assertEqual(r_plans.status_code, 200)
+                self.assertEqual([p["code"] for p in r_plans.json().get("plans", [])], ["bronze", "silver", "gold"])
+
+                r_checkout = client.get("/checkout?plan=silver&period=annual", headers={"Host": "license.nemovapp.ir"})
+                self.assertEqual(r_checkout.status_code, 200)
+                self.assertIn("نقره‌ای", r_checkout.text)
+
+                self.assertEqual(client.get("/admin", headers={"Host": "license.nemovapp.ir"}).status_code, 404)
+                r_adm = client.get(f"{bundle['ADMIN_SECRET_PATH']}/login", headers={"Host": "license.nemovapp.ir"})
+                self.assertEqual(r_adm.status_code, 200)
+
+                # 3) Backup/admin cloud subdomain still goes to cloud app, NOT license app
+                r_bkp = client.get("/", headers={"Host": "backup.nemovapp.ir"})
+                self.assertEqual(r_bkp.status_code, 200)
+                self.assertNotIn("تعرفه", r_bkp.text)
+                self.assertIn("ورود", r_bkp.text)
+
+                # 4) Verify desktop config pins production public key & stays in soft mode
+                self.assertEqual(config.LICENSE_PUBLIC_KEY_B64, "3X3ks100cGgEQEJ5ppzVnIMxeOWH6LCN5a_V2ADZC8I")
+                self.assertEqual(config.LICENSE_ENFORCEMENT_MODE, "soft")
+        finally:
+            if rf_main is not None and hasattr(rf_main.app, "reset_license_app"):
+                rf_main.app.reset_license_app()
+            for mod_name in ("main", "asgi_router", "db", "s3_storage", "templates_renderer"):
+                sys.modules.pop(mod_name, None)
+            for k, orig_v in prev_env.items():
+                if orig_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = orig_v
+            if added_path and runflare_dir in sys.path:
+                sys.path.remove(runflare_dir)
+
+    def test_07_shared_database_cloud_and_license_rate_limits_zero_collision(self):
+        runflare_dir = str(ROOT_DIR / "nemov_cloud_server" / "runflare_app")
+        added_path = False
+        if runflare_dir not in sys.path:
+            sys.path.insert(0, runflare_dir)
+            added_path = True
+
+        bundle = generate_production_bundle(admin_username="abolfazl")
+        shared_db = self.tmp_dir / "shared_nemov_db.sqlite"
+        env_overrides = {
+            "NEMOV_LOCAL_SQLITE": str(shared_db),
+            "DATABASE_URL": f"sqlite:///{shared_db}",
+            "LICENSE_ED25519_PRIVATE_KEY_B64": bundle["LICENSE_ED25519_PRIVATE_KEY_B64"],
+            "SESSION_SECRET_KEY": bundle["SESSION_SECRET_KEY"],
+            "ADMIN_SECRET_PATH": bundle["ADMIN_SECRET_PATH"],
+            "ADMIN_USERNAME": bundle["ADMIN_USERNAME"],
+            "ADMIN_PASSWORD_HASH": bundle["ADMIN_PASSWORD_HASH"],
+            "ADMIN_TOTP_SECRET": bundle["ADMIN_TOTP_SECRET"],
+            "SMS_API_KEY": "",
+            "OTP_DEV_ECHO": "false",
+        }
+        prev_env = {k: os.environ.get(k) for k in env_overrides}
+        rf_main = None
+        try:
+            for k, v in env_overrides.items():
+                os.environ[k] = v
+            for mod_name in ("main", "asgi_router", "db", "s3_storage", "templates_renderer"):
+                sys.modules.pop(mod_name, None)
+
+            rf_main = importlib.import_module("main")
+            with TestClient(rf_main.app, follow_redirects=False) as client:
+                # 1) Cloud server writes into cloud `rate_limits` table on failed login first
+                r_cloud_fail = client.post(
+                    "/login",
+                    headers={"Host": "backup.nemovapp.ir"},
+                    data={"username": "wrong", "password": "wrong"},
+                )
+                self.assertEqual(r_cloud_fail.status_code, 401)
+
+                # 2) License hidden admin POST /login uses `license_rate_limits` -> 302 (NOT 500)
+                totp_code = admin_auth.compute_totp(bundle["ADMIN_TOTP_SECRET"])
+                r_adm_login = client.post(
+                    f"{bundle['ADMIN_SECRET_PATH']}/login",
+                    headers={"Host": "license.nemovapp.ir"},
+                    data={
+                        "username": bundle["ADMIN_USERNAME"],
+                        "password": bundle["ADMIN_PASSWORD_PLAINTEXT"],
+                        "totp_code": totp_code,
+                    },
+                )
+                self.assertEqual(r_adm_login.status_code, 302)
+                self.assertIn(admin_auth.ADMIN_COOKIE_NAME, r_adm_login.cookies)
+
+                # 3) Authenticated session reaches the hidden owner console cleanly
+                r_dash = client.get(
+                    bundle["ADMIN_SECRET_PATH"],
+                    headers={"Host": "license.nemovapp.ir"},
+                    cookies=r_adm_login.cookies,
+                )
+                self.assertEqual(r_dash.status_code, 200)
+                self.assertIn("کنسول مخفی مدیریت لایسنس نِمو", r_dash.text)
+
+                # 4) Coach OTP endpoint using `license_rate_limits` works with zero SQL collision
+                r_otp = client.post(
+                    "/api/v1/auth/request-otp",
+                    headers={"Host": "license.nemovapp.ir"},
+                    json={"phone": "09123456789", "purpose": "login"},
+                )
+                self.assertEqual(r_otp.status_code, 200)
+                self.assertTrue(r_otp.json().get("success"))
+        finally:
+            if rf_main is not None and hasattr(rf_main.app, "reset_license_app"):
+                rf_main.app.reset_license_app()
+            for mod_name in ("main", "asgi_router", "db", "s3_storage", "templates_renderer"):
+                sys.modules.pop(mod_name, None)
+            for k, orig_v in prev_env.items():
+                if orig_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = orig_v
+            if added_path and runflare_dir in sys.path:
+                sys.path.remove(runflare_dir)
 
 
 if __name__ == "__main__":

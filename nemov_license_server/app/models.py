@@ -193,7 +193,7 @@ class AdminAuditLog(Base):
 class RateLimitEntry(Base):
     """DB-backed sliding/fixed window counter shared cleanly across Uvicorn workers."""
 
-    __tablename__ = "rate_limits"
+    __tablename__ = "license_rate_limits"
 
     rl_key: Mapped[str] = mapped_column(String(180), primary_key=True)
     hits: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

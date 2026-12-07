@@ -1062,6 +1062,15 @@ def api_sms_history(request: Request, phone: str = "", x_api_key: str | None = H
     return JSONResponse({"success": True, "logs": logs})
 
 
+cloud_app = app
+try:
+    from .asgi_router import HostDispatchASGI
+except ImportError:
+    from asgi_router import HostDispatchASGI
+
+app = HostDispatchASGI(cloud_app)
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", "8000"))
