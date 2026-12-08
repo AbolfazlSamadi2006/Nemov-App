@@ -455,7 +455,9 @@ class TestFullThemeConsistencyQA(unittest.TestCase):
             reset_data_changed()
             fake_user = SimpleNamespace(id=1, username="admin", full_name="مدیر", phone="09330000000", role="admin")
             with patch("nemov.views.main_window.ExitBackupDialog") as mock_exit_dlg, \
-                 patch.object(CurrentUser, "get", return_value=fake_user):
+                 patch.object(CurrentUser, "get", return_value=fake_user), \
+                 patch("nemov.services.backup_service.create_local_backup", return_value=None), \
+                 patch("nemov.services.autosave_service.AutoSaveManager.flush_local_sync", return_value=None):
                 mw = MainWindow()
                 mw.show()
                 self._pump()

@@ -48,7 +48,9 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
 
         with patch("PyQt6.QtGui.QScreen.availableGeometry", return_value=small_rect):
             with patch("nemov.auth.authentication.CurrentUser.get", return_value=SimpleNamespace(id=1, display_name="Test", role="admin", profile_photo=None)), \
-                 patch("nemov.views.dashboard_view.DashboardView"):
+                 patch("nemov.views.dashboard_view.DashboardView"), \
+                 patch("nemov.services.backup_service.create_local_backup", return_value=None), \
+                 patch("nemov.services.autosave_service.AutoSaveManager.flush_local_sync", return_value=None):
                 mw = MainWindow()
                 self.assertLessEqual(mw.minimumWidth(), 911)
                 self.assertLessEqual(mw.minimumHeight(), 472)
@@ -431,34 +433,36 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
         qa_dir.mkdir(parents=True, exist_ok=True)
         ThemeManager.apply_theme("crimson_fury", self.app)
 
-        mw = MainWindow()
-        mw.resize(1180, 620)
-        mw.show()
-        self._pump()
-        self.assertFalse(mw.sidebar.is_collapsed())
-        mw.grab().save(str(qa_dir / "mainwindow_expanded_qa.png"))
+        with patch("nemov.services.backup_service.create_local_backup", return_value=None), \
+             patch("nemov.services.autosave_service.AutoSaveManager.flush_local_sync", return_value=None):
+            mw = MainWindow()
+            mw.resize(1180, 620)
+            mw.show()
+            self._pump()
+            self.assertFalse(mw.sidebar.is_collapsed())
+            mw.grab().save(str(qa_dir / "mainwindow_expanded_qa.png"))
 
-        # Shrink below 1050px -> auto-collapse triggers smoothly
-        mw.resize(960, 600)
-        self._pump()
-        self._pump_ms(320)
-        self.assertTrue(mw.sidebar.is_collapsed())
-        self.assertEqual(mw.sidebar.width(), Sidebar.COLLAPSED_WIDTH)
-        mw.grab().save(str(qa_dir / "mainwindow_collapsed_qa.png"))
+            # Shrink below 1050px -> auto-collapse triggers smoothly
+            mw.resize(960, 600)
+            self._pump()
+            self._pump_ms(320)
+            self.assertTrue(mw.sidebar.is_collapsed())
+            self.assertEqual(mw.sidebar.width(), Sidebar.COLLAPSED_WIDTH)
+            mw.grab().save(str(qa_dir / "mainwindow_collapsed_qa.png"))
 
-        # Widen >= 1100px -> auto-expands back
-        mw.resize(1180, 620)
-        self._pump()
-        self._pump_ms(320)
-        self.assertFalse(mw.sidebar.is_collapsed())
+            # Widen >= 1100px -> auto-expands back
+            mw.resize(1180, 620)
+            self._pump()
+            self._pump_ms(320)
+            self.assertFalse(mw.sidebar.is_collapsed())
 
-        # Manual user collapse while wide -> stays collapsed even if resized wider
-        mw.sidebar.btn_toggle_sidebar.click()
-        self._pump_ms(320)
-        mw.resize(1220, 620)
-        self._pump()
-        self.assertTrue(mw.sidebar.is_collapsed())
-        mw.close()
+            # Manual user collapse while wide -> stays collapsed even if resized wider
+            mw.sidebar.btn_toggle_sidebar.click()
+            self._pump_ms(320)
+            mw.resize(1220, 620)
+            self._pump()
+            self.assertTrue(mw.sidebar.is_collapsed())
+            mw.close()
 
 
 if __name__ == "__main__":

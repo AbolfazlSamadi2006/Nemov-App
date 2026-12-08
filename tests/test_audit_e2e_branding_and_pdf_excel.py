@@ -43,14 +43,17 @@ class TestAuditE2EBrandingAndPdfExcel(unittest.TestCase):
         cls._orig_data_dir = config.DATA_DIR
         cls._orig_appdata = config.APPDATA_DATA_DIR
         cls._orig_branding = config.BRANDING_DIR
+        cls._orig_backups = config.BACKUPS_DIR
         cls._orig_user = getattr(CurrentUser, "_user", None)
 
         (cls.tmp_path / "appdata" / "branding").mkdir(parents=True, exist_ok=True)
         (cls.tmp_path / "branding").mkdir(parents=True, exist_ok=True)
+        (cls.tmp_path / "backups").mkdir(parents=True, exist_ok=True)
         config.DB_PATH = cls.db_path
         config.DATA_DIR = cls.tmp_path
         config.APPDATA_DATA_DIR = cls.tmp_path / "appdata"
         config.BRANDING_DIR = cls.tmp_path / "branding"
+        config.BACKUPS_DIR = cls.tmp_path / "backups"
 
         cls.test_engine = create_engine(
             f"sqlite:///{cls.db_path}",
@@ -122,6 +125,7 @@ class TestAuditE2EBrandingAndPdfExcel(unittest.TestCase):
         config.DATA_DIR = cls._orig_data_dir
         config.APPDATA_DATA_DIR = cls._orig_appdata
         config.BRANDING_DIR = cls._orig_branding
+        config.BACKUPS_DIR = cls._orig_backups
         CurrentUser._user = cls._orig_user
         cls.tmp_dir.cleanup()
 

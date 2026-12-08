@@ -35,12 +35,15 @@ class TestAuditE2ELoginAuthAndForms(unittest.TestCase):
         cls._orig_db_path = config.DB_PATH
         cls._orig_data_dir = config.DATA_DIR
         cls._orig_appdata = config.APPDATA_DATA_DIR
+        cls._orig_backups = config.BACKUPS_DIR
         cls._orig_user = getattr(CurrentUser, "_user", None)
 
         config.DB_PATH = cls.db_path
         config.DATA_DIR = cls.tmp_path
         config.APPDATA_DATA_DIR = cls.tmp_path / "appdata"
+        config.BACKUPS_DIR = cls.tmp_path / "backups"
         config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        config.BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 
         cls.test_engine = create_engine(
             f"sqlite:///{cls.db_path}",
@@ -75,6 +78,7 @@ class TestAuditE2ELoginAuthAndForms(unittest.TestCase):
         config.DB_PATH = cls._orig_db_path
         config.DATA_DIR = cls._orig_data_dir
         config.APPDATA_DATA_DIR = cls._orig_appdata
+        config.BACKUPS_DIR = cls._orig_backups
         CurrentUser._user = cls._orig_user
         cls.tmp_dir.cleanup()
 

@@ -313,7 +313,9 @@ class TestFullProjectAuditQA(unittest.TestCase):
              patch("nemov.views.sms_view.SmsBalanceThread.start"), \
              patch("nemov.views.sms_view.SmsHistoryThread.start"), \
              patch("nemov.services.sms_service.SmsService.check_and_send_automated_birthdays", return_value=0), \
-             patch("nemov.services.sms_service.SmsService.check_and_send_automated_tuitions", return_value=0):
+             patch("nemov.services.sms_service.SmsService.check_and_send_automated_tuitions", return_value=0), \
+             patch("nemov.services.backup_service.create_local_backup", return_value=None), \
+             patch("nemov.services.autosave_service.AutoSaveManager.flush_local_sync", return_value=None):
             win = MainWindow()
             win.resize(1320, 820)
             win.show()

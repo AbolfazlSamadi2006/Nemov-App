@@ -66,6 +66,14 @@ def _atomic_sqlite_backup(src_db: Path, dest_db: Path) -> bool:
             return False
 
 
+def _is_inside_temp_dir(path: Path) -> bool:
+    """Returns True when `path` resides inside the OS temporary directory (isolated test runs)."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except Exception:
+        return False
+
+
 def create_local_backup() -> Path:
     """Atomically updates data/backups/latest_backup.db (with 2 rolling copies) and AppData."""
     if not config.DB_PATH.exists():
@@ -73,11 +81,16 @@ def create_local_backup() -> Path:
 
     checkpoint_wal("PASSIVE")
 
-    config.BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
-    local_backup_file = config.BACKUPS_DIR / "latest_backup.db"
-    prev1 = config.BACKUPS_DIR / "latest_backup_prev1.db"
-    prev2 = config.BACKUPS_DIR / "latest_backup_prev2.db"
-    staged_new = config.BACKUPS_DIR / "latest_backup.staged.tmp"
+    db_is_temp = _is_inside_temp_dir(config.DB_PATH)
+    target_backups_dir = config.BACKUPS_DIR
+    if db_is_temp and not _is_inside_temp_dir(target_backups_dir):
+        target_backups_dir = config.DB_PATH.parent / "backups"
+
+    target_backups_dir.mkdir(parents=True, exist_ok=True)
+    local_backup_file = target_backups_dir / "latest_backup.db"
+    prev1 = target_backups_dir / "latest_backup_prev1.db"
+    prev2 = target_backups_dir / "latest_backup_prev2.db"
+    staged_new = target_backups_dir / "latest_backup.staged.tmp"
 
     try:
         if _atomic_sqlite_backup(config.DB_PATH, staged_new):
@@ -101,13 +114,14 @@ def create_local_backup() -> Path:
             except Exception:
                 pass
 
-    # Atomically mirror to persistent AppData
-    try:
-        config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "nemov.db")
-        _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "yalda.db")
-    except Exception as e:
-        print(f"Error syncing to AppData: {e}")
+    # Atomically mirror to persistent AppData (never let a temp test DB overwrite real AppData)
+    if not db_is_temp or _is_inside_temp_dir(config.APPDATA_DATA_DIR):
+        try:
+            config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+            _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "nemov.db")
+            _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "yalda.db")
+        except Exception as e:
+            print(f"Error syncing to AppData: {e}")
 
     return local_backup_file
 
