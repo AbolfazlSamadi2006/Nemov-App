@@ -381,12 +381,44 @@ class LicenseClientPhase4Test(unittest.TestCase):
         self.app.processEvents()
         cbar.grab().save(str(qa_dir / "connectivity_offline.png"))
 
+        from nemov.utils.theme_manager import ThemeManager
+
         svc = self._make_client_service("dlg_qa")
-        dlg = LicenseActivationDialog(license_service=svc)
-        dlg.show()
-        self.app.processEvents()
-        dlg.grab().save(str(qa_dir / "activation_dialog.png"))
-        dlg.close()
+        prev_user = CurrentUser.get()
+        try:
+            CurrentUser.set(User(id=9, username="mehrab", full_name="محراب حاجی‌پور", phone="۰۹۱۲۳۴۵۶۷۸۹", role="trainer"))
+            ThemeManager.apply_theme("crimson_fury", self.app)
+            dlg = LicenseActivationDialog(license_service=svc)
+            self.assertFalse(hasattr(dlg, "btn_tab_pass"))
+            self.assertFalse(hasattr(dlg, "txt_pass"))
+            self.assertEqual(dlg.txt_phone.text(), "09123456789")
+            self.assertEqual(dlg.txt_name.text(), "محراب حاجی‌پور")
+
+            # Boundary checks: empty OTP / empty phone rejected gracefully
+            dlg._do_submit()
+            self.assertIn("کد تایید", dlg.lbl_msg.text())
+            dlg.txt_phone.setText("")
+            dlg._do_send_otp()
+            self.assertIn("شماره موبایل", dlg.lbl_msg.text())
+            dlg.txt_phone.setText("09123456789")
+            dlg.lbl_msg.setText("")
+
+            self.assertIn("#2563EB", dlg.btn_send_otp.styleSheet())
+            dlg.show()
+            self.app.processEvents()
+            dlg.grab().save(str(qa_dir / "activation_dialog_dark.png"))
+            dlg.close()
+
+            ThemeManager.apply_theme("olympic_white", self.app)
+            dlg_light = LicenseActivationDialog(license_service=svc)
+            self.assertIn("#2563EB", dlg_light.btn_send_otp.styleSheet())
+            dlg_light.show()
+            self.app.processEvents()
+            dlg_light.grab().save(str(qa_dir / "activation_dialog_light.png"))
+            dlg_light.close()
+        finally:
+            ThemeManager.apply_theme("crimson_fury", self.app)
+            CurrentUser._user = prev_user
 
         dm_dlg = DeviceManagerDialog(
             license_service=svc,
@@ -415,37 +447,39 @@ class LicenseClientPhase4Test(unittest.TestCase):
         LicenseService._instance = svc
 
         CurrentUser.set(User(id=2, username="coach_ali", role="trainer", password_hash="x"))
-        win = MainWindow()
-        try:
-            self.assertEqual(win.stack.currentIndex(), 0)
-            self.assertTrue(hasattr(win, "connectivity_bar"))
-            self.assertTrue(hasattr(win, "subscription_bar"))
-            self.assertIn("برنزی", win.subscription_bar.lbl_status.text())
-
-            # Bronze blocks accounting & sms with upgrade message box
-            with patch.object(QMessageBox, "exec", return_value=0) as mock_box:
-                win.switch_page("accounting")
-                self.assertEqual(mock_box.call_count, 1)
+        with patch("nemov.services.backup_service.create_local_backup", return_value=None), \
+             patch("nemov.services.autosave_service.AutoSaveManager.flush_local_sync", return_value=None):
+            win = MainWindow()
+            try:
                 self.assertEqual(win.stack.currentIndex(), 0)
+                self.assertTrue(hasattr(win, "connectivity_bar"))
+                self.assertTrue(hasattr(win, "subscription_bar"))
+                self.assertIn("برنزی", win.subscription_bar.lbl_status.text())
 
-                win.switch_page("sms")
-                self.assertEqual(mock_box.call_count, 2)
+                # Bronze blocks accounting & sms with upgrade message box
+                with patch.object(QMessageBox, "exec", return_value=0) as mock_box:
+                    win.switch_page("accounting")
+                    self.assertEqual(mock_box.call_count, 1)
+                    self.assertEqual(win.stack.currentIndex(), 0)
 
-            # Expired Read-Only allows viewing members/dashboard, blocks workout editor & add_member
-            svc._state["license_token"] = self._sign_synthetic_token(
-                "silver", now - timedelta(days=3), now - timedelta(days=2)
-            )
-            win.refresh_license_status_ui()
-            self.assertIn("فقط خواندنی", win.subscription_bar.lbl_status.text())
-            self.assertEqual(win.subscription_bar.btn_action.text(), "تمدید اشتراک")
+                    win.switch_page("sms")
+                    self.assertEqual(mock_box.call_count, 2)
 
-            with patch.object(QMessageBox, "exec", return_value=0) as mock_ro:
-                win.handle_dashboard_navigation("add_member")
-                self.assertEqual(mock_ro.call_count, 1)
-                win.switch_page("workouts")
-                self.assertEqual(mock_ro.call_count, 2)
-        finally:
-            win.close()
+                # Expired Read-Only allows viewing members/dashboard, blocks workout editor & add_member
+                svc._state["license_token"] = self._sign_synthetic_token(
+                    "silver", now - timedelta(days=3), now - timedelta(days=2)
+                )
+                win.refresh_license_status_ui()
+                self.assertIn("فقط خواندنی", win.subscription_bar.lbl_status.text())
+                self.assertEqual(win.subscription_bar.btn_action.text(), "تمدید اشتراک")
+
+                with patch.object(QMessageBox, "exec", return_value=0) as mock_ro:
+                    win.handle_dashboard_navigation("add_member")
+                    self.assertEqual(mock_ro.call_count, 1)
+                    win.switch_page("workouts")
+                    self.assertEqual(mock_ro.call_count, 2)
+            finally:
+                win.close()
 
 
 if __name__ == "__main__":

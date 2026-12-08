@@ -429,13 +429,8 @@ def render_checkout_page(
         <div class="card">
           <div id="checkout-alert" class="alert hidden"></div>
 
-          <h2 style="font-size:1.15rem;margin-bottom:14px;">۱. ورود یا ثبت‌نام حساب مربی</h2>
+          <h2 style="font-size:1.15rem;margin-bottom:14px;">۱. ورود یا ثبت‌نام سریع با شماره موبایل</h2>
           <div id="auth-logged-out">
-            <div style="display:flex;gap:8px;margin-bottom:16px;">
-              <button type="button" id="tab-otp-btn" class="period-btn active" style="padding:8px 14px;">ورود با کد پیامکی (OTP)</button>
-              <button type="button" id="tab-pass-btn" class="period-btn" style="padding:8px 14px;">ورود با رمز عبور</button>
-            </div>
-
             <div class="form-group">
               <label class="form-label" for="co-phone">شماره موبایل مربی</label>
               <input id="co-phone" type="tel" class="form-control" placeholder="مثال: 09123456789" />
@@ -456,14 +451,6 @@ def render_checkout_page(
                 </div>
                 <button type="button" id="verify-otp-btn" class="btn btn-primary">تایید و ورود به حساب</button>
               </div>
-            </div>
-
-            <div id="pass-fields" class="hidden">
-              <div class="form-group">
-                <label class="form-label" for="co-pass">کلمه عبور</label>
-                <input id="co-pass" type="password" class="form-control" placeholder="کلمه عبور حساب نِمو" />
-              </div>
-              <button type="button" id="pass-login-btn" class="btn btn-primary">ورود با رمز عبور</button>
             </div>
           </div>
 
@@ -600,19 +587,6 @@ def render_checkout_page(
         payHint.classList.add('hidden');
       }}
 
-      document.getElementById('tab-otp-btn').onclick = () => {{
-        document.getElementById('tab-otp-btn').classList.add('active');
-        document.getElementById('tab-pass-btn').classList.remove('active');
-        document.getElementById('otp-fields').classList.remove('hidden');
-        document.getElementById('pass-fields').classList.add('hidden');
-      }};
-      document.getElementById('tab-pass-btn').onclick = () => {{
-        document.getElementById('tab-pass-btn').classList.add('active');
-        document.getElementById('tab-otp-btn').classList.remove('active');
-        document.getElementById('pass-fields').classList.remove('hidden');
-        document.getElementById('otp-fields').classList.add('hidden');
-      }};
-
       document.getElementById('send-otp-btn').onclick = async () => {{
         const phone = document.getElementById('co-phone').value;
         const res = await fetch('/api/v1/auth/request-otp', {{
@@ -639,21 +613,6 @@ def render_checkout_page(
         if (!res.ok) return showAlert(data.detail || 'کد تایید نامعتبر است', 'error');
         localStorage.setItem(TOKEN_KEY, data.session_token);
         showAlert('ورود با موفقیت انجام شد. می‌توانید پرداخت را تکمیل کنید.', 'success');
-        refreshAccountState();
-      }};
-
-      document.getElementById('pass-login-btn').onclick = async () => {{
-        const phone = document.getElementById('co-phone').value;
-        const password = document.getElementById('co-pass').value;
-        const res = await fetch('/api/v1/auth/login', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ phone, password }})
-        }});
-        const data = await res.json();
-        if (!res.ok) return showAlert(data.detail || 'ورود ناموفق بود', 'error');
-        localStorage.setItem(TOKEN_KEY, data.session_token);
-        showAlert('ورود با موفقیت انجام شد.', 'success');
         refreshAccountState();
       }};
 

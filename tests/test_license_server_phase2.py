@@ -136,6 +136,11 @@ class LicenseServerPhase2Test(unittest.TestCase):
         self.assertIn("۱,۲۹۹,۰۰۰", home_html)
         self.assertIn("۱,۵۹۹,۰۰۰", home_html)
 
+        checkout_html = self.client.get("/checkout?plan=silver&period=annual").text
+        self.assertIn("ارسال کد تایید ۵ رقمی", checkout_html)
+        self.assertNotIn("tab-pass-btn", checkout_html)
+        self.assertNotIn("pass-login-btn", checkout_html)
+
         self.assertEqual(self.client.get("/static/store.css").status_code, 200)
         self.assertEqual(self.client.get("/static/nemov_logo.png").status_code, 200)
 

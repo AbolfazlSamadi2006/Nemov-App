@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from nemov.auth.authentication import CurrentUser
 from nemov.services.license_service import LicenseService
 from nemov.utils.security import normalize_digits
 from nemov.utils.theme_manager import ThemeManager
@@ -184,7 +185,6 @@ class LicenseActivationDialog(QDialog):
     def __init__(self, license_service: Optional[LicenseService] = None, parent=None):
         super().__init__(parent)
         self.svc = license_service or LicenseService.get_instance()
-        self._mode = "otp"
         self._cooldown = 0
         self._timer = QTimer(self)
         self._timer.setInterval(1000)
@@ -192,29 +192,30 @@ class LicenseActivationDialog(QDialog):
 
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.setWindowTitle("حساب اشتراک و فعال‌سازی نِمو")
-        self.resize(500, 470)
+        self.resize(510, 465)
         self._init_ui()
         self._apply_theme()
         self._refresh_view()
 
     def _init_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(12)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(10)
 
-        hdr = QLabel("🏆 اتصال به حساب اشتراک مرکزی نِمو")
+        hdr = QLabel("اتصال به حساب اشتراک مرکزی نِمو")
         hdr.setStyleSheet("font-size: 15px; font-weight: bold;")
         root.addWidget(hdr)
 
         sub = QLabel(
-            "با ورود با شماره موبایل خود، اشتراک شما (یا ۵ روز تست رایگان سطح طلایی) "
-            "به‌صورت خودکار روی این سیستم فعال می‌شود و نیازی به وارد کردن کد لایسنس نیست."
+            "شماره موبایل خود را وارد کنید و کد تایید ۵ رقمی پیامک‌شده را بزنید تا اشتراک شما "
+            "(یا ۵ روز تست رایگان سطح طلایی) به‌صورت خودکار روی این سیستم فعال شود."
         )
         sub.setWordWrap(True)
         root.addWidget(sub)
 
         # Connected status panel
         self.connected_box = QFrame()
+        self.connected_box.setObjectName("lic_card")
         c_lay = QVBoxLayout(self.connected_box)
         c_lay.setSpacing(8)
         self.lbl_connected_info = QLabel("")
@@ -237,19 +238,12 @@ class LicenseActivationDialog(QDialog):
         c_lay.addLayout(c_btns)
         root.addWidget(self.connected_box)
 
-        # Auth form panel
+        # Single-flow OTP auth panel
         self.auth_box = QFrame()
+        self.auth_box.setObjectName("lic_card")
         a_lay = QVBoxLayout(self.auth_box)
-        a_lay.setSpacing(10)
-
-        tab_row = QHBoxLayout()
-        self.btn_tab_otp = QPushButton("ورود / ثبت‌نام با کد پیامکی")
-        self.btn_tab_pass = QPushButton("ورود با رمز عبور")
-        self.btn_tab_otp.clicked.connect(lambda: self._switch_mode("otp"))
-        self.btn_tab_pass.clicked.connect(lambda: self._switch_mode("password"))
-        tab_row.addWidget(self.btn_tab_otp)
-        tab_row.addWidget(self.btn_tab_pass)
-        a_lay.addLayout(tab_row)
+        a_lay.setContentsMargins(14, 14, 14, 14)
+        a_lay.setSpacing(8)
 
         a_lay.addWidget(QLabel("شماره موبایل مربی:"))
         self.txt_phone = QLineEdit()
@@ -264,29 +258,30 @@ class LicenseActivationDialog(QDialog):
         a_lay.addWidget(self.lbl_name)
         a_lay.addWidget(self.txt_name)
 
+        self.lbl_otp = QLabel("کد تایید ۵ رقمی:")
+        a_lay.addWidget(self.lbl_otp)
+
         self.otp_row = QFrame()
+        self.otp_row.setObjectName("lic_otp_row")
+        self.otp_row.setFixedHeight(38)
         o_lay = QHBoxLayout(self.otp_row)
         o_lay.setContentsMargins(0, 0, 0, 0)
+        o_lay.setSpacing(8)
         self.txt_otp = QLineEdit()
         self.txt_otp.setPlaceholderText("کد تایید ۵ رقمی")
         self.txt_otp.setMaxLength(6)
         self.txt_otp.setFixedHeight(36)
         self.btn_send_otp = QPushButton("ارسال کد تایید")
         self.btn_send_otp.setFixedHeight(36)
+        self.btn_send_otp.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_send_otp.clicked.connect(self._do_send_otp)
         o_lay.addWidget(self.txt_otp, 1)
         o_lay.addWidget(self.btn_send_otp)
         a_lay.addWidget(self.otp_row)
 
-        self.lbl_pass = QLabel("کلمه عبور حساب نِمو:")
-        self.txt_pass = QLineEdit()
-        self.txt_pass.setEchoMode(QLineEdit.EchoMode.Password)
-        self.txt_pass.setFixedHeight(36)
-        a_lay.addWidget(self.lbl_pass)
-        a_lay.addWidget(self.txt_pass)
-
         self.btn_submit = QPushButton("تایید و فعال‌سازی روی این سیستم")
         self.btn_submit.setFixedHeight(40)
+        self.btn_submit.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_submit.clicked.connect(self._do_submit)
         a_lay.addWidget(self.btn_submit)
         root.addWidget(self.auth_box)
@@ -309,47 +304,71 @@ class LicenseActivationDialog(QDialog):
         try:
             p = ThemeManager.get_current_palette()
             bg = getattr(p, "bg_dialog", "#12131A")
+            card = getattr(p, "bg_card", "#1A1D28")
             fg = getattr(p, "text_primary", "#F8FAFC")
             prim = getattr(p, "primary", "#DC2626")
+            prim_fg = getattr(p, "primary_text", "#FFFFFF")
             inp = getattr(p, "input_bg", "#1B1E2B")
-            border = getattr(p, "input_border", "#334155")
+            inp_bd = getattr(p, "input_border", "#334155")
+            sec_bg = getattr(p, "btn_sec_bg", "#232836")
+            sec_fg = getattr(p, "btn_sec_text", "#F8FAFC")
+            sec_bd = getattr(p, "btn_sec_border", inp_bd)
+            card_bd = getattr(p, "border", inp_bd)
+            is_dark = bool(getattr(p, "is_dark", True))
         except Exception:
-            bg, fg, prim, inp, border = "#12131A", "#F8FAFC", "#DC2626", "#1B1E2B", "#334155"
+            bg, card, fg, prim, prim_fg = "#12131A", "#1A1D28", "#F8FAFC", "#DC2626", "#FFFFFF"
+            inp, inp_bd, card_bd = "#1B1E2B", "#334155", "#2D3344"
+            sec_bg, sec_fg, sec_bd = "#232836", "#F8FAFC", "#334155"
+            is_dark = True
 
         self.setStyleSheet(f"""
             QDialog {{ background-color: {bg}; color: {fg}; }}
-            QLabel {{ color: {fg}; }}
+            QLabel {{ color: {fg}; background: transparent; border: none; }}
+            QFrame#lic_card {{ background-color: {card}; border: 1px solid {card_bd}; border-radius: 10px; }}
+            QFrame#lic_otp_row {{ background: transparent; border: none; }}
             QLineEdit {{
-                background: {inp}; color: {fg}; border: 1px solid {border};
+                background: {inp}; color: {fg}; border: 1px solid {inp_bd};
                 border-radius: 6px; padding: 4px 10px;
             }}
             QPushButton {{
-                background: #232836; color: {fg}; border: 1px solid {border};
+                background-color: {sec_bg}; color: {sec_fg}; border: 1px solid {sec_bd};
                 border-radius: 6px; padding: 6px 12px; font-weight: bold;
             }}
         """)
         self.btn_submit.setStyleSheet(
-            f"QPushButton {{ background-color: {prim}; color: #FFFFFF; border: none; border-radius: 8px; font-weight: bold; }}"
+            f"QPushButton {{ background-color: {prim}; color: {prim_fg}; border: none; border-radius: 8px; padding: 6px 14px; font-weight: bold; }}"
+        )
+        disabled_bg = "#334155" if is_dark else "#94A3B8"
+        self.btn_send_otp.setStyleSheet(
+            "QPushButton { background-color: #2563EB; color: #FFFFFF; border: none; border-radius: 6px; padding: 6px 14px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #1D4ED8; }"
+            "QPushButton:pressed { background-color: #1E40AF; }"
+            f"QPushButton:disabled {{ background-color: {disabled_bg}; color: #E2E8F0; }}"
         )
 
-    def _switch_mode(self, mode: str) -> None:
-        self._mode = mode
-        is_otp = mode == "otp"
-        self.otp_row.setVisible(is_otp)
-        self.lbl_name.setVisible(is_otp)
-        self.txt_name.setVisible(is_otp)
-        self.lbl_pass.setVisible(not is_otp)
-        self.txt_pass.setVisible(not is_otp)
-        active_s = "QPushButton { background-color: #DC2626; color: #FFFFFF; border: none; border-radius: 6px; padding: 6px 12px; font-weight: bold; }"
-        idle_s = "QPushButton { background-color: #232836; color: #CBD5E1; border: 1px solid #334155; border-radius: 6px; padding: 6px 12px; font-weight: bold; }"
-        self.btn_tab_otp.setStyleSheet(active_s if is_otp else idle_s)
-        self.btn_tab_pass.setStyleSheet(idle_s if is_otp else active_s)
+    def _prefill_from_current_user(self) -> None:
+        """Auto-fills mobile number and coach name from the currently logged-in local user when empty."""
+        user = CurrentUser.get()
+        if user is None:
+            return
+        if not self.txt_phone.text().strip():
+            raw_phone = normalize_digits(getattr(user, "phone", "") or "").strip()
+            digits = "".join(ch for ch in raw_phone if ch.isdigit())
+            if len(digits) == 11 and digits.startswith("09"):
+                self.txt_phone.setText(digits)
+        if not self.txt_name.text().strip():
+            full_name = str(getattr(user, "full_name", "") or "").strip()
+            if not full_name:
+                fn = str(getattr(user, "first_name", "") or "").strip()
+                ln = str(getattr(user, "last_name", "") or "").strip()
+                full_name = f"{fn} {ln}".strip() or str(getattr(user, "display_name", "") or "").strip()
+            if full_name:
+                self.txt_name.setText(full_name)
 
     def _refresh_view(self) -> None:
         has_sess = self.svc.has_stored_session()
         self.connected_box.setVisible(has_sess)
         self.auth_box.setVisible(not has_sess)
-        self._switch_mode(self._mode)
 
         if has_sess:
             st = self.svc.get_effective_state()
@@ -358,6 +377,8 @@ class LicenseActivationDialog(QDialog):
                 f"شماره حساب: {_fa(acc.get('phone') or st.get('phone'))}\n"
                 f"سطح فعلی: {st.get('plan_title_fa')}  •  روزهای باقیمانده: {_fa(st.get('days_remaining'))} روز"
             )
+        else:
+            self._prefill_from_current_user()
 
     def _on_tick(self):
         self._cooldown = max(0, self._cooldown - 1)
@@ -370,6 +391,9 @@ class LicenseActivationDialog(QDialog):
 
     def _do_send_otp(self):
         phone = normalize_digits(self.txt_phone.text()).strip()
+        if not phone:
+            self.lbl_msg.setText("❌ لطفاً شماره موبایل مربی را وارد کنید.")
+            return
         ok, data = self.svc.request_otp(phone)
         if not ok:
             self.lbl_msg.setText(f"❌ {data.get('detail', 'خطا در ارسال کد تایید')}")
@@ -383,14 +407,17 @@ class LicenseActivationDialog(QDialog):
 
     def _do_submit(self):
         phone = normalize_digits(self.txt_phone.text()).strip()
-        if self._mode == "otp":
-            code = normalize_digits(self.txt_otp.text()).strip()
-            ok, data = self.svc.verify_otp(phone, code, full_name=self.txt_name.text())
-        else:
-            ok, data = self.svc.login_with_password(phone, self.txt_pass.text())
+        code = normalize_digits(self.txt_otp.text()).strip()
+        if not phone:
+            self.lbl_msg.setText("❌ لطفاً شماره موبایل مربی را وارد کنید.")
+            return
+        if not code:
+            self.lbl_msg.setText("❌ لطفاً کد تایید ۵ رقمی پیامک‌شده را وارد کنید.")
+            return
 
+        ok, data = self.svc.verify_otp(phone, code, full_name=self.txt_name.text())
         if not ok:
-            self.lbl_msg.setText(f"❌ {data.get('detail', 'ورود ناموفق بود.')}")
+            self.lbl_msg.setText(f"❌ {data.get('detail', 'کد تایید یا شماره موبایل نامعتبر است.')}")
             return
 
         self._activate_device_with_retry()
