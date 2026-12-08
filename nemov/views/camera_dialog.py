@@ -11,6 +11,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QImage, QPixmap
 
+from nemov.utils.camera_backend import CameraDevice, discover_cameras, open_camera_capture
+
 
 class CameraCaptureDialog(QDialog):
     """
@@ -139,46 +141,23 @@ class CameraCaptureDialog(QDialog):
         self.combo_cam.blockSignals(True)
         self.combo_cam.clear()
 
-        devices_found = []
+        devices_found = discover_cameras()
 
-        # 1. Try QtMultimedia for real device names
-        try:
-            from PyQt6.QtMultimedia import QMediaDevices
-            qt_devices = QMediaDevices.videoInputs()
-            for idx, dev in enumerate(qt_devices):
-                desc = dev.description() or f"دوربین {idx + 1}"
-                devices_found.append((desc, idx))
-        except Exception:
-            pass
-
-        # 2. If QtMultimedia found nothing or is unavailable, probe via OpenCV
-        if not devices_found:
-            for i in range(3):
-                cap = None
-                try:
-                    if os.name == 'nt':
-                        cap = cv2.VideoCapture(i, cv2.CAP_DSHOW)
-                        if not cap.isOpened():
-                            cap.release()
-                            cap = cv2.VideoCapture(i, cv2.CAP_MSMF)
-                    else:
-                        cap = cv2.VideoCapture(i)
-
-                    if cap and cap.isOpened():
-                        devices_found.append((f"دوربین {i + 1}", i))
-                except Exception:
-                    pass
-                finally:
-                    if cap:
-                        cap.release()
-
-        # 3. Populate ComboBox
         if devices_found:
-            for label, cam_id in devices_found:
-                self.combo_cam.addItem(label, cam_id)
+            for dev in devices_found:
+                self.combo_cam.addItem(dev.label, dev)
+
+            opened_idx = -1
+            for idx, dev in enumerate(devices_found):
+                if self.open_camera(dev):
+                    opened_idx = idx
+                    break
+
+            if opened_idx >= 0:
+                self.combo_cam.setCurrentIndex(opened_idx)
+            else:
+                self.combo_cam.setCurrentIndex(0)
             self.combo_cam.blockSignals(False)
-            self.btn_capture.setEnabled(True)
-            self.open_camera(devices_found[0][1])
         else:
             self.combo_cam.addItem("هیچ دوربینی یافت نشد", None)
             self.combo_cam.blockSignals(False)
@@ -190,38 +169,22 @@ class CameraCaptureDialog(QDialog):
                 "• یا می‌توانید تصویر موردنظر را مستقیماً از فایل‌های سیستم انتخاب کنید."
             )
 
-    def open_camera(self, cam_index: int):
-        """
-        Open video capture with multi-backend fallback on Windows (DirectShow -> MediaFoundation -> Default).
-        """
-        if cam_index is None:
-            return
+    def open_camera(self, cam_target) -> bool:
+        """Open video capture using OpenCV with Windows ffmpeg DirectShow fallback."""
+        if cam_target is None:
+            return False
+
+        if isinstance(cam_target, CameraDevice):
+            device = cam_target
+        else:
+            idx = int(cam_target)
+            device = CameraDevice(label=f"دوربین {idx + 1}", index=idx)
 
         self.stop_camera()
-        self.active_cam_index = cam_index
+        self.active_cam_index = device.index if device.index is not None else 0
         self.lbl_video.setText("در حال برقراری ارتباط با دوربین...")
 
-        # Backends to try in priority order
-        if os.name == 'nt':
-            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
-        else:
-            backends = [cv2.CAP_ANY]
-
-        opened_cap = None
-        for backend in backends:
-            try:
-                cap = cv2.VideoCapture(cam_index, backend)
-                if cap.isOpened():
-                    # Attempt quick frame read to verify backend actually produces data
-                    ret, test_frame = cap.read()
-                    if ret and test_frame is not None:
-                        opened_cap = cap
-                        break
-                    else:
-                        cap.release()
-            except Exception:
-                if 'cap' in locals() and cap:
-                    cap.release()
+        opened_cap = open_camera_capture(device)
 
         if opened_cap is not None:
             self.cap = opened_cap
@@ -238,12 +201,14 @@ class CameraCaptureDialog(QDialog):
 
             self.btn_capture.setEnabled(True)
             self.timer.start()
+            return True
         else:
             self.btn_capture.setEnabled(False)
             self.lbl_video.setText(
                 "❌ امکان دریافت تصویر از این دوربین وجود ندارد.\n\n"
                 "دوربین ممکن است توسط برنامه دیگری (مانند Teams، Zoom، یا مرورگر) در حال استفاده باشد."
             )
+            return False
 
     def on_camera_selected(self, index: int):
         cam_id = self.combo_cam.currentData()
