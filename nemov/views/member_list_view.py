@@ -267,6 +267,8 @@ class MemberListView(QWidget):
                 pix = QPixmap(resolved_photo)
                 if not pix.isNull():
                     circ_pix = get_circular_pixmap(pix, 34, border_color=border_col, border_width=2)
+                    lbl_avatar.setObjectName("member_avatar_photo")
+                    lbl_avatar.setProperty("avatar_photo_path", resolved_photo)
                     lbl_avatar.setPixmap(circ_pix)
                     lbl_avatar.setCursor(Qt.CursorShape.PointingHandCursor)
                     lbl_avatar.setToolTip(f"برای مشاهده تصویر بزرگ‌تر «{m.full_name}» کلیک کنید")
@@ -274,29 +276,12 @@ class MemberListView(QWidget):
                     has_valid_photo = True
 
             if not has_valid_photo:
+                lbl_avatar.setObjectName("member_avatar_placeholder")
                 lbl_avatar.setText("👤")
-                if palette:
-                    lbl_avatar.setStyleSheet(f"""
-                        QLabel {{
-                            background-color: {palette.btn_sec_bg};
-                            border: 1px solid {palette.border};
-                            border-radius: 17px;
-                            color: {palette.text_muted};
-                            font-size: 15px;
-                        }}
-                    """)
-                else:
-                    lbl_avatar.setStyleSheet("""
-                        QLabel {
-                            background-color: #242424;
-                            border: 1px solid #444444;
-                            border-radius: 17px;
-                            color: #777777;
-                            font-size: 15px;
-                        }
-                    """)
+                self._style_avatar_placeholder(lbl_avatar, palette)
 
             lbl_name = QLabel(m.full_name)
+            lbl_name.setObjectName("member_name_label")
             lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
             lbl_name.setToolTip(m.full_name)
             cell_w.setToolTip(m.full_name)
@@ -556,6 +541,62 @@ class MemberListView(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "خطا", f"خطایی رخ داد: {str(e)}")
 
+    def _style_avatar_placeholder(self, lbl_avatar: QLabel, palette) -> None:
+        if palette:
+            lbl_avatar.setStyleSheet(f"""
+                QLabel {{
+                    background-color: {palette.btn_sec_bg};
+                    border: 1px solid {palette.border};
+                    border-radius: 17px;
+                    color: {palette.text_muted};
+                    font-size: 15px;
+                }}
+            """)
+        else:
+            lbl_avatar.setStyleSheet("""
+                QLabel {
+                    background-color: #242424;
+                    border: 1px solid #444444;
+                    border-radius: 17px;
+                    color: #777777;
+                    font-size: 15px;
+                }
+            """)
+
+    def _apply_member_cells_theme(self, palette) -> None:
+        if not hasattr(self, "table") or not self.table:
+            return
+        name_col = palette.text_primary
+        border_col = palette.primary
+        for row in range(self.table.rowCount()):
+            cell_w = self.table.cellWidget(row, 1)
+            if not cell_w:
+                continue
+            lbl_name = cell_w.findChild(QLabel, "member_name_label")
+            if lbl_name:
+                lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
+            lbl_placeholder = cell_w.findChild(QLabel, "member_avatar_placeholder")
+            if lbl_placeholder:
+                self._style_avatar_placeholder(lbl_placeholder, palette)
+            lbl_photo = cell_w.findChild(QLabel, "member_avatar_photo")
+            if lbl_photo:
+                photo_path = lbl_photo.property("avatar_photo_path")
+                if photo_path and os.path.exists(photo_path):
+                    pix = QPixmap(photo_path)
+                    if not pix.isNull():
+                        lbl_photo.setPixmap(get_circular_pixmap(pix, 34, border_color=border_col, border_width=2))
+
+    def _apply_theme_style(self) -> None:
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            palette = ThemeManager.get_current_palette()
+        except Exception:
+            return
+        self._apply_member_cells_theme(palette)
+
     def _on_theme_changed(self, theme_key: str):
-        pass
+        try:
+            self._apply_theme_style()
+        except RuntimeError:
+            pass
 

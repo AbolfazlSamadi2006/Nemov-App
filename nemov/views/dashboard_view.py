@@ -295,6 +295,8 @@ class DashboardView(QWidget):
                 pix = QPixmap(resolved_photo)
                 if not pix.isNull():
                     circ_pix = get_circular_pixmap(pix, 36, border_color=border_col, border_width=2)
+                    lbl_avatar.setObjectName("member_avatar_photo")
+                    lbl_avatar.setProperty("avatar_photo_path", resolved_photo)
                     lbl_avatar.setPixmap(circ_pix)
                     lbl_avatar.setCursor(Qt.CursorShape.PointingHandCursor)
                     lbl_avatar.setToolTip(f"برای مشاهده تصویر بزرگ‌تر «{m.full_name}» کلیک کنید")
@@ -302,29 +304,12 @@ class DashboardView(QWidget):
                     has_valid_photo = True
 
             if not has_valid_photo:
+                lbl_avatar.setObjectName("member_avatar_placeholder")
                 lbl_avatar.setText("👤")
-                if palette:
-                    lbl_avatar.setStyleSheet(f"""
-                        QLabel {{
-                            background-color: {palette.btn_sec_bg};
-                            border: 1px solid {palette.border};
-                            border-radius: 18px;
-                            color: {palette.text_muted};
-                            font-size: 16px;
-                        }}
-                    """)
-                else:
-                    lbl_avatar.setStyleSheet("""
-                        QLabel {
-                            background-color: #242424;
-                            border: 1px solid #444444;
-                            border-radius: 18px;
-                            color: #777777;
-                            font-size: 16px;
-                        }
-                    """)
+                self._style_avatar_placeholder(lbl_avatar, palette)
 
             lbl_name = QLabel(m.full_name)
+            lbl_name.setObjectName("member_name_label")
             lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
 
             cell_l.addWidget(lbl_avatar)
@@ -376,8 +361,56 @@ class DashboardView(QWidget):
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 5, status_item)
 
+    def _style_avatar_placeholder(self, lbl_avatar: QLabel, palette) -> None:
+        if palette:
+            lbl_avatar.setStyleSheet(f"""
+                QLabel {{
+                    background-color: {palette.btn_sec_bg};
+                    border: 1px solid {palette.border};
+                    border-radius: 18px;
+                    color: {palette.text_muted};
+                    font-size: 16px;
+                }}
+            """)
+        else:
+            lbl_avatar.setStyleSheet("""
+                QLabel {
+                    background-color: #242424;
+                    border: 1px solid #444444;
+                    border-radius: 18px;
+                    color: #777777;
+                    font-size: 16px;
+                }
+            """)
+
+    def _apply_member_cells_theme(self, palette) -> None:
+        if not hasattr(self, "table") or not self.table:
+            return
+        name_col = palette.text_primary
+        border_col = palette.primary
+        for row in range(self.table.rowCount()):
+            cell_w = self.table.cellWidget(row, 0)
+            if not cell_w:
+                continue
+            lbl_name = cell_w.findChild(QLabel, "member_name_label")
+            if lbl_name:
+                lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
+            lbl_placeholder = cell_w.findChild(QLabel, "member_avatar_placeholder")
+            if lbl_placeholder:
+                self._style_avatar_placeholder(lbl_placeholder, palette)
+            lbl_photo = cell_w.findChild(QLabel, "member_avatar_photo")
+            if lbl_photo:
+                photo_path = lbl_photo.property("avatar_photo_path")
+                if photo_path and os.path.exists(photo_path):
+                    pix = QPixmap(photo_path)
+                    if not pix.isNull():
+                        lbl_photo.setPixmap(get_circular_pixmap(pix, 36, border_color=border_col, border_width=2))
+
     def _on_theme_changed(self, theme_key: str):
-        self._apply_theme_style()
+        try:
+            self._apply_theme_style()
+        except RuntimeError:
+            pass
 
     def _apply_theme_style(self):
         try:
@@ -389,4 +422,5 @@ class DashboardView(QWidget):
             self.date_lbl.setStyleSheet(f"color: {palette.primary}; font-weight: bold; font-size: 14px;")
         if hasattr(self, "lbl_quick") and self.lbl_quick:
             self.lbl_quick.setStyleSheet(f"font-weight: bold; color: {palette.text_primary}; background: transparent;")
+        self._apply_member_cells_theme(palette)
 
