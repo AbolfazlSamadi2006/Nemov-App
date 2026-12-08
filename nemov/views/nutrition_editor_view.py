@@ -12,6 +12,7 @@ from nemov.views.components.field_validator import (
 from nemov.views.components.day_management_dialogs import DaySelectionReductionDialog, DayIncreaseChoiceDialog
 from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
 from nemov.views.components.animated_accordion import AnimatedAccordionCurtain
+from nemov.views.components.draft_banner import DraftBanner
 from nemov.utils.theme_manager import ThemeManager
 
 class NutritionEditorView(QWidget):
@@ -53,6 +54,7 @@ class NutritionEditorView(QWidget):
             get_meta_fn=self._get_draft_meta,
             debounce_ms=3000,
         )
+        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
 
         # Keyboard shortcuts
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo)
@@ -283,6 +285,10 @@ class NutritionEditorView(QWidget):
         header.addWidget(btn_manage_tpl)
         header.addWidget(btn_food_bank)
         layout.addLayout(header)
+
+        self.draft_banner = DraftBanner(self)
+        self.draft_banner.discard_clicked.connect(self._discard_active_draft)
+        layout.addWidget(self.draft_banner)
 
         # Program Details Form Box (Compact & Collapsible)
         self.form_box = QGroupBox("مشخصات کلی برنامه غذایی")
@@ -1054,6 +1060,24 @@ class NutritionEditorView(QWidget):
         meta = self._get_draft_meta()
         return meta.get("title", "برنامه غذایی جاری")
 
+    def _sync_draft_banner(self, active: bool = None):
+        if not hasattr(self, "draft_banner"):
+            return
+        if active is None:
+            binder = getattr(self, "_draft_binder", None)
+            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+        if active:
+            self.draft_banner.show_banner(self.get_unfinished_summary())
+        else:
+            self.draft_banner.hide_banner()
+
+    def _discard_active_draft(self):
+        if self.editing_plan_id:
+            self.load_plan_for_edit(self.editing_plan_id)
+        else:
+            self.reset_form(clear_draft=True)
+        self._sync_draft_banner(False)
+
     def _get_draft_meta(self) -> dict:
         m_id = self.combo_member.currentData() if hasattr(self, "combo_member") else None
         if not m_id and hasattr(self, "combo_member_top"):
@@ -1107,6 +1131,7 @@ class NutritionEditorView(QWidget):
             if binder and ctx:
                 ctx.__exit__(None, None, None)
             self._loading_plan = False
+        self._sync_draft_banner(True)
 
     def _push_undo_state(self):
         self._snapshot_change()

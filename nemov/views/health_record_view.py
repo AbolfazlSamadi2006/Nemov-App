@@ -8,6 +8,7 @@ from PyQt6.QtGui import QPixmap, QKeySequence, QShortcut
 from PyQt6.QtCore import Qt, QTimer
 from nemov.services.member_service import MemberService
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
+from nemov.views.components.draft_banner import DraftBanner
 from nemov.utils.theme_manager import ThemeManager
 
 
@@ -402,6 +403,7 @@ class HealthRecordView(QWidget):
             debounce_ms=3000,
         )
         self.init_ui()
+        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
         self.load_data()
         self.load_documents()
 
@@ -418,6 +420,10 @@ class HealthRecordView(QWidget):
         layout = QVBoxLayout(container)
         layout.setSpacing(15)
         layout.setContentsMargins(15, 15, 15, 15)
+
+        self.draft_banner = DraftBanner(self)
+        self.draft_banner.discard_clicked.connect(self.revert_changes)
+        layout.addWidget(self.draft_banner)
 
         # Medical History Group
         group_med = QGroupBox("📋 سابقه پزشکی و بیماری‌های خاص")
@@ -665,10 +671,22 @@ class HealthRecordView(QWidget):
             "entity_id": self.member_id,
         }
 
+    def _sync_draft_banner(self, active: bool = None):
+        if not hasattr(self, "draft_banner"):
+            return
+        if active is None:
+            binder = getattr(self, "_draft_binder", None)
+            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+        if active:
+            self.draft_banner.show_banner(self._get_draft_meta().get("title", ""))
+        else:
+            self.draft_banner.hide_banner()
+
     def revert_changes(self):
         self.load_data()
         if hasattr(self, "_draft_binder"):
             self._draft_binder.clear_draft(rotate_id=False)
+        self._sync_draft_banner(False)
 
     def restore_draft(self, draft: dict):
         if not isinstance(draft, dict):
@@ -698,6 +716,9 @@ class HealthRecordView(QWidget):
             if ctx:
                 ctx.__exit__(None, None, None)
         self._check_dirty_state()
+        if binder:
+            binder.set_draft_id(draft.get("draft_id") or binder.draft_id)
+        self._sync_draft_banner(True)
 
     def _check_dirty_state(self):
         if not hasattr(self, "saved_data") or not hasattr(self, "btn_save") or not hasattr(self, "btn_reset"):

@@ -167,6 +167,15 @@ class DraftService:
                         pass
         if removed and emit_signal:
             DraftService.notify_changed()
+        for binder in list(_ACTIVE_BINDERS):
+            try:
+                if binder.draft_id == safe_id:
+                    binder._has_saved_file = False
+                    binder._emit_draft_state(False)
+            except RuntimeError:
+                continue
+            except Exception:
+                continue
         return removed
 
     @staticmethod
@@ -234,6 +243,8 @@ class DebouncedDraftBinder(QObject):
     Saves unfinished edits silently without UI interruption or toast spam.
     """
 
+    draft_state_changed = pyqtSignal(bool)
+
     def __init__(
         self,
         parent: QObject,
@@ -262,14 +273,25 @@ class DebouncedDraftBinder(QObject):
 
         _ACTIVE_BINDERS.add(self)
 
+    def has_active_draft(self) -> bool:
+        return bool(self._has_saved_file)
+
+    def _emit_draft_state(self, active: bool) -> None:
+        try:
+            self.draft_state_changed.emit(bool(active))
+        except RuntimeError:
+            pass
+
     def new_draft_id(self) -> str:
         self.draft_id = _sanitize_draft_id(f"{self.section}_{uuid.uuid4().hex[:10]}")
         self._has_saved_file = False
+        self._emit_draft_state(False)
         return self.draft_id
 
     def set_draft_id(self, draft_id: str):
         self.draft_id = _sanitize_draft_id(draft_id)
         self._has_saved_file = DraftService.get_draft(self.draft_id) is not None
+        self._emit_draft_state(self._has_saved_file)
 
     @contextmanager
     def suspended(self):
@@ -298,6 +320,7 @@ class DebouncedDraftBinder(QObject):
             if self._has_saved_file:
                 self._has_saved_file = False
                 DraftService.delete_draft(self.draft_id, emit_signal=emit_signal)
+                self._emit_draft_state(False)
             return False
 
         try:
@@ -319,6 +342,7 @@ class DebouncedDraftBinder(QObject):
             emit_signal=emit_signal,
         )
         self._has_saved_file = res is not None
+        self._emit_draft_state(self._has_saved_file)
         return self._has_saved_file
 
     def clear_draft(self, rotate_id: bool = True, emit_signal: bool = True):
@@ -328,3 +352,5 @@ class DebouncedDraftBinder(QObject):
         self._has_saved_file = False
         if rotate_id:
             self.new_draft_id()
+        else:
+            self._emit_draft_state(False)

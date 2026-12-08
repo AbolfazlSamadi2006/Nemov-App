@@ -7,6 +7,7 @@ import shutil
 import config
 from nemov.views.components.jalali_calendar_widget import JalaliDatePicker
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
+from nemov.views.components.draft_banner import DraftBanner
 from nemov.views.components.field_validator import (
     MicroWarningLabel, validate_weight, validate_height, validate_body_fat, validate_limb_circ
 )
@@ -391,6 +392,10 @@ class AssessmentView(QWidget):
     def init_ui(self):
         layout = QVBoxLayout(self)
         layout.setSpacing(15)
+
+        self.draft_banner = DraftBanner(self)
+        self.draft_banner.discard_clicked.connect(lambda: self.reset_form(clear_draft=True))
+        layout.addWidget(self.draft_banner)
 
         # New Assessment Group Box
         group_new = QGroupBox("➕ ثبت ارزیابی فیزیکی و سایز جدید")
@@ -780,6 +785,8 @@ class AssessmentView(QWidget):
                 ctx.__exit__(None, None, None)
         if clear_draft and binder:
             binder.clear_draft(rotate_id=False)
+        if clear_draft:
+            self._sync_draft_banner(False)
 
     def _capture_draft_state(self) -> dict:
         return {
@@ -806,6 +813,17 @@ class AssessmentView(QWidget):
     def get_active_draft_id(self) -> str:
         return self._draft_binder.draft_id if hasattr(self, "_draft_binder") else f"assessment_m{self.member_id}"
 
+    def _sync_draft_banner(self, active: bool = None):
+        if not hasattr(self, "draft_banner"):
+            return
+        if active is None:
+            binder = getattr(self, "_draft_binder", None)
+            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+        if active:
+            self.draft_banner.show_banner(self._get_draft_meta().get("title", ""))
+        else:
+            self.draft_banner.hide_banner()
+
     def _init_draft_persistence(self):
         from nemov.services.draft_service import DebouncedDraftBinder
         self._baseline_state = self._capture_draft_state()
@@ -819,6 +837,7 @@ class AssessmentView(QWidget):
             draft_id=f"assessment_m{self.member_id}",
             debounce_ms=3000,
         )
+        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
         for sp in (self.spin_height, self.spin_weight, self.spin_fat, self.spin_neck,
                    self.spin_chest, self.spin_arm, self.spin_abdomen, self.spin_waist,
                    self.spin_hip, self.spin_thigh):
@@ -874,6 +893,9 @@ class AssessmentView(QWidget):
         finally:
             if ctx:
                 ctx.__exit__(None, None, None)
+        if binder:
+            binder.set_draft_id(draft.get("draft_id") or binder.draft_id)
+        self._sync_draft_banner(True)
 
     def update_live_bmr(self):
         from nemov.services.member_service import MemberService

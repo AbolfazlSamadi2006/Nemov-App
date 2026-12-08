@@ -100,6 +100,7 @@ class MainWindow(QMainWindow):
         self.sidebar.member_birthday_clicked.connect(self.open_member_detail)
         self.sidebar.member_expiration_clicked.connect(self.open_member_detail)
         self.sidebar.draft_clicked.connect(self.open_unfinished_draft)
+        self.sidebar.draft_discard_requested.connect(self.discard_unfinished_draft)
         self.sidebar.notifications_marked_read.connect(self._on_sidebar_notifications_marked_read)
         self.sidebar.collapse_toggled.connect(self._on_sidebar_user_toggled)
         main_layout.addWidget(self.sidebar)
@@ -405,6 +406,28 @@ class MainWindow(QMainWindow):
                 binder.clear_draft(rotate_id=True)
             return True
         return False
+
+    def discard_unfinished_draft(self, draft_id: str):
+        from nemov.services.draft_service import DraftService
+
+        if self._view_workouts is not None and self._view_workouts.get_active_draft_id() == draft_id:
+            self._view_workouts.reset_to_new_plan(clear_draft=True)
+        if self._view_nutrition is not None and self._view_nutrition.get_active_draft_id() == draft_id:
+            self._view_nutrition.reset_form(clear_draft=True)
+
+        for idx in range(self.stack.count()):
+            w = self.stack.widget(idx)
+            if isinstance(w, MemberDetailView):
+                if hasattr(w, "view_health") and hasattr(w.view_health, "get_active_draft_id"):
+                    if w.view_health.get_active_draft_id() == draft_id:
+                        w.view_health.revert_changes()
+                if hasattr(w, "view_assessment") and hasattr(w.view_assessment, "get_active_draft_id"):
+                    if w.view_assessment.get_active_draft_id() == draft_id:
+                        w.view_assessment.reset_form(clear_draft=True)
+
+        DraftService.delete_draft(draft_id)
+        self._sync_excluded_draft_ids()
+        self.sidebar.refresh_notifications()
 
     def open_unfinished_draft(self, draft_id: str):
         from nemov.services.draft_service import DraftService

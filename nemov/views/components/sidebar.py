@@ -125,6 +125,7 @@ class Sidebar(QFrame):
     member_birthday_clicked = pyqtSignal(int)
     member_expiration_clicked = pyqtSignal(int)
     draft_clicked = pyqtSignal(str)  # Emits unfinished draft_id
+    draft_discard_requested = pyqtSignal(str)  # Emits draft_id dismissed via ✕ button
     notifications_marked_read = pyqtSignal()
     collapse_toggled = pyqtSignal(bool)  # True = collapsed, False = expanded
 
@@ -548,8 +549,22 @@ class Sidebar(QFrame):
             NotificationService.mark_all_as_read()
         except Exception:
             pass
+        try:
+            from nemov.services.update_service import UpdateService
+            if UpdateService.is_notification_pending():
+                UpdateService.mark_notification_seen()
+        except Exception:
+            pass
         self.refresh_notifications()
         self.notifications_marked_read.emit()
+
+    def _on_draft_delete_clicked(self, draft_id: str):
+        self.draft_discard_requested.emit(draft_id)
+        try:
+            from nemov.services.draft_service import DraftService
+            DraftService.delete_draft(draft_id)
+        except Exception:
+            pass
 
     def set_excluded_draft_ids(self, draft_ids: set):
         new_ids = set(draft_ids or ())
@@ -560,8 +575,11 @@ class Sidebar(QFrame):
     def refresh_notifications(self):
         while self.notif_items_layout.count() > 0:
             item = self.notif_items_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
 
         draft_count = 0
         upcoming_count = 0
@@ -658,7 +676,7 @@ class Sidebar(QFrame):
                             border-color: {r_hv};
                         }}
                     """)
-                    btn_del.clicked.connect(lambda _, target_id=did: DraftService.delete_draft(target_id))
+                    btn_del.clicked.connect(lambda _, target_id=did: self._on_draft_delete_clicked(target_id))
 
                     row_l.addWidget(btn, 1)
                     row_l.addWidget(btn_del, 0)
@@ -814,7 +832,11 @@ class Sidebar(QFrame):
             pass
 
         total_notifs = draft_count + upcoming_count + exp_count + update_count
+        readable_notifs = upcoming_count + exp_count + update_count
         self._total_notifs = total_notifs
+
+        if hasattr(self, "btn_mark_all_read"):
+            self.btn_mark_all_read.setVisible(readable_notifs > 0)
 
         fa_count = str(total_notifs).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
         self.lbl_notif_badge.setText(f" {fa_count} ")
