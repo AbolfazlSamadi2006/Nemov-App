@@ -260,9 +260,9 @@ class TrainerRegisterDialog(QDialog):
         btn.setDefault(False)
         btn.setStyleSheet(f"""
             QPushButton#eye_button {{
-                background-color: {palette.bg_input};
-                color: {palette.text_primary};
-                border: 1px solid {palette.border};
+                background-color: {palette.primary};
+                color: {palette.primary_text};
+                border: 1px solid {palette.primary_hover};
                 border-radius: 6px;
                 font-size: 16px;
                 font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif;
@@ -270,8 +270,10 @@ class TrainerRegisterDialog(QDialog):
                 margin: 0px;
             }}
             QPushButton#eye_button:hover {{
-                background-color: {palette.bg_surface};
-                border: 1px solid {palette.primary};
+                background-color: {palette.primary_hover};
+            }}
+            QPushButton#eye_button:pressed {{
+                background-color: {palette.primary_pressed};
             }}
         """)
         btn.clicked.connect(lambda: self.toggle_eye(field, btn))
