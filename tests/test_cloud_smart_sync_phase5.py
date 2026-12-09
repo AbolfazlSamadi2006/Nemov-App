@@ -544,9 +544,9 @@ class CloudSmartSyncPhase5Test(unittest.TestCase):
     def test_05_visual_qa_cloud_history_and_backup_toolbar(self):
         """Visual & geometry QA for CloudHistoryDialog and BackupView toolbar across dark & light themes."""
         sample_items = [
-            {"revision": 5, "created_at_shamsi": "1405/09/17 18:45", "device_name": "لپ‌تاپ باشگاه یلدا", "file_size_mb": 1.42},
+            {"revision": 5, "created_at_shamsi": "1405/09/17 18:45", "device_name": "لپ‌تاپ باشگاه نِمو", "file_size_mb": 1.42},
             {"revision": 4, "created_at_shamsi": "1405/09/17 12:10", "device_name": "رایانه منزل", "file_size_mb": 1.39},
-            {"revision": 3, "created_at_shamsi": "1405/09/16 21:05", "device_name": "لپ‌تاپ باشگاه یلدا", "file_size_mb": 1.35},
+            {"revision": 3, "created_at_shamsi": "1405/09/16 21:05", "device_name": "لپ‌تاپ باشگاه نِمو", "file_size_mb": 1.35},
         ]
 
         try:

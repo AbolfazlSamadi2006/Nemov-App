@@ -46,20 +46,17 @@ class ArvanS3Storage:
         return base / rel
 
     def backup_exists(self, phone: str) -> bool:
+        key = f"backups/{phone}/nemov.db"
         if not self.client:
             if self.local_fallback_dir:
-                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-                    p = self._local_fallback_path(key)
-                    if p and p.exists():
-                        return True
+                p = self._local_fallback_path(key)
+                return bool(p and p.exists())
             return False
-        for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-            try:
-                self.client.head_object(Bucket=self.bucket, Key=key)
-                return True
-            except ClientError:
-                continue
-        return False
+        try:
+            self.client.head_object(Bucket=self.bucket, Key=key)
+            return True
+        except ClientError:
+            return False
 
     def get_public_media_url(self, filename: str, is_image: bool = False) -> str:
         folder = "image" if is_image else "video"
@@ -67,48 +64,45 @@ class ArvanS3Storage:
         return f"https://{self.bucket}.{host}/{folder}/{quote(filename)}"
 
     def upload_backup(self, phone: str, file_bytes: bytes):
+        key = f"backups/{phone}/nemov.db"
         if not self.client:
             if self.local_fallback_dir:
-                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-                    p = self._local_fallback_path(key)
-                    if p is not None:
-                        p.parent.mkdir(parents=True, exist_ok=True)
-                        p.write_bytes(file_bytes)
+                p = self._local_fallback_path(key)
+                if p is not None:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(file_bytes)
                 return
             raise RuntimeError("S3 storage credentials are not configured.")
-        for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-            self.client.put_object(
-                Bucket=self.bucket,
-                Key=key,
-                Body=file_bytes,
-                ContentType="application/octet-stream",
-                ACL="private",
-            )
+        self.client.put_object(
+            Bucket=self.bucket,
+            Key=key,
+            Body=file_bytes,
+            ContentType="application/octet-stream",
+            ACL="private",
+        )
 
     def download_backup(self, phone: str) -> bytes | None:
+        key = f"backups/{phone}/nemov.db"
         if not self.client:
             if self.local_fallback_dir:
-                for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-                    p = self._local_fallback_path(key)
-                    if p and p.exists():
-                        return p.read_bytes()
+                p = self._local_fallback_path(key)
+                if p and p.exists():
+                    return p.read_bytes()
             return None
-        for key in (f"backups/{phone}/nemov.db", f"backups/{phone}/yalda.db"):
-            try:
-                resp = self.client.get_object(Bucket=self.bucket, Key=key)
-                return resp["Body"].read()
-            except ClientError:
-                continue
-        return None
+        try:
+            resp = self.client.get_object(Bucket=self.bucket, Key=key)
+            return resp["Body"].read()
+        except ClientError:
+            return None
 
     def delete_backup(self, phone: str):
+        keys = (
+            f"backups/{phone}/nemov.db",
+            f"backups/{phone}/metadata.json",
+        )
         if not self.client:
             if self.local_fallback_dir:
-                for key in (
-                    f"backups/{phone}/nemov.db",
-                    f"backups/{phone}/yalda.db",
-                    f"backups/{phone}/metadata.json",
-                ):
+                for key in keys:
                     p = self._local_fallback_path(key)
                     if p and p.exists():
                         try:
@@ -116,11 +110,7 @@ class ArvanS3Storage:
                         except Exception:
                             pass
             return
-        for key in (
-            f"backups/{phone}/nemov.db",
-            f"backups/{phone}/yalda.db",
-            f"backups/{phone}/metadata.json",
-        ):
+        for key in keys:
             try:
                 self.client.delete_object(Bucket=self.bucket, Key=key)
             except Exception:

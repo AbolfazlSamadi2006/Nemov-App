@@ -34,7 +34,6 @@ else:
 
 # AppData persistent path
 APPDATA_DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / "Nemov" / "data"
-LEGACY_APPDATA_DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / "YaldaGym" / "data"
 APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -53,13 +52,11 @@ def _remove_wal_sidecars(db_path: Path):
 
 
 def sync_data_directories():
-    """Finds the latest database (nemov.db or yalda.db) across runtime data folder, backups folder, and persistent AppData folder (with legacy YaldaGym migration fallback) to guarantee zero data loss."""
+    """Finds the latest nemov.db across runtime data folder, backups folder, and persistent AppData folder to guarantee zero data loss."""
     search_locations = [
         DATA_DIR,
         APPDATA_DATA_DIR
     ]
-    if LEGACY_APPDATA_DATA_DIR.exists():
-        search_locations.append(LEGACY_APPDATA_DATA_DIR)
 
     target_locations = [
         DATA_DIR,
@@ -68,12 +65,11 @@ def sync_data_directories():
     
     db_candidates = []
     for loc in search_locations:
-        for db_name in ["nemov.db", "yalda.db"]:
-            db_p = loc / db_name
-            if db_p.exists() and db_p.stat().st_size > 0:
-                wal_db = Path(f"{db_p}-wal")
-                eff_mtime = max(db_p.stat().st_mtime, wal_db.stat().st_mtime if wal_db.exists() else 0.0)
-                db_candidates.append((eff_mtime, db_p, loc))
+        db_p = loc / "nemov.db"
+        if db_p.exists() and db_p.stat().st_size > 0:
+            wal_db = Path(f"{db_p}-wal")
+            eff_mtime = max(db_p.stat().st_mtime, wal_db.stat().st_mtime if wal_db.exists() else 0.0)
+            db_candidates.append((eff_mtime, db_p, loc))
         # Also check latest_backup.db inside backups/ (with effective WAL mtime)
         backup_p = loc / "backups" / "latest_backup.db"
         wal_p = Path(f"{backup_p}-wal")
@@ -88,48 +84,47 @@ def sync_data_directories():
         # Mirror latest DB to all target locations cleanly (purging stale WAL sidecars first)
         for target_loc in target_locations:
             target_loc.mkdir(parents=True, exist_ok=True)
-            for target_name in ["nemov.db", "yalda.db"]:
-                target_db = target_loc / target_name
+            target_db = target_loc / "nemov.db"
+            try:
+                if target_db.exists() and target_db.resolve() == latest_db.resolve():
+                    continue
+            except Exception:
+                pass
+            tgt_wal = Path(f"{target_db}-wal")
+            tgt_mtime = max(
+                target_db.stat().st_mtime if target_db.exists() else 0.0,
+                tgt_wal.stat().st_mtime if tgt_wal.exists() else 0.0,
+            )
+            if not target_db.exists() or tgt_mtime < latest_mtime:
                 try:
-                    if target_db.exists() and target_db.resolve() == latest_db.resolve():
-                        continue
-                except Exception:
-                    pass
-                tgt_wal = Path(f"{target_db}-wal")
-                tgt_mtime = max(
-                    target_db.stat().st_mtime if target_db.exists() else 0.0,
-                    tgt_wal.stat().st_mtime if tgt_wal.exists() else 0.0,
-                )
-                if not target_db.exists() or tgt_mtime < latest_mtime:
+                    _remove_wal_sidecars(target_db)
+                    tmp_db = target_db.with_suffix(".db.sync.tmp")
+                    src_c = None
+                    dst_c = None
                     try:
-                        _remove_wal_sidecars(target_db)
-                        tmp_db = target_db.with_suffix(".db.sync.tmp")
-                        src_c = None
+                        src_c = sqlite3.connect(str(latest_db), timeout=2.0)
+                        dst_c = sqlite3.connect(str(tmp_db))
+                        src_c.backup(dst_c)
+                        dst_c.close()
                         dst_c = None
-                        try:
-                            src_c = sqlite3.connect(str(latest_db), timeout=2.0)
-                            dst_c = sqlite3.connect(str(tmp_db))
-                            src_c.backup(dst_c)
-                            dst_c.close()
-                            dst_c = None
-                            src_c.close()
-                            src_c = None
-                            os.replace(tmp_db, target_db)
-                        except Exception:
-                            for c in (dst_c, src_c):
-                                if c is not None:
-                                    try:
-                                        c.close()
-                                    except Exception:
-                                        pass
-                            if tmp_db.exists():
+                        src_c.close()
+                        src_c = None
+                        os.replace(tmp_db, target_db)
+                    except Exception:
+                        for c in (dst_c, src_c):
+                            if c is not None:
                                 try:
-                                    tmp_db.unlink()
+                                    c.close()
                                 except Exception:
                                     pass
-                            shutil.copy2(latest_db, target_db)
-                    except Exception:
-                        pass
+                        if tmp_db.exists():
+                            try:
+                                tmp_db.unlink()
+                            except Exception:
+                                pass
+                        shutil.copy2(latest_db, target_db)
+                except Exception:
+                    pass
             
             # Mirror uploads folder
             src_uploads = latest_loc / "uploads"
@@ -175,13 +170,8 @@ BACKUPS_DIR = DATA_DIR / "backups"
 for folder in [UPLOADS_DIR, PROFILE_PHOTOS_DIR, PROGRESS_PHOTOS_DIR, EXERCISE_MEDIA_DIR, PDF_EXPORTS_DIR, BACKUPS_DIR, BRANDING_DIR]:
     folder.mkdir(parents=True, exist_ok=True)
 
-# Database URI (Primary nemov.db with automatic fallback to legacy yalda.db)
+# Database URI
 DB_PATH = DATA_DIR / "nemov.db"
-if not DB_PATH.exists() and (DATA_DIR / "yalda.db").exists():
-    try:
-        shutil.copy2(DATA_DIR / "yalda.db", DB_PATH)
-    except Exception:
-        DB_PATH = DATA_DIR / "yalda.db"
 DATABASE_URI = f"sqlite:///{DB_PATH}"
 
 
@@ -192,7 +182,7 @@ APP_TITLE = "نرم‌افزار مدیریت ورزشی نِمو"
 APP_ENGLISH_NAME = "Nemov"
 APP_VERSION = "v3.4.6"
 APP_USER_MODEL_ID = "nemov.sports.management.desktop.v3"
-GYM_ADDRESS = "باشگاه بدنسازی یلدا | مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳"
+GYM_ADDRESS = "نرم‌افزار مدیریت ورزشی نِمو"
 
 
 
@@ -214,7 +204,7 @@ COLOR_BORDER = "#333333"
 FONT_FAMILY = "Vazirmatn"
 
 # Cloud Backup Server Settings
-DEFAULT_CLOUD_BACKUP_URL = os.environ.get("NEMOV_CLOUD_URL", os.environ.get("YALDA_CLOUD_URL", "https://storage.nemovapp.ir"))
+DEFAULT_CLOUD_BACKUP_URL = os.environ.get("NEMOV_CLOUD_URL", "https://storage.nemovapp.ir")
 CLOUD_BACKUP_SECRET_KEY = os.environ.get("NEMOV_CLOUD_SECRET", "nemov_cloud_security")
 
 # License & Subscription Server Settings

@@ -75,7 +75,6 @@ class TestSqliteWalAndAtomicBackups(unittest.TestCase):
         self.assertIsNotNone(p1)
         self.assertTrue((config.BACKUPS_DIR / "latest_backup.db").exists())
         self.assertTrue((config.APPDATA_DATA_DIR / "nemov.db").exists())
-        self.assertTrue((config.APPDATA_DATA_DIR / "yalda.db").exists())
 
         # Second & third backups rotate into prev1 and prev2 cleanly
         backup_service.create_local_backup()

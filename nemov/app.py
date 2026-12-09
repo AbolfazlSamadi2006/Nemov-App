@@ -30,6 +30,11 @@ class NemovApplication:
             self.app.installEventFilter(self._hwheel_normalizer)
         except Exception:
             pass
+        try:
+            from nemov.utils.dialog_backdrop import install_dialog_backdrop
+            self._dialog_backdrop = install_dialog_backdrop(self.app)
+        except Exception:
+            pass
 
         # Load and register embedded fonts to guarantee crisp Persian rendering across all systems
         try:
@@ -52,8 +57,7 @@ class NemovApplication:
 
         # Check for Database presence (Portable mode check)
         db_file = config.DATA_DIR / "nemov.db"
-        legacy_db_file = config.DATA_DIR / "yalda.db"
-        if not db_file.exists() and not legacy_db_file.exists():
+        if not db_file.exists():
             from nemov.views.data_migration_dialog import DataMigrationDialog
             dlg = DataMigrationDialog()
             dlg.exec()
@@ -142,7 +146,3 @@ class NemovApplication:
         self.login_view.showMaximized()
         from nemov.utils.image_utils import apply_windows_taskbar_icon
         apply_windows_taskbar_icon(self.login_view)
-
-
-# Backward-compatibility alias
-YaldaApplication = NemovApplication

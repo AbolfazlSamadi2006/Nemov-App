@@ -6,9 +6,48 @@ from PyQt6.QtCore import pyqtSignal, Qt, QTimer
 from PyQt6.QtGui import QPixmap
 from nemov.services.member_service import MemberService
 from nemov.views.member_form_dialog import MemberFormDialog
-from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
+from nemov.utils.image_utils import get_cached_circular_avatar, get_circular_pixmap, resolve_image_path
+from nemov.utils.jalali_date import days_until_expire
 from nemov.views.components.circular_image_preview_dialog import CircularImagePreviewDialog
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
+
+_FA_DIGITS_TRANS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
+
+_MEMBERSHIP_TYPE_MAP = {
+    "12_sessions": "۱۲ جلسه در ماه",
+    "8_sessions": "۸ جلسه در ماه",
+    "16_sessions": "۱۶ جلسه در ماه",
+    "20_sessions": "۲۰ جلسه در ماه",
+    "daily_access": "همه روزه",
+}
+
+_BTN_TUITION_STYLE = """
+                QPushButton {
+                    background-color: #10B981; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                }
+                QPushButton:hover { background-color: #059669; }
+            """
+
+_BTN_VIEW_STYLE = """
+                QPushButton {
+                    background-color: #2563EB; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                }
+                QPushButton:hover { background-color: #1D4ED8; }
+            """
+
+_BTN_EDIT_STYLE = """
+                QPushButton {
+                    background-color: #D97706; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                }
+                QPushButton:hover { background-color: #B45309; }
+            """
+
+_BTN_DELETE_STYLE = """
+                QPushButton {
+                    background-color: #DC2626; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                }
+                QPushButton:hover { background-color: #B91C1C; }
+            """
 
 class MemberListView(QWidget):
     open_member_detail = pyqtSignal(int) # Member ID
@@ -44,9 +83,16 @@ class MemberListView(QWidget):
         # Search & Filter Controls Bar
         controls = QHBoxLayout()
         
+        self._cached_total_members_count = None
+        self._search_debounce_timer = QTimer(self)
+        self._search_debounce_timer.setSingleShot(True)
+        self._search_debounce_timer.setInterval(180)
+        self._search_debounce_timer.timeout.connect(self._on_search_debounced)
+
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("جستجو بر اساس نام یا شماره تلفن...")
-        self.txt_search.textChanged.connect(self.load_members)
+        self.txt_search.textChanged.connect(self._schedule_search_load)
+        self.txt_search.returnPressed.connect(self._flush_search_load)
 
         self.combo_status = QComboBox()
         self.combo_status.addItem("همه اعضا", "all")
@@ -54,7 +100,7 @@ class MemberListView(QWidget):
         self.combo_status.addItem("اعضای در آستانه انقضا", "expiring_soon")
         self.combo_status.addItem("اعضای انقضا یافته", "expired")
         self.combo_status.addItem("اعضای آرشیو شده", "archived")
-        self.combo_status.currentIndexChanged.connect(self.load_members)
+        self.combo_status.currentIndexChanged.connect(self._on_status_filter_changed)
 
         self.chk_select_all = QCheckBox("انتخاب همه")
         self.chk_select_all.toggled.connect(self.toggle_select_all)
@@ -195,28 +241,47 @@ class MemberListView(QWidget):
             dlg = CircularImagePreviewDialog(resolved, title=member_name, parent=self)
             dlg.exec()
 
-    def load_members(self):
+    def _schedule_search_load(self, _text: str = "") -> None:
+        self._search_debounce_timer.start()
+
+    def _on_search_debounced(self) -> None:
+        self.load_members(refresh_total=False)
+
+    def _flush_search_load(self) -> None:
+        if self._search_debounce_timer.isActive():
+            self._search_debounce_timer.stop()
+        self.load_members(refresh_total=False)
+
+    def _on_status_filter_changed(self, _index: int = 0) -> None:
+        if self._search_debounce_timer.isActive():
+            self._search_debounce_timer.stop()
+        self.load_members(refresh_total=False)
+
+    def load_members(self, *_args, refresh_total: bool = True):
+        if hasattr(self, "_search_debounce_timer") and self._search_debounce_timer.isActive():
+            self._search_debounce_timer.stop()
+
         search_query = self.txt_search.text().strip()
         status_filter = self.combo_status.currentData()
         members = MemberService.get_all_members(search_query=search_query, status_filter=status_filter)
 
-        total_members = MemberService.get_all_members(status_filter="all")
-        total_count = len(total_members)
-        fa_total = str(total_count).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+        if not search_query and status_filter == "all":
+            total_count = len(members)
+            self._cached_total_members_count = total_count
+        elif refresh_total or self._cached_total_members_count is None:
+            total_members = MemberService.get_all_members(status_filter="all")
+            total_count = len(total_members)
+            self._cached_total_members_count = total_count
+        else:
+            total_count = max(self._cached_total_members_count, len(members))
+
+        fa_total = str(total_count).translate(_FA_DIGITS_TRANS)
         if hasattr(self, 'lbl_title'):
             if search_query or status_filter != "all":
-                fa_filtered = str(len(members)).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
+                fa_filtered = str(len(members)).translate(_FA_DIGITS_TRANS)
                 self.lbl_title.setText(f"👥 مدیریت اعضای باشگاه ({fa_filtered} از {fa_total} نفر)")
             else:
                 self.lbl_title.setText(f"👥 مدیریت اعضای باشگاه ({fa_total} نفر)")
-
-        MEMBERSHIP_TYPE_MAP = {
-            "12_sessions": "۱۲ جلسه در ماه",
-            "8_sessions": "۸ جلسه در ماه",
-            "16_sessions": "۱۶ جلسه در ماه",
-            "20_sessions": "۲۰ جلسه در ماه",
-            "daily_access": "همه روزه"
-        }
 
         self.chk_select_all.blockSignals(True)
         self.chk_select_all.setChecked(False)
@@ -233,40 +298,41 @@ class MemberListView(QWidget):
         border_col = palette.primary if palette else "#DC2626"
         name_col = palette.text_primary if palette else "#FFFFFF"
 
-        self.table.setRowCount(0)
-        self.table.setRowCount(len(members))
-        for row, m in enumerate(members):
-            # Column 0: Checkbox
-            chk_w = QWidget()
-            chk_w.setStyleSheet("background: transparent;")
-            chk_l = QHBoxLayout(chk_w)
-            chk_l.setContentsMargins(0, 0, 0, 0)
-            chk_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            chk = QCheckBox()
-            chk.setProperty("item_id", m.id)
-            chk.setProperty("item_name", m.full_name)
-            chk.toggled.connect(self.on_row_checkbox_toggled)
-            chk_l.addWidget(chk)
-            self.table.setCellWidget(row, 0, chk_w)
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(0)
+            self.table.setRowCount(len(members))
+            for row, m in enumerate(members):
+                # Column 0: Checkbox
+                chk_w = QWidget()
+                chk_w.setStyleSheet("background: transparent;")
+                chk_l = QHBoxLayout(chk_w)
+                chk_l.setContentsMargins(0, 0, 0, 0)
+                chk_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                chk = QCheckBox()
+                chk.setProperty("item_id", m.id)
+                chk.setProperty("item_name", m.full_name)
+                chk.toggled.connect(self.on_row_checkbox_toggled)
+                chk_l.addWidget(chk)
+                self.table.setCellWidget(row, 0, chk_w)
 
-            # Column 1: Circular Avatar + Name
-            cell_w = QWidget()
-            cell_w.setStyleSheet("background: transparent;")
-            cell_l = QHBoxLayout(cell_w)
-            cell_l.setContentsMargins(4, 2, 4, 2)
-            cell_l.setSpacing(6)
-            cell_l.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                # Column 1: Circular Avatar + Name
+                cell_w = QWidget()
+                cell_w.setStyleSheet("background: transparent;")
+                cell_l = QHBoxLayout(cell_w)
+                cell_l.setContentsMargins(4, 2, 4, 2)
+                cell_l.setSpacing(6)
+                cell_l.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-            lbl_avatar = QLabel()
-            lbl_avatar.setFixedSize(34, 34)
-            lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl_avatar = QLabel()
+                lbl_avatar.setFixedSize(34, 34)
+                lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            has_valid_photo = False
-            resolved_photo = resolve_image_path(m.photo_path)
-            if resolved_photo:
-                pix = QPixmap(resolved_photo)
-                if not pix.isNull():
-                    circ_pix = get_circular_pixmap(pix, 34, border_color=border_col, border_width=2)
+                has_valid_photo = False
+                resolved_photo, circ_pix = get_cached_circular_avatar(
+                    m.photo_path, size=34, border_color=border_col, border_width=2
+                )
+                if resolved_photo and circ_pix is not None and not circ_pix.isNull():
                     lbl_avatar.setObjectName("member_avatar_photo")
                     lbl_avatar.setProperty("avatar_photo_path", resolved_photo)
                     lbl_avatar.setPixmap(circ_pix)
@@ -275,128 +341,109 @@ class MemberListView(QWidget):
                     lbl_avatar.mousePressEvent = lambda e, p=resolved_photo, n=m.full_name: self.open_avatar_preview(p, n)
                     has_valid_photo = True
 
-            if not has_valid_photo:
-                lbl_avatar.setObjectName("member_avatar_placeholder")
-                lbl_avatar.setText("👤")
-                self._style_avatar_placeholder(lbl_avatar, palette)
+                if not has_valid_photo:
+                    lbl_avatar.setObjectName("member_avatar_placeholder")
+                    lbl_avatar.setText("👤")
+                    self._style_avatar_placeholder(lbl_avatar, palette)
 
-            lbl_name = QLabel(m.full_name)
-            lbl_name.setObjectName("member_name_label")
-            lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
-            lbl_name.setToolTip(m.full_name)
-            cell_w.setToolTip(m.full_name)
+                lbl_name = QLabel(m.full_name)
+                lbl_name.setObjectName("member_name_label")
+                lbl_name.setStyleSheet(f"color: {name_col}; font-size: 13px; font-weight: bold; background: transparent;")
+                lbl_name.setToolTip(m.full_name)
+                cell_w.setToolTip(m.full_name)
 
-            cell_l.addWidget(lbl_avatar)
-            cell_l.addWidget(lbl_name)
-            cell_l.addStretch()
+                cell_l.addWidget(lbl_avatar)
+                cell_l.addWidget(lbl_name)
+                cell_l.addStretch()
 
-            self.table.setCellWidget(row, 1, cell_w)
+                self.table.setCellWidget(row, 1, cell_w)
 
-            # Column 2: Trainer
-            item_trainer = QTableWidgetItem(m.trainer_name or "-")
-            item_trainer.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 2, item_trainer)
+                # Column 2: Trainer
+                item_trainer = QTableWidgetItem(m.trainer_name or "-")
+                item_trainer.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, 2, item_trainer)
 
-            # Column 3: Phone
-            item_phone = QTableWidgetItem(m.phone or "-")
-            item_phone.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 3, item_phone)
+                # Column 3: Phone
+                item_phone = QTableWidgetItem(m.phone or "-")
+                item_phone.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, 3, item_phone)
 
-            # Column 4: Membership Type
-            m_type_fa = MEMBERSHIP_TYPE_MAP.get(m.membership_type, m.membership_type or "-")
-            item_type = QTableWidgetItem(m_type_fa)
-            item_type.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 4, item_type)
+                # Column 4: Membership Type
+                m_type_fa = _MEMBERSHIP_TYPE_MAP.get(m.membership_type, m.membership_type or "-")
+                item_type = QTableWidgetItem(m_type_fa)
+                item_type.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, 4, item_type)
 
-            # Column 5: Expiration Date
-            item_exp = QTableWidgetItem(m.membership_expire_shamsi or "-")
-            item_exp.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 5, item_exp)
+                # Column 5: Expiration Date
+                item_exp = QTableWidgetItem(m.membership_expire_shamsi or "-")
+                item_exp.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, 5, item_exp)
 
-            # Column 6: Status (Synced with DashboardView)
-            from nemov.utils.jalali_date import days_until_expire
-            days_left = days_until_expire(m.membership_expire_shamsi)
-            if m.status == "archived":
-                status_text = "آرشیو شده ⚪"
-                status_item = QTableWidgetItem(status_text)
-                status_item.setForeground(Qt.GlobalColor.gray)
-            elif days_left < 0 or m.status == "expired":
-                status_text = "انقضا یافته 🔴"
-                status_item = QTableWidgetItem(status_text)
-                status_item.setForeground(Qt.GlobalColor.red)
-            elif 0 <= days_left <= 5:
-                status_text = f"در آستانه انقضا ({days_left} روز) 🟡"
-                status_item = QTableWidgetItem(status_text)
-                status_item.setForeground(Qt.GlobalColor.yellow)
-            else:
-                status_text = f"فعال ({days_left} روز) 🟢"
-                status_item = QTableWidgetItem(status_text)
-                status_item.setForeground(Qt.GlobalColor.green)
-            status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.table.setItem(row, 6, status_item)
+                # Column 6: Status (Synced with DashboardView)
+                days_left = days_until_expire(m.membership_expire_shamsi)
+                if m.status == "archived":
+                    status_text = "آرشیو شده ⚪"
+                    status_item = QTableWidgetItem(status_text)
+                    status_item.setForeground(Qt.GlobalColor.gray)
+                elif days_left < 0 or m.status == "expired":
+                    status_text = "انقضا یافته 🔴"
+                    status_item = QTableWidgetItem(status_text)
+                    status_item.setForeground(Qt.GlobalColor.red)
+                elif 0 <= days_left <= 5:
+                    status_text = f"در آستانه انقضا ({days_left} روز) 🟡"
+                    status_item = QTableWidgetItem(status_text)
+                    status_item.setForeground(Qt.GlobalColor.yellow)
+                else:
+                    status_text = f"فعال ({days_left} روز) 🟢"
+                    status_item = QTableWidgetItem(status_text)
+                    status_item.setForeground(Qt.GlobalColor.green)
+                status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, 6, status_item)
 
-            # Column 7: Actions Button Widget (Index 7: Tuition, View File, Edit, Delete)
-            btn_container = QWidget()
-            btn_container.setStyleSheet("background: transparent;")
-            btn_layout = QHBoxLayout(btn_container)
-            btn_layout.setContentsMargins(4, 2, 4, 2)
-            btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            btn_layout.setSpacing(4)
+                # Column 7: Actions Button Widget (Index 7: Tuition, View File, Edit, Delete)
+                btn_container = QWidget()
+                btn_container.setStyleSheet("background: transparent;")
+                btn_layout = QHBoxLayout(btn_container)
+                btn_layout.setContentsMargins(4, 2, 4, 2)
+                btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                btn_layout.setSpacing(4)
 
-            btn_tuition = QPushButton("💰 شهریه")
-            btn_tuition.setFixedHeight(30)
-            btn_tuition.setToolTip(f"ثبت سریع پرداخت و تمدید شهریه برای {m.full_name}")
-            btn_tuition.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_tuition.setStyleSheet("""
-                QPushButton {
-                    background-color: #10B981; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
-                }
-                QPushButton:hover { background-color: #059669; }
-            """)
-            btn_tuition.clicked.connect(lambda _, mid=m.id: self.open_tuition_dialog(mid))
+                btn_tuition = QPushButton("💰 شهریه")
+                btn_tuition.setFixedHeight(30)
+                btn_tuition.setToolTip(f"ثبت سریع پرداخت و تمدید شهریه برای {m.full_name}")
+                btn_tuition.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_tuition.setStyleSheet(_BTN_TUITION_STYLE)
+                btn_tuition.clicked.connect(lambda _, mid=m.id: self.open_tuition_dialog(mid))
 
-            btn_view = QPushButton("📋 پرونده")
-            btn_view.setFixedHeight(30)
-            btn_view.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_view.setStyleSheet("""
-                QPushButton {
-                    background-color: #2563EB; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
-                }
-                QPushButton:hover { background-color: #1D4ED8; }
-            """)
-            btn_view.clicked.connect(lambda _, mid=m.id: self.open_member_detail.emit(mid))
+                btn_view = QPushButton("📋 پرونده")
+                btn_view.setFixedHeight(30)
+                btn_view.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_view.setStyleSheet(_BTN_VIEW_STYLE)
+                btn_view.clicked.connect(lambda _, mid=m.id: self.open_member_detail.emit(mid))
 
-            btn_edit = QPushButton("✏️ ویرایش")
-            btn_edit.setFixedHeight(30)
-            btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_edit.setStyleSheet("""
-                QPushButton {
-                    background-color: #D97706; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
-                }
-                QPushButton:hover { background-color: #B45309; }
-            """)
-            btn_edit.clicked.connect(lambda _, member=m: self.open_edit_dialog(member))
+                btn_edit = QPushButton("✏️ ویرایش")
+                btn_edit.setFixedHeight(30)
+                btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_edit.setStyleSheet(_BTN_EDIT_STYLE)
+                btn_edit.clicked.connect(lambda _, member=m: self.open_edit_dialog(member))
 
-            btn_delete = QPushButton("🗑️ حذف")
-            btn_delete.setFixedHeight(30)
-            btn_delete.setToolTip("حذف پرونده ورزشکار")
-            btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_delete.setStyleSheet("""
-                QPushButton {
-                    background-color: #DC2626; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
-                }
-                QPushButton:hover { background-color: #B91C1C; }
-            """)
-            btn_delete.clicked.connect(lambda _, member=m: self.delete_member(member))
+                btn_delete = QPushButton("🗑️ حذف")
+                btn_delete.setFixedHeight(30)
+                btn_delete.setToolTip("حذف پرونده ورزشکار")
+                btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_delete.setStyleSheet(_BTN_DELETE_STYLE)
+                btn_delete.clicked.connect(lambda _, member=m: self.delete_member(member))
 
-            btn_layout.addWidget(btn_tuition)
-            btn_layout.addWidget(btn_view)
-            btn_layout.addWidget(btn_edit)
-            btn_layout.addWidget(btn_delete)
+                btn_layout.addWidget(btn_tuition)
+                btn_layout.addWidget(btn_view)
+                btn_layout.addWidget(btn_edit)
+                btn_layout.addWidget(btn_delete)
 
-            self.table.setCellWidget(row, 7, btn_container)
+                self.table.setCellWidget(row, 7, btn_container)
 
-        self._adjust_table_columns()
+            self._adjust_table_columns()
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def open_tuition_dialog(self, member_id: int):
         try:
@@ -582,9 +629,11 @@ class MemberListView(QWidget):
             if lbl_photo:
                 photo_path = lbl_photo.property("avatar_photo_path")
                 if photo_path and os.path.exists(photo_path):
-                    pix = QPixmap(photo_path)
-                    if not pix.isNull():
-                        lbl_photo.setPixmap(get_circular_pixmap(pix, 34, border_color=border_col, border_width=2))
+                    _, circ_pix = get_cached_circular_avatar(
+                        photo_path, size=34, border_color=border_col, border_width=2
+                    )
+                    if circ_pix is not None and not circ_pix.isNull():
+                        lbl_photo.setPixmap(circ_pix)
 
     def _apply_theme_style(self) -> None:
         try:

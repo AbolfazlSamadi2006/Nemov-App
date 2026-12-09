@@ -147,7 +147,7 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
                 ri.close()
 
                 mf = MemberFormDialog()
-                self.assertEqual((mf.width(), mf.height()), (650, 615))
+                self.assertEqual((mf.width(), mf.height()), (880, 600))
                 mf.show()
                 self._pump()
                 mf_sa = mf.findChild(QScrollArea, "member_form_scroll")
@@ -167,7 +167,10 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
                     sv.resize(avail.width() - 230, avail.height())
                     sv.show()
                     self._pump()
-                    self.assertEqual((sv.phone_mockup.width(), sv.phone_mockup.height()), (280, 490))
+                    self.assertEqual(sv.phone_mockup.width(), 280)
+                    self.assertGreaterEqual(sv.phone_mockup.height(), 360)
+                    self.assertLessEqual(sv.phone_mockup.height(), 560)
+                    self.assertFalse(sv.tab_broadcast.verticalScrollBar().isVisible())
                     sv.close()
 
         with patch("nemov.services.backup_service.BackupService.get_all_backups", return_value=[]), \
@@ -218,7 +221,7 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
             sv.show()
             self._pump()
             self.assertGreater(sv.table_members.height(), 350)
-            self.assertEqual((sv.phone_mockup.width(), sv.phone_mockup.height()), (320, 560))
+            self.assertEqual((sv.phone_mockup.width(), sv.phone_mockup.height()), (310, 560))
             sv.close()
 
     def test_04_login_view_narrow_no_hscroll_and_horizontal_wheel_normalizer_qa(self):

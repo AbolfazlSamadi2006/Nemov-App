@@ -46,7 +46,7 @@ class CredentialManager:
         crypt32 = ctypes.windll.crypt32
         data_in = DATA_BLOB(len(data), ctypes.cast(ctypes.create_string_buffer(data), ctypes.POINTER(ctypes.c_byte)))
         data_out = DATA_BLOB()
-        if not crypt32.CryptProtectData(ctypes.byref(data_in), 'yalda_credentials', None, None, None, 0, ctypes.byref(data_out)):
+        if not crypt32.CryptProtectData(ctypes.byref(data_in), 'nemov_credentials', None, None, None, 0, ctypes.byref(data_out)):
             raise ctypes.WinError()
         buf = (ctypes.c_byte * data_out.cbData).from_address(ctypes.addressof(data_out.pbData.contents))
         res = bytes(buf)
@@ -67,7 +67,7 @@ class CredentialManager:
 
     @classmethod
     def _xor_fallback_cipher(cls, data: bytes) -> bytes:
-        key = b"YaldaGymSecureKey2026_LocalAuthSalt"
+        key = b"NemovSecureKey2026_LocalAuthSalt"
         return bytes([b ^ key[i % len(key)] for i, b in enumerate(data)])
 
     @classmethod

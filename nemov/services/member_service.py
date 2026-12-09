@@ -2,6 +2,7 @@ from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import Member, HealthRecord, MedicalDocument
 from nemov.utils.jalali_date import get_today_shamsi, is_membership_active, normalize_digits
 from sqlalchemy import or_
+from sqlalchemy.orm import joinedload
 
 class MemberService:
     @staticmethod
@@ -10,7 +11,7 @@ class MemberService:
         session = get_session()
         try:
             from nemov.auth.authentication import CurrentUser
-            query = session.query(Member)
+            query = session.query(Member).options(joinedload(Member.trainer))
 
             # Scoping: If user is admin, show ALL members. Otherwise scope to trainer.
             if not CurrentUser.is_admin():

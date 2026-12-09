@@ -348,7 +348,7 @@ class BodyCanvasWidget(QWidget):
         candidate_paths = [
             Path("resources/images/muscle_mannequin.png"),
             Path(__file__).resolve().parent.parent.parent.parent / "resources" / "images" / "muscle_mannequin.png",
-            Path("dist/Yalda/_internal/resources/images/muscle_mannequin.png"),
+            Path("dist/Nemov/_internal/resources/images/muscle_mannequin.png"),
         ]
         try:
             import config

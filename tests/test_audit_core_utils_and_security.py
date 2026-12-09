@@ -267,7 +267,7 @@ class TestAuditCoreUtilsAndSecurity(unittest.TestCase):
         from nemov.utils.hardware_security import HardwareSecurity
 
         hwid = HardwareSecurity.get_machine_hwid()
-        self.assertRegex(hwid, r"^YALDA-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+        self.assertRegex(hwid, r"^NEMOV-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
         sig = HardwareSecurity.generate_activation_signature(hwid)
         self.assertEqual(len(sig), 64)
         self.assertTrue(HardwareSecurity.verify_machine_license(sig, hwid))
@@ -275,10 +275,10 @@ class TestAuditCoreUtilsAndSecurity(unittest.TestCase):
         self.assertFalse(HardwareSecurity.verify_machine_license("", hwid))
         self.assertFalse(HardwareSecurity.verify_machine_license(None, hwid))
         self.assertFalse(HardwareSecurity.verify_machine_license("A" * 64, hwid))
-        foreign_sig = HardwareSecurity.generate_activation_signature("YALDA-0000-0000-0000-0000")
+        foreign_sig = HardwareSecurity.generate_activation_signature("NEMOV-0000-0000-0000-0000")
         self.assertFalse(HardwareSecurity.verify_machine_license(foreign_sig, hwid))
         with patch.object(HardwareSecurity, "get_persistent_machine_hwid", return_value=None):
-            self.assertFalse(HardwareSecurity.verify_machine_license(sig, "YALDA-0000-0000-0000-0000"))
+            self.assertFalse(HardwareSecurity.verify_machine_license(sig, "NEMOV-0000-0000-0000-0000"))
 
         summary = HardwareSecurity.get_hardware_summary()
         self.assertIn("motherboard_serial", summary)
@@ -454,6 +454,13 @@ class TestAuditCoreUtilsAndSecurity(unittest.TestCase):
         norm = HorizontalWheelNormalizer()
         self.assertIsNotNone(norm)
         scroll.deleteLater()
+
+        self.assertEqual(app_logger.get_logger().name, "nemov")
+        logger_src = Path(app_logger.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("Yalda Gym Application Started", logger_src)
+        main_src = (PROJECT_ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("Starting Nemov Application", main_src)
+        self.assertNotIn("YaldaApplication", main_src)
 
         # logger isolated parsing
         log_dir = self.tmp_path / "logs"

@@ -15,15 +15,13 @@ BASE_DIR = Path(__file__).resolve().parent
 STORAGE_DIR = BASE_DIR / "server_data" / "backups"
 STORAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-PRIMARY_SECRET_API_KEY = os.environ.get("NEMOV_API_KEY", "nemov_cloud_security")
-LEGACY_SECRET_API_KEY = os.environ.get("YALDA_API_KEY", "yalda_cloud_sec_2006_gym")
-VALID_API_KEYS = {PRIMARY_SECRET_API_KEY, LEGACY_SECRET_API_KEY, "nemov_cloud_security", "yalda_cloud_sec_2006_gym"}
-SECRET_API_KEY = PRIMARY_SECRET_API_KEY
+SECRET_API_KEY = os.environ.get("NEMOV_API_KEY", "nemov_cloud_security")
+VALID_API_KEYS = {SECRET_API_KEY, "nemov_cloud_security"}
 ADMIN_USERNAME = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASS", "2006")
-SESSION_SECRET = os.environ.get("SESSION_SECRET", "super_secret_session_key_yalda_2006")
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "super_secret_session_key_nemov_2006")
 
-app = FastAPI(title="Yalda Gym Cloud Backup Server", version="v3.0.0")
+app = FastAPI(title="Nemov Cloud Backup Server", version="v3.4.6")
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -89,12 +87,6 @@ async def upload_backup(
     with open(db_file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
-    # Legacy copy for backward compatibility
-    try:
-        shutil.copy2(db_file_path, trainer_dir / "yalda.db")
-    except Exception:
-        pass
-
     file_size_mb = round(os.path.getsize(db_file_path) / (1024 * 1024), 2)
     now = datetime.now()
 
@@ -104,7 +96,7 @@ async def upload_backup(
         "last_backup_iso": now.isoformat(),
         "last_backup_shamsi": to_shamsi(now),
         "file_size_mb": file_size_mb,
-        "filename": "yalda.db"
+        "filename": "nemov.db"
     }
 
     with open(trainer_dir / "metadata.json", "w", encoding="utf-8") as f:
@@ -126,8 +118,6 @@ async def download_backup(phone: str, x_api_key: str = Header(None), req: Reques
 
     clean_phone = "".join(filter(str.isdigit, phone))
     db_file_path = STORAGE_DIR / clean_phone / "nemov.db"
-    if not db_file_path.exists():
-        db_file_path = STORAGE_DIR / clean_phone / "yalda.db"
 
     if not db_file_path.exists():
         raise HTTPException(status_code=404, detail="نسخه پشتیبان برای این مربی یافت نشد.")
@@ -149,7 +139,7 @@ def get_all_trainers_metadata():
     for folder in STORAGE_DIR.iterdir():
         if folder.is_dir():
             meta_path = folder / "metadata.json"
-            db_path = folder / "yalda.db"
+            db_path = folder / "nemov.db"
             if meta_path.exists():
                 try:
                     with open(meta_path, "r", encoding="utf-8") as f:

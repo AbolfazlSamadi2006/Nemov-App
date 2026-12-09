@@ -74,10 +74,9 @@ def setup_logging():
     root_logger.addHandler(console_handler)
 
     _is_configured = True
-    logging.info(f"=== Yalda Gym Application Started ({config.APP_VERSION}) ===")
 
 
-def get_logger(name: str = "yalda"):
+def get_logger(name: str = "nemov"):
     """Returns a named logger."""
     if not _is_configured:
         setup_logging()

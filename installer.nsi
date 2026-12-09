@@ -52,15 +52,13 @@ VIAddVersionKey "FileVersion" "v${PRODUCT_VERSION}"
 VIAddVersionKey "ProductVersion" "v${PRODUCT_VERSION}"
 
 Function .onInit
-    ; Close any running Nemov.exe or Yalda.exe instance before installation starts
+    ; Close any running Nemov.exe instance before installation starts
     nsExec::Exec 'taskkill /F /IM ${PRODUCT_EXE}'
-    nsExec::Exec 'taskkill /F /IM Yalda.exe'
 FunctionEnd
 
 Section "MainSection" SEC01
     ; Ensure running app is closed before extracting files
     nsExec::Exec 'taskkill /F /IM ${PRODUCT_EXE}'
-    nsExec::Exec 'taskkill /F /IM Yalda.exe'
     Sleep 500
 
     SetOutPath "$INSTDIR"
@@ -78,7 +76,6 @@ Section "MainSection" SEC01
     CreateDirectory "$INSTDIR\data\uploads\exercise-media"
     CreateDirectory "$INSTDIR\data\branding"
     File /oname=$INSTDIR\data\nemov.db "data\nemov.db"
-    File /oname=$INSTDIR\data\yalda.db "data\yalda.db"
     SetOverwrite on
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -87,16 +84,6 @@ Section "MainSection" SEC01
     CreateShortcut "$SMPROGRAMS\Nemov\Nemov.lnk" "$INSTDIR\${PRODUCT_EXE}" "" "$INSTDIR\nemov.ico" 0
     CreateShortcut "$SMPROGRAMS\Nemov\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
     CreateShortcut "$DESKTOP\Nemov.lnk" "$INSTDIR\${PRODUCT_EXE}" "" "$INSTDIR\nemov.ico" 0
-
-    ; Clean up legacy shortcuts if upgrading from older version
-    Delete "$DESKTOP\Yalda Gym.lnk"
-    Delete "$DESKTOP\نرم‌افزار باشگاه یلدا.lnk"
-    Delete "$SMPROGRAMS\Yalda Gym\Yalda Gym.lnk"
-    Delete "$SMPROGRAMS\Yalda Gym\Uninstall.lnk"
-    RMDir "$SMPROGRAMS\Yalda Gym"
-    Delete "$SMPROGRAMS\باشگاه یلدا\نرم‌افزار باشگاه یلدا.lnk"
-    Delete "$SMPROGRAMS\باشگاه یلدا\حذف نرم‌افزار.lnk"
-    RMDir "$SMPROGRAMS\باشگاه یلدا"
 
     WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayName" "${PRODUCT_NAME} v${PRODUCT_VERSION}"
     WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayVersion" "v${PRODUCT_VERSION}"
@@ -125,17 +112,9 @@ SectionEnd
 
 Section "Uninstall"
     Delete "$DESKTOP\Nemov.lnk"
-    Delete "$DESKTOP\Yalda Gym.lnk"
-    Delete "$DESKTOP\نرم‌افزار باشگاه یلدا.lnk"
     Delete "$SMPROGRAMS\Nemov\Nemov.lnk"
     Delete "$SMPROGRAMS\Nemov\Uninstall.lnk"
     RMDir "$SMPROGRAMS\Nemov"
-    Delete "$SMPROGRAMS\Yalda Gym\Yalda Gym.lnk"
-    Delete "$SMPROGRAMS\Yalda Gym\Uninstall.lnk"
-    RMDir "$SMPROGRAMS\Yalda Gym"
-    Delete "$SMPROGRAMS\باشگاه یلدا\نرم‌افزار باشگاه یلدا.lnk"
-    Delete "$SMPROGRAMS\باشگاه یلدا\حذف نرم‌افزار.lnk"
-    RMDir "$SMPROGRAMS\باشگاه یلدا"
 
     MessageBox MB_YESNO|MB_ICONQUESTION "Are you sure you want to completely remove ${PRODUCT_NAME} and its databases?" IDNO keep_data
     RMDir /r "$INSTDIR\data"

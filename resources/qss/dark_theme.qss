@@ -1,4 +1,4 @@
-/* Dark Red and Black Theme for Yalda Gym Application */
+/* Dark Red and Black Theme for Nemov Application */
 
 QWidget {
     background-color: #121212;

@@ -62,7 +62,6 @@ class DbIsolationAndInstallerGuardTest(unittest.TestCase):
         self.assertEqual(out.resolve(), (temp_zone / "backups" / "latest_backup.db").resolve())
         self.assertFalse((prod_zone / "backups" / "latest_backup.db").exists())
         self.assertFalse((prod_zone / "appdata" / "nemov.db").exists())
-        self.assertFalse((prod_zone / "appdata" / "yalda.db").exists())
 
     def test_02_temp_db_with_temp_backups_and_appdata_still_works(self):
         temp_zone = self.tmp_dir / "temp_zone"
@@ -81,36 +80,34 @@ class DbIsolationAndInstallerGuardTest(unittest.TestCase):
         self.assertEqual(out.resolve(), (temp_zone / "backups" / "latest_backup.db").resolve())
         self.assertTrue(out.exists())
         self.assertTrue((temp_zone / "appdata" / "nemov.db").exists())
-        self.assertTrue((temp_zone / "appdata" / "yalda.db").exists())
 
     def test_03_installer_source_databases_are_clean_real_and_non_test(self):
         forbidden_test_users = {"admin_e2e", "coach_e2e", "test_trainer", "branding_coach", "qa_admin", "admin_audit"}
         expected_real_users = {"admin", "mehrab", "abolfazl"}
 
-        for db_name in ("nemov.db", "yalda.db"):
-            db_path = ROOT_DIR / "data" / db_name
-            self.assertTrue(db_path.exists(), f"Missing installer source DB: {db_path}")
-            con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
-            try:
-                integ = con.execute("PRAGMA integrity_check").fetchone()[0]
-                self.assertEqual(integ, "ok", f"Corrupt DB {db_path}: {integ}")
-                usernames = {r[0] for r in con.execute("SELECT username FROM users").fetchall()}
-            finally:
-                con.close()
+        db_path = ROOT_DIR / "data" / "nemov.db"
+        self.assertTrue(db_path.exists(), f"Missing installer source DB: {db_path}")
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            integ = con.execute("PRAGMA integrity_check").fetchone()[0]
+            self.assertEqual(integ, "ok", f"Corrupt DB {db_path}: {integ}")
+            usernames = {r[0] for r in con.execute("SELECT username FROM users").fetchall()}
+        finally:
+            con.close()
 
-            self.assertFalse(
-                forbidden_test_users & usernames,
-                f"Test accounts leaked into {db_path}: {forbidden_test_users & usernames}",
-            )
-            self.assertTrue(
-                expected_real_users.issubset(usernames),
-                f"Expected real users missing in {db_path}: found {usernames}",
-            )
+        self.assertFalse(
+            forbidden_test_users & usernames,
+            f"Test accounts leaked into {db_path}: {forbidden_test_users & usernames}",
+        )
+        self.assertTrue(
+            expected_real_users.issubset(usernames),
+            f"Expected real users missing in {db_path}: found {usernames}",
+        )
 
         nsi_text = (ROOT_DIR / "installer.nsi").read_text(encoding="utf-8")
         self.assertIn("SetOverwrite off", nsi_text)
         self.assertIn(r"data\nemov.db", nsi_text)
-        self.assertIn(r"data\yalda.db", nsi_text)
+        self.assertNotIn("yalda.db", nsi_text.lower())
 
         spec_text = (ROOT_DIR / "Nemov.spec").read_text(encoding="utf-8")
         self.assertIn("'tests'", spec_text)

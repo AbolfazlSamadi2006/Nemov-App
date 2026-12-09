@@ -1,5 +1,7 @@
-from PyQt6.QtGui import QPixmap, QPainter, QPainterPath, QPen, QColor
-from PyQt6.QtCore import Qt, QRectF
+from collections import OrderedDict
+import os
+from PyQt6.QtGui import QPixmap, QPainter, QPainterPath, QPen, QColor, QImageReader
+from PyQt6.QtCore import Qt, QRectF, QSize
 
 def get_circular_pixmap(source_pixmap: QPixmap, size: int, border_color: str = "#8B0000", border_width: int = 3) -> QPixmap:
     """
@@ -94,7 +96,7 @@ def resolve_image_path(path_str: str) -> str:
     if local_app_data:
         installed_nemov = Path(local_app_data) / "Programs" / "Nemov" / "data"
         candidate_dirs.append(installed_nemov / "branding")
-        installed_data = Path(local_app_data) / "Programs" / "YaldaGym" / "data" / "uploads"
+        installed_data = installed_nemov / "uploads"
         candidate_dirs.append(installed_data / "exercise-media")
         candidate_dirs.append(installed_data / "profile-photos")
         candidate_dirs.append(installed_data)
@@ -111,6 +113,76 @@ def resolve_image_path(path_str: str) -> str:
             pass
 
     return None
+
+
+_CIRCULAR_AVATAR_CACHE: OrderedDict = OrderedDict()
+_CIRCULAR_AVATAR_CACHE_MAX = 256
+
+
+def clear_circular_avatar_cache() -> None:
+    """Clears the in-memory circular avatar pixmap cache."""
+    _CIRCULAR_AVATAR_CACHE.clear()
+
+
+def get_cached_circular_avatar(
+    path_str: str,
+    size: int = 34,
+    border_color: str = "#8B0000",
+    border_width: int = 2,
+):
+    """
+    Resolves, decodes at scaled thumbnail resolution (via QImageReader), clips into
+    a circular QPixmap, and caches the result by resolved path, mtime, size, and style.
+    Returns (resolved_path, circular_pixmap_or_None).
+    """
+    if not path_str or not str(path_str).strip():
+        return (None, None)
+
+    resolved = resolve_image_path(path_str)
+    if not resolved:
+        return (None, None)
+
+    try:
+        st = os.stat(resolved)
+    except OSError:
+        return (None, None)
+
+    target_size = int(size)
+    b_color = str(border_color or "")
+    b_width = int(border_width)
+    cache_key = (resolved, st.st_mtime_ns, st.st_size, target_size, b_color, b_width)
+
+    cached = _CIRCULAR_AVATAR_CACHE.get(cache_key)
+    if cached is not None:
+        _CIRCULAR_AVATAR_CACHE.move_to_end(cache_key)
+        return (resolved, cached)
+
+    reader = QImageReader(resolved)
+    reader.setAutoTransform(True)
+    orig_size = reader.size()
+    if orig_size.isValid() and orig_size.width() > 0 and orig_size.height() > 0:
+        min_dim = min(orig_size.width(), orig_size.height())
+        target_min = max(target_size * 2, 64)
+        if min_dim > target_min:
+            scale = target_min / float(min_dim)
+            scaled_w = max(target_size, int(round(orig_size.width() * scale)))
+            scaled_h = max(target_size, int(round(orig_size.height() * scale)))
+            reader.setScaledSize(QSize(scaled_w, scaled_h))
+
+    img = reader.read()
+    pix = QPixmap.fromImage(img) if not img.isNull() else QPixmap(resolved)
+    if pix.isNull():
+        return (resolved, None)
+
+    circ_pix = get_circular_pixmap(pix, target_size, border_color=b_color, border_width=b_width)
+    if circ_pix.isNull():
+        return (resolved, None)
+
+    _CIRCULAR_AVATAR_CACHE[cache_key] = circ_pix
+    while len(_CIRCULAR_AVATAR_CACHE) > _CIRCULAR_AVATAR_CACHE_MAX:
+        _CIRCULAR_AVATAR_CACHE.popitem(last=False)
+
+    return (resolved, circ_pix)
 
 
 def extract_video_thumbnail(video_path: str, output_thumb_path: str = None) -> str:

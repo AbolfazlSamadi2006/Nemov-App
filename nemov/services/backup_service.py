@@ -119,7 +119,6 @@ def create_local_backup() -> Path:
         try:
             config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
             _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "nemov.db")
-            _atomic_sqlite_backup(config.DB_PATH, config.APPDATA_DATA_DIR / "yalda.db")
         except Exception as e:
             print(f"Error syncing to AppData: {e}")
 
@@ -226,13 +225,14 @@ def replace_local_database_safely(src_db_path: Path) -> bool:
     try:
         config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
         main_resolved = config.DB_PATH.resolve()
-        for mirror_name in ("nemov.db", "yalda.db"):
-            mirror_p = config.APPDATA_DATA_DIR / mirror_name
-            try:
-                if mirror_p.resolve() == main_resolved:
-                    continue
-            except Exception:
-                pass
+        mirror_p = config.APPDATA_DATA_DIR / "nemov.db"
+        should_mirror = True
+        try:
+            if mirror_p.resolve() == main_resolved:
+                should_mirror = False
+        except Exception:
+            pass
+        if should_mirror:
             _remove_wal_sidecars(mirror_p)
             shutil.copy2(config.DB_PATH, mirror_p)
     except Exception:
@@ -256,7 +256,7 @@ def is_internet_connected(timeout: float = 3.0) -> bool:
     # First check cloud backup server or HTTPS
     try:
         req = urllib.request.Request(config.DEFAULT_CLOUD_BACKUP_URL.rstrip("/"), method="HEAD")
-        req.add_header("User-Agent", f"YaldaGymNetCheck/{config.APP_VERSION}")
+        req.add_header("User-Agent", f"NemovNetCheck/{config.APP_VERSION}")
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -286,7 +286,7 @@ def _is_endpoint_or_internet_reachable(server_url: str | None = None, timeout: f
     if server_url:
         try:
             req = urllib.request.Request(f"{server_url.rstrip('/')}/health", method="GET")
-            req.add_header("User-Agent", f"YaldaGymNetCheck/{config.APP_VERSION}")
+            req.add_header("User-Agent", f"NemovNetCheck/{config.APP_VERSION}")
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
@@ -347,7 +347,7 @@ def upload_cloud_backup_detailed(
         db_bytes = tmp_snapshot.read_bytes()
         dev_label = (device_name or socket.gethostname() or "").strip()
 
-        boundary = "----WebKitFormBoundaryYaldaGym" + os.urandom(8).hex()
+        boundary = "----WebKitFormBoundaryNemov" + os.urandom(8).hex()
         body = bytearray()
         for fname, fval in (
             ("phone", trainer_phone),
@@ -373,7 +373,7 @@ def upload_cloud_backup_detailed(
         req = urllib.request.Request(upload_endpoint, data=bytes(body), method="POST")
         req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
         req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-        req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
+        req.add_header("User-Agent", f"NemovDesktop/{config.APP_VERSION}")
         req.add_header("Connection", "close")
 
         ctx = ssl.create_default_context()
@@ -482,7 +482,7 @@ def download_cloud_backup_to_file(
         try:
             req = urllib.request.Request(download_endpoint, method="GET")
             req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-            req.add_header("User-Agent", f"YaldaGymDesktop/{config.APP_VERSION}")
+            req.add_header("User-Agent", f"NemovDesktop/{config.APP_VERSION}")
             req.add_header("Connection", "close")
 
             ctx = ssl.create_default_context()
@@ -593,7 +593,7 @@ class BackupService:
         now = datetime.now()
         shamsi_date = gregorian_to_shamsi(now.date()).replace("/", "-")
         time_str = now.strftime("%H-%M-%S")
-        default_filename = f"yalda_backup_{shamsi_date}_{time_str}.zip"
+        default_filename = f"nemov_backup_{shamsi_date}_{time_str}.zip"
 
         if target_filepath:
             p = Path(target_filepath)
@@ -611,7 +611,7 @@ class BackupService:
 
         with zipfile.ZipFile(filepath, "w", zipfile.ZIP_DEFLATED) as zipf:
             if config.DB_PATH.exists():
-                zipf.write(config.DB_PATH, arcname="yalda.db")
+                zipf.write(config.DB_PATH, arcname="nemov.db")
             if config.UPLOADS_DIR.exists():
                 for root, _, files in os.walk(config.UPLOADS_DIR):
                     for file in files:
@@ -642,7 +642,7 @@ class BackupService:
         now = datetime.now()
         shamsi_date = gregorian_to_shamsi(now.date()).replace("/", "-")
         time_str = now.strftime("%H-%M-%S")
-        filename = f"yalda_cloud_backup_{shamsi_date}_{time_str}.db"
+        filename = f"nemov_cloud_backup_{shamsi_date}_{time_str}.db"
         shamsi_display = f"{gregorian_to_shamsi(now.date())} {now.strftime('%H:%M:%S')}"
         size_mb = 0.0
         if config.DB_PATH.exists():
@@ -690,11 +690,6 @@ class BackupService:
                 config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
                 _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
                 shutil.copy2(filepath, config.APPDATA_DATA_DIR / "nemov.db")
-                try:
-                    _remove_wal_sidecars(config.APPDATA_DATA_DIR / "yalda.db")
-                    shutil.copy2(filepath, config.APPDATA_DATA_DIR / "yalda.db")
-                except Exception:
-                    pass
             except Exception:
                 pass
 

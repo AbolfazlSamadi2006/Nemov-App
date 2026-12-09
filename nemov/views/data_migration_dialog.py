@@ -10,7 +10,7 @@ import config
 
 class DataMigrationDialog(QDialog):
     """
-    Dialog presented on startup if no existing yalda.db is found.
+    Dialog presented on startup if no existing nemov.db is found.
     Allows user to select previous version's data folder/file or start fresh.
     """
     def __init__(self, parent=None):
@@ -49,7 +49,7 @@ class DataMigrationDialog(QDialog):
         # Description text
         desc_label = QLabel(
             "دیتابیس برنامه‌ای در این پوشه یافت نشد.\n\n"
-            "اگر قبلاً از نرم‌افزار یلدا یا نسخه‌های قبلی نِمُو استفاده می‌کردید و فایل‌های نسخه قبل را در پوشه یا درایو دیگری دارید، "
+            "اگر قبلاً از نسخه‌های قبلی نِمُو استفاده می‌کردید و فایل‌های نسخه قبل را در پوشه یا درایو دیگری دارید، "
             "می‌توانید اطلاعات قبلی خود را فراخوانی کنید تا تمامی داده‌ها و پرونده‌های شاگردان به این نسخه منتقل شوند."
         )
         desc_label.setWordWrap(True)
@@ -59,7 +59,7 @@ class DataMigrationDialog(QDialog):
         card_layout.addStretch()
 
         # Action Buttons
-        self.btn_import = QPushButton("📁 فراخوانی پوشه data یا فایل yalda.db نسخه قبل")
+        self.btn_import = QPushButton("📁 فراخوانی پوشه data یا فایل nemov.db نسخه قبل")
         self.btn_import.setObjectName("primary_button")
         self.btn_import.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_import.clicked.connect(self._on_import_clicked)
@@ -80,7 +80,7 @@ class DataMigrationDialog(QDialog):
         msg.setWindowTitle("انتخاب روش فراخوانی")
         msg.setText("نحوه فراخوانی اطلاعات نسخه قبل را انتخاب کنید:")
         btn_folder = msg.addButton("انتخاب پوشه (data یا پوشه نسخه قبل)", QMessageBox.ButtonRole.AcceptRole)
-        btn_file = msg.addButton("انتخاب مستقیم فایل yalda.db", QMessageBox.ButtonRole.ActionRole)
+        btn_file = msg.addButton("انتخاب مستقیم فایل nemov.db", QMessageBox.ButtonRole.ActionRole)
         msg.addButton("انصراف", QMessageBox.ButtonRole.RejectRole)
         msg.exec()
 
@@ -93,7 +93,7 @@ class DataMigrationDialog(QDialog):
                 self._import_from_directory(Path(selected_dir))
         elif clicked == btn_file:
             selected_file, _ = QFileDialog.getOpenFileName(
-                self, "انتخاب فایل yalda.db نسخه قبل", "", "SQLite Database (*.db);;All Files (*)"
+                self, "انتخاب فایل nemov.db نسخه قبل", "", "SQLite Database (*.db);;All Files (*)"
             )
             if selected_file:
                 self._import_from_file(Path(selected_file))
@@ -104,11 +104,11 @@ class DataMigrationDialog(QDialog):
         if (src_path / "data").exists():
             data_dir = src_path / "data"
 
-        db_file = data_dir / "yalda.db"
+        db_file = data_dir / "nemov.db"
         if not db_file.exists():
             QMessageBox.warning(
                 self, "خطا در یافتن دیتابیس",
-                f"فایل yalda.db در پوشه انتخاب‌شده ({data_dir.name}) یافت نشد.\nلطفاً پوشه صحیح را انتخاب کنید."
+                f"فایل nemov.db در پوشه انتخاب‌شده ({data_dir.name}) یافت نشد.\nلطفاً پوشه صحیح را انتخاب کنید."
             )
             return
 

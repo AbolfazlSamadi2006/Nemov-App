@@ -4,7 +4,7 @@ import threading
 from datetime import datetime
 import config
 from nemov.utils.logger import setup_logging, log_critical, log_error, log_info
-from nemov.app import NemovApplication, YaldaApplication
+from nemov.app import NemovApplication
 
 def exception_hook(exctype, value, tb):
     error_msg = "".join(traceback.format_exception(exctype, value, tb))
@@ -43,7 +43,7 @@ def main():
     setup_logging()
     sys.excepthook = exception_hook
     threading.excepthook = thread_exception_hook
-    log_info("Starting Nemov Application...")
+    log_info(f"=== Starting Nemov Application ({config.APP_VERSION}) ===")
     app = NemovApplication()
     sys.exit(app.run())
 

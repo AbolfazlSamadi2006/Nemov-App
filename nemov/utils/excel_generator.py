@@ -1,5 +1,5 @@
 """
-Excel Report Generator for Yalda Gym Application.
+Excel Report Generator for Nemov Application.
 Produces presentation-grade, professional .xlsx workbooks with Persian RTL orientation,
 executive KPI summary cards, styled tables, formatted numbers, and unlocked editable cells.
 """

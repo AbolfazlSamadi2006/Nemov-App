@@ -165,7 +165,7 @@ class ExitBackupDialog(QDialog):
         now = datetime.now()
         shamsi_date = gregorian_to_shamsi(now.date()).replace("/", "-")
         time_str = now.strftime("%H-%M-%S")
-        suggested_name = f"Yalda_Backup_{shamsi_date}_{time_str}.db"
+        suggested_name = f"Nemov_Backup_{shamsi_date}_{time_str}.db"
 
         from nemov.utils.export_utils import resolve_gym_export_path
         target_file, gym_folder_name = resolve_gym_export_path(

@@ -6,7 +6,7 @@
 
 2. **Automated Pre-Change Backup (بکاپ‌گیری خودکار قبل از هر تغییر)**:
    - Always run the backup script before making code changes:
-     `.\venv\Scripts\python.exe C:\Users\user\.gemini\config\skills\isolated-changes\scripts\create_backup.py -p . -a YaldaGym -t <change_tag>`
+     `.\venv\Scripts\python.exe C:\Users\user\.gemini\config\skills\isolated-changes\scripts\create_backup.py -p . -a Nemov -t <change_tag>`
    - Backups reside in: `C:\Users\user\.gemini\antigravity\project_backups`
 
 3. **Pre-Existing / Unrelated Errors Policy**:

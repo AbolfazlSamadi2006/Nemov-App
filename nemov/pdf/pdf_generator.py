@@ -202,7 +202,7 @@ class PDFGenerator:
         page_h = doc.height + doc.topMargin + doc.bottomMargin
         page_diag = math.hypot(page_w, page_h)
 
-        # Retrieve dynamic club name from branding settings with Yalda fallback
+        # Retrieve dynamic club name from branding settings with Nemov fallback
         raw_club_name = ""
         try:
             from nemov.services.branding_service import BrandingService
@@ -264,7 +264,7 @@ class PDFGenerator:
         canvas_obj.setFont(FONT_NAME, 8)
         
         # Address on RIGHT
-        gym_address = getattr(config, 'GYM_ADDRESS', 'باشگاه بدنسازی یلدا | مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳')
+        gym_address = getattr(config, 'GYM_ADDRESS', 'نرم‌افزار مدیریت ورزشی نِمو')
         canvas_obj.drawRightString(doc.width + doc.leftMargin, 16, reshape_text(gym_address))
 
         # Print Date on LEFT
@@ -763,7 +763,7 @@ class PDFGenerator:
     @staticmethod
     def generate_financial_pdf(output_filepath: str = None, summary: dict = None, transactions: list = None, filter_info: dict = None, output_path: str = None, **kwargs):
         """
-        Generates an official A4 Landscape Financial Statement PDF for Nemov / Yalda Gym.
+        Generates an official A4 Landscape Financial Statement PDF for Nemov.
         Supports both output_filepath and output_path keyword arguments.
         """
         setup_fonts()

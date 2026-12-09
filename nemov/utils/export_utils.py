@@ -184,11 +184,11 @@ def resolve_gym_export_path(
     file_filter: str = "PDF Files (*.pdf)"
 ):
     """
-    Resolves or creates a dedicated 'باشگاه یلدا' directory for gym-wide exports
+    Resolves or creates a dedicated 'خروجی‌های نِمُو (Nemov)' directory for gym-wide exports
     (Financial Excel, Financial PDF, Workout/Nutrition Templates, Local Backups).
-    1. Checks if 'باشگاه یلدا' already exists in the path selected by the trainer (or uses the remembered gym folder).
+    1. Checks if GYM_FOLDER_NAME already exists in the path selected by the trainer (or uses the remembered gym folder).
     2. If it exists, saves directly inside that folder.
-    3. If it does not exist, creates 'باشگاه یلدا' in the chosen directory and remembers it for all future exports.
+    3. If it does not exist, creates GYM_FOLDER_NAME in the chosen directory and remembers it for all future exports.
 
     Returns:
         (final_filepath, GYM_FOLDER_NAME) or (None, None) if cancelled.

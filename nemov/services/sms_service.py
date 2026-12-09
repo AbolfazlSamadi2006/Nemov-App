@@ -141,7 +141,7 @@ class SmsService:
         try:
             req = urllib.request.Request(url, method="GET")
             req.add_header("X-API-Key", cls._get_api_key())
-            req.add_header("User-Agent", "YaldaGymApp-Client/3.2")
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
 
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -220,7 +220,7 @@ class SmsService:
             req = urllib.request.Request(url, data=req_data, method="POST")
             req.add_header("Content-Type", "application/json; charset=utf-8")
             req.add_header("X-API-Key", cls._get_api_key())
-            req.add_header("User-Agent", "YaldaGymApp-Client/3.1")
+            req.add_header("User-Agent", "NemovApp-Client/3.1")
 
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -257,7 +257,7 @@ class SmsService:
         try:
             req = urllib.request.Request(url, method="GET")
             req.add_header("X-API-Key", cls._get_api_key())
-            req.add_header("User-Agent", "YaldaGymApp-Client/3.2")
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 return data.get("logs", [])

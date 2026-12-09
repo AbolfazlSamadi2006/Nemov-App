@@ -941,8 +941,9 @@ class HealthRecordView(QWidget):
                             zip_file.write(fpath, arcname=zip_internal_name)
                     doc_idx += 1
 
+                from nemov.services.branding_service import BrandingService
                 lines.append("-" * 60)
-                lines.append("باشگاه بدنسازی یلدا | مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳")
+                lines.append(BrandingService.get_active_club_name() or "نرم‌افزار مدیریت ورزشی نِمُو")
                 lines.append("=" * 60)
 
                 txt_content = "\n".join(lines)

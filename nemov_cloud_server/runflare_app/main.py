@@ -31,15 +31,12 @@ BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
 
 PRIMARY_SECRET_API_KEY = os.environ.get("NEMOV_API_KEY", "nemov_cloud_security")
-LEGACY_SECRET_API_KEY = os.environ.get("YALDA_API_KEY", "yalda_cloud_sec_2006_gym")
-VALID_API_KEYS = {PRIMARY_SECRET_API_KEY, LEGACY_SECRET_API_KEY, "nemov_cloud_security", "yalda_cloud_sec_2006_gym"}
+VALID_API_KEYS = {PRIMARY_SECRET_API_KEY, "nemov_cloud_security"}
 
 ADMIN_USER = os.environ.get("ADMIN_USER", "Abolfazl")
 ADMIN_PASS = os.environ.get("ADMIN_PASS", "Abolfazl2006")
 AUTH_COOKIE_NAME = "nemov_admin_session"
-LEGACY_AUTH_COOKIE_NAME = "yalda_admin_session"
 AUTH_SECRET_TOKEN = os.environ.get("SESSION_SECRET", "nemov_auth_token_secret_2006_gym")
-LEGACY_AUTH_SECRET_TOKEN = "yalda_auth_token_secret_2006_gym"
 
 SMS_API_KEY = os.environ.get("SMS_API_KEY", "").strip()
 SMS_LINE_NUMBER = os.environ.get("SMS_LINE_NUMBER", "").strip()
@@ -91,8 +88,8 @@ def check_api_key(api_key: str | None) -> bool:
 
 
 def is_authenticated(request: Request) -> bool:
-    token = request.cookies.get(AUTH_COOKIE_NAME) or request.cookies.get(LEGACY_AUTH_COOKIE_NAME)
-    return timing_safe_equal(token, AUTH_SECRET_TOKEN) or timing_safe_equal(token, LEGACY_AUTH_SECRET_TOKEN)
+    token = request.cookies.get(AUTH_COOKIE_NAME)
+    return timing_safe_equal(token, AUTH_SECRET_TOKEN)
 
 
 def is_admin_subdomain(hostname: str) -> bool:
@@ -302,7 +299,6 @@ def logout(request: Request):
     dest = "/" if is_admin_subdomain(request.url.hostname) else "/login"
     resp = RedirectResponse(url=dest, status_code=302)
     resp.delete_cookie(AUTH_COOKIE_NAME, path="/")
-    resp.delete_cookie(LEGACY_AUTH_COOKIE_NAME, path="/")
     return resp
 
 

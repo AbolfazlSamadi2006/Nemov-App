@@ -507,7 +507,7 @@ class BackupView(QWidget):
 
         self.lbl_club_name = QLabel("نام مجموعه ورزشی:")
         self.txt_club_name = QLineEdit()
-        self.txt_club_name.setPlaceholderText("مثال: باشگاه بدنسازی یلدا (پیش‌فرض: نرم‌افزار مدیریت ورزشی نِمُو)")
+        self.txt_club_name.setPlaceholderText("مثال: باشگاه ورزشی نِمو (پیش‌فرض: نرم‌افزار مدیریت ورزشی نِمُو)")
         self.txt_club_name.setFixedHeight(34)
 
         self.lbl_club_phone = QLabel("شماره تماس باشگاه:")
@@ -2509,7 +2509,7 @@ class BackupView(QWidget):
             now = datetime.now()
             shamsi_date = gregorian_to_shamsi(now.date()).replace("/", "-")
             time_str = now.strftime("%H-%M-%S")
-            default_filename = f"yalda_backup_{shamsi_date}_{time_str}.zip"
+            default_filename = f"nemov_backup_{shamsi_date}_{time_str}.zip"
 
             from nemov.utils.export_utils import resolve_gym_export_path
             chosen_file, gym_folder_name = resolve_gym_export_path(
@@ -2702,7 +2702,7 @@ class BackupView(QWidget):
             self,
             "انتخاب فایل پشتیبان",
             "",
-            "فایل‌های پشتیبان (*.db *.zip *.yalda_bak);;پایگاه‌داده SQLite (*.db);;فایل فشرده (*.zip)"
+            "فایل‌های پشتیبان (*.db *.zip *.nemov_bak);;پایگاه‌داده SQLite (*.db);;فایل فشرده (*.zip)"
         )
         if filepath:
             self.restore_backup(filepath)

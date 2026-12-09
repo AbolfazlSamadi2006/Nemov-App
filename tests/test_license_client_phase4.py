@@ -427,7 +427,7 @@ class LicenseClientPhase4Test(unittest.TestCase):
                 "switches_used_this_month": 1,
                 "switches_limit_per_month": 5,
                 "active_devices": [
-                    {"id": 1, "device_name": "لپ‌تاپ باشگاه یلدا", "os_info": "Windows 11"},
+                    {"id": 1, "device_name": "لپ‌تاپ باشگاه نِمو", "os_info": "Windows 11"},
                     {"id": 2, "device_name": "لپ‌تاپ منزل", "os_info": "Windows 10"},
                 ],
             },

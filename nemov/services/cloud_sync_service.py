@@ -202,7 +202,7 @@ def _try_direct_presigned_upload(
             json_data={"filename": filename, "content_type": content_type, "is_image": is_image},
             headers={
                 "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
-                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+                "User-Agent": f"NemovDesktop/{config.APP_VERSION}",
             },
             timeout=20,
         )
@@ -278,7 +278,7 @@ def _upload_media_bytes_with_fallback(
     headers = {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
-        "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+        "User-Agent": f"NemovDesktop/{config.APP_VERSION}",
     }
     folder = "image" if is_image else "video"
     last_exc = None
@@ -531,7 +531,7 @@ def resolve_exercise_media_path(media_path: str) -> str | None:
     ]
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
-        candidate_dirs.append(Path(local_app_data) / "Programs" / "YaldaGym" / "data" / "uploads" / "exercise-media")
+        candidate_dirs.append(Path(local_app_data) / "Programs" / "Nemov" / "data" / "uploads" / "exercise-media")
 
     for d in candidate_dirs:
         try:
@@ -732,7 +732,7 @@ def check_internet_connection(timeout: float = 3.0) -> bool:
     for url in test_urls:
         try:
             req = urllib.request.Request(url, method="HEAD")
-            req.add_header("User-Agent", f"YaldaGymNetCheck/{config.APP_VERSION}")
+            req.add_header("User-Agent", f"NemovNetCheck/{config.APP_VERSION}")
             with urllib.request.urlopen(req, timeout=timeout, context=ctx):
                 return True
         except urllib.error.HTTPError:
@@ -861,7 +861,7 @@ def get_cloud_backup_meta(trainer_phone: str, server_url: str = None, timeout: f
             f"{base_url}/api/backup/meta/{cp}",
             headers={
                 "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
-                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+                "User-Agent": f"NemovDesktop/{config.APP_VERSION}",
                 "Accept": "application/json",
             },
             timeout=timeout,
@@ -900,7 +900,7 @@ def list_cloud_backup_history(
             f"{base_url}/api/backup/history/{cp}",
             headers={
                 "X-API-Key": config.CLOUD_BACKUP_SECRET_KEY,
-                "User-Agent": f"YaldaGymDesktop/{config.APP_VERSION}",
+                "User-Agent": f"NemovDesktop/{config.APP_VERSION}",
                 "Accept": "application/json",
             },
             timeout=timeout,

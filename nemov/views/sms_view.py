@@ -304,27 +304,27 @@ class SmsView(QWidget):
         state = getattr(self, "_balance_state", "loading")
         if hasattr(self, "lbl_b_caption"):
             _, b_fg, _, _ = ThemeManager.get_tone_colors("blue", pal)
-            self.lbl_b_caption.setStyleSheet(f"font-size: 11px; color: {b_fg}; background: transparent; border: none;")
+            self.lbl_b_caption.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {b_fg}; background: transparent; border: none;")
 
         if state == "positive":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("emerald", pal)
             self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 17px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "zero_wait":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("amber", pal)
             self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "zero_expired":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("rose", pal)
             self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "offline":
             self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 8px; }}")
             self.lbl_balance_val.setStyleSheet(f"font-size: 13px; color: {pal.text_muted}; background: transparent; border: none;")
         else:
             _, b_fg, _, _ = ThemeManager.get_tone_colors("blue", pal)
             self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 17px; font-weight: bold; color: {b_fg}; background: transparent; border: none;")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {b_fg}; background: transparent; border: none;")
 
     def _apply_theme_style(self):
         pal = ThemeManager.get_current_palette()
@@ -348,10 +348,30 @@ class SmsView(QWidget):
                 border: 1px solid {pal.border_light};
             }}
         """
+        refresh_btn_qss = f"""
+            QPushButton {{
+                background-color: {pal.btn_sec_bg};
+                color: {pal.btn_sec_text};
+                border: 1px solid {pal.btn_sec_border};
+                border-radius: 8px;
+                padding: 0px 14px;
+                font-size: 12px;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: {pal.btn_sec_hover};
+                color: {pal.text_primary};
+            }}
+            QPushButton:disabled {{
+                background-color: {pal.bg_surface};
+                color: {pal.text_muted};
+                border: 1px solid {pal.border_light};
+            }}
+        """
         if hasattr(self, "card_balance"):
             self._apply_balance_card_style(pal)
         if hasattr(self, "btn_refresh_bal"):
-            self.btn_refresh_bal.setStyleSheet(sec_btn_qss)
+            self.btn_refresh_bal.setStyleSheet(refresh_btn_qss)
         if hasattr(self, "btn_refresh_history"):
             self.btn_refresh_history.setStyleSheet(sec_btn_qss)
         if hasattr(self, "btn_run_check_now"):
@@ -681,38 +701,40 @@ class SmsView(QWidget):
 
         # Wallet Info
         wallet_box = QHBoxLayout()
-        wallet_box.setSpacing(10)
+        wallet_box.setSpacing(8)
 
         self.card_balance = QFrame()
         self.card_balance.setObjectName("cardBalance")
-        cb_layout = QVBoxLayout(self.card_balance)
-        cb_layout.setContentsMargins(12, 5, 12, 5)
-        cb_layout.setSpacing(1)
-        self.lbl_b_caption = QLabel("اعتبار پیامک باقیمانده")
+        self.card_balance.setFixedHeight(38)
+        cb_layout = QHBoxLayout(self.card_balance)
+        cb_layout.setContentsMargins(14, 0, 14, 0)
+        cb_layout.setSpacing(6)
+        cb_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_b_caption = QLabel("اعتبار پیامک باقیمانده:")
         self.lbl_balance_val = QLabel("در حال دریافت...")
-        cb_layout.addWidget(self.lbl_b_caption)
-        cb_layout.addWidget(self.lbl_balance_val)
-        wallet_box.addWidget(self.card_balance)
+        cb_layout.addWidget(self.lbl_b_caption, 0, Qt.AlignmentFlag.AlignVCenter)
+        cb_layout.addWidget(self.lbl_balance_val, 0, Qt.AlignmentFlag.AlignVCenter)
+        wallet_box.addWidget(self.card_balance, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # Refresh & Recharge Buttons (side-by-side horizontally for compact header)
+        # Refresh & Recharge Buttons (side-by-side horizontally with uniform height)
         btn_box = QHBoxLayout()
         btn_box.setSpacing(8)
 
         self.btn_refresh_bal = QPushButton("🔄 به‌روزرسانی موجودی")
-        self.btn_refresh_bal.setFixedHeight(34)
+        self.btn_refresh_bal.setFixedHeight(38)
         self.btn_refresh_bal.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_bal.clicked.connect(self.refresh_balance)
 
         self.btn_buy_pkg = QPushButton("⚡ شارژ بسته پیامکی")
-        self.btn_buy_pkg.setFixedHeight(34)
+        self.btn_buy_pkg.setFixedHeight(38)
         self.btn_buy_pkg.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_buy_pkg.setStyleSheet("""
             QPushButton {
                 background-color: #059669;
                 color: #FFFFFF;
                 border: none;
-                border-radius: 6px;
-                padding: 4px 12px;
+                border-radius: 8px;
+                padding: 0px 14px;
                 font-size: 12px;
                 font-weight: bold;
             }

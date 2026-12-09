@@ -20,11 +20,11 @@ class HardwareSecurity:
     _cached_hwid: Optional[str] = None
 
     # Secret salt keys for hardware-bound hashing
-    _HW_SALT = b"Yalda_Gym_Master_HW_Salt_2006_Abolfazl"
-    _ACTIVATION_SALT = b"Yalda_Gym_Master_Activation_Key_2006_Admin_Abolfazl"
+    _HW_SALT = b"Nemov_Master_HW_Salt_2006_Abolfazl"
+    _ACTIVATION_SALT = b"Nemov_Master_Activation_Key_2006_Admin_Abolfazl"
 
-    REGISTRY_APP_KEYS = [r"Software\Nemov", r"Software\YaldaGym"]
-    APPDATA_FOLDERS = ["Nemov", "YaldaGym"]
+    REGISTRY_APP_KEYS = [r"Software\Nemov"]
+    APPDATA_FOLDERS = ["Nemov"]
 
     @classmethod
     def _run_cmd_silent(cls, cmd_list, timeout=10) -> str:
@@ -271,14 +271,14 @@ class HardwareSecurity:
         """
         Generates deterministic 16-character cryptographic machine HWID
         bound strictly to Motherboard Serial and CPU Processor ID.
-        Format: YALDA-XXXX-XXXX-XXXX-XXXX
+        Format: NEMOV-XXXX-XXXX-XXXX-XXXX
         """
         if cls._cached_hwid:
             return cls._cached_hwid
 
         # Check Hardware Anchor cache for instantaneous startup
         _, _, cached_hwid = cls._get_cached_hardware_anchor()
-        if cached_hwid and cached_hwid.startswith("YALDA-"):
+        if cached_hwid and cached_hwid.startswith("NEMOV-"):
             cls._cached_hwid = cached_hwid
             return cached_hwid
 
@@ -287,7 +287,7 @@ class HardwareSecurity:
         raw = f"MB:{mb}|CPU:{cpu}"
 
         h = hmac.new(cls._HW_SALT, raw.encode("utf-8"), hashlib.sha256).hexdigest().upper()
-        hwid = f"YALDA-{h[0:4]}-{h[4:8]}-{h[8:12]}-{h[12:16]}"
+        hwid = f"NEMOV-{h[0:4]}-{h[4:8]}-{h[8:12]}-{h[12:16]}"
         cls._cached_hwid = hwid
         cls._save_hardware_anchor_to_registry(mb=mb, cpu=cpu, hwid=hwid)
         return hwid
@@ -345,7 +345,7 @@ class HardwareSecurity:
 
     @classmethod
     def _get_persistent_license_file_paths(cls) -> List[Path]:
-        """Returns the machine-persistent license file paths in AppData (both Nemov and YaldaGym)."""
+        """Returns the machine-persistent license file paths in AppData (Nemov)."""
         paths = []
         base_appdata = Path(os.environ.get("APPDATA", Path.home()))
         for folder_name in cls.APPDATA_FOLDERS:
@@ -366,7 +366,7 @@ class HardwareSecurity:
     @classmethod
     def save_machine_license_persistent(cls, hwid: str, signature: str):
         """
-        Persists activation signature to both AppData files and Windows Registry across Nemov & YaldaGym.
+        Persists activation signature to both AppData files and Windows Registry under Nemov.
         Ensures that when an installer/update extracts a fresh database or overwrites files,
         or when the PC is rebooted/shut down, the machine remains permanently activated.
         """
@@ -376,14 +376,14 @@ class HardwareSecurity:
         mb = cls._cached_mb_serial or cls.get_motherboard_serial()
         cpu = cls._cached_cpu_id or cls.get_cpu_id()
 
-        # 1. Save to AppData files (Nemov & YaldaGym)
+        # 1. Save to AppData files (Nemov)
         for p in cls._get_persistent_license_file_paths():
             try:
                 p.write_text(f"{clean_hwid}:{clean_sig}:{guid}", encoding="utf-8")
             except Exception:
                 pass
 
-        # 2. Save to Windows Registry (Nemov & YaldaGym)
+        # 2. Save to Windows Registry (Nemov)
         if sys.platform == "win32":
             try:
                 import winreg
@@ -433,7 +433,7 @@ class HardwareSecurity:
     @classmethod
     def get_persistent_machine_signature(cls) -> Optional[str]:
         """Reads persistent activation signature from Windows Registry or AppData files."""
-        # 1. Try Windows Registry (Nemov then YaldaGym)
+        # 1. Try Windows Registry (Nemov)
         if sys.platform == "win32":
             try:
                 import winreg
@@ -448,7 +448,7 @@ class HardwareSecurity:
             except Exception:
                 pass
 
-        # 2. Try AppData files (Nemov then YaldaGym)
+        # 2. Try AppData files (Nemov)
         for p in cls._get_persistent_license_file_paths():
             try:
                 if p.exists():
@@ -465,7 +465,7 @@ class HardwareSecurity:
     @classmethod
     def get_persistent_machine_hwid(cls) -> Optional[str]:
         """Reads persistent activation HWID from Windows Registry or AppData files."""
-        # 1. Try Windows Registry (Nemov then YaldaGym)
+        # 1. Try Windows Registry (Nemov)
         if sys.platform == "win32":
             try:
                 import winreg
@@ -480,7 +480,7 @@ class HardwareSecurity:
             except Exception:
                 pass
 
-        # 2. Try AppData files (Nemov then YaldaGym)
+        # 2. Try AppData files (Nemov)
         for p in cls._get_persistent_license_file_paths():
             try:
                 if p.exists():

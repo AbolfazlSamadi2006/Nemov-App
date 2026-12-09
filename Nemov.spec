@@ -8,7 +8,6 @@ a = Analysis(
     datas=[('resources', 'resources'), ('resources/icons/nemov.ico', '.')] + collect_data_files('imageio_ffmpeg') + collect_data_files('reportlab'),
     hiddenimports=[
         'nemov',
-        'yalda',
         'arabic_reshaper',
         'bidi',
         'bidi.algorithm',
@@ -20,7 +19,7 @@ a = Analysis(
         'openpyxl',
         'requests',
         'cryptography'
-    ] + collect_submodules('reportlab') + collect_submodules('cryptography') + collect_submodules('nemov') + collect_submodules('yalda'),
+    ] + collect_submodules('reportlab') + collect_submodules('cryptography') + collect_submodules('nemov'),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
