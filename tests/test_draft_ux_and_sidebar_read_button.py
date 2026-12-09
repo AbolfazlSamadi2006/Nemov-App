@@ -399,6 +399,129 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             self.assertEqual(DraftService.flush_all_binders(), 0)
             av.close()
 
+    def test_04_open_modal_draft_dialogs_hidden_from_sidebar_until_closed_unfinished(self):
+        from nemov.views.components.sidebar import Sidebar
+        from nemov.views.food_library_dialog import FoodFormDialog
+        from nemov.views.member_form_dialog import MemberFormDialog
+        from nemov.views.workout_library_view import ExerciseFormDialog
+
+        QA_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        with self._service_Isolation_stack():
+            sb = Sidebar()
+            self._widgets_to_dispose.append(sb)
+            sb.resize(230, 760)
+            sb.show()
+            self.app.processEvents()
+
+            # 1. MemberFormDialog: hidden while open & typing, shown only after unfinished close
+            mem_dlg = MemberFormDialog()
+            self._widgets_to_dispose.append(mem_dlg)
+            mem_dlg.show()
+            self.app.processEvents()
+
+            mem_dlg.txt_first_name.setText("علی")
+            mem_dlg.txt_last_name.setText("تستی")
+            mem_dlg.txt_phone.setText("09114444333")
+            mem_id = mem_dlg._draft_binder.draft_id
+            self.assertTrue(mem_dlg._draft_binder.flush_now())
+            self.app.processEvents()
+
+            self.assertIsNotNone(DraftService.get_draft(mem_id))
+            self.assertIn(mem_id, DraftService.get_open_dialog_draft_ids())
+            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertFalse(
+                any(
+                    "علی تستی" in (b.toolTip() or b.text())
+                    for b in sb.notif_items_container.findChildren(QPushButton)
+                )
+            )
+            sb.grab().save(str(QA_OUT_DIR / "sidebar_while_member_dialog_open.png"))
+
+            # Close unfinished via closeEvent (simulates clicking × on window)
+            mem_dlg.close()
+            self.app.processEvents()
+
+            self.assertNotIn(mem_id, DraftService.get_open_dialog_draft_ids())
+            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertTrue(
+                any(
+                    "علی تستی" in (b.toolTip() or b.text())
+                    for b in sb.notif_items_container.findChildren(QPushButton)
+                )
+            )
+            sb.unified_notif_card.grab().save(str(QA_OUT_DIR / "sidebar_after_member_dialog_closed_unfinished.png"))
+
+            # Re-open/resume draft -> hidden again; explicit cancel clears forever
+            saved_mem = DraftService.get_draft(mem_id)
+            self.assertIsNotNone(saved_mem)
+            mem_resumed = MemberFormDialog(draft_data=saved_mem)
+            self._widgets_to_dispose.append(mem_resumed)
+            mem_resumed.show()
+            self.app.processEvents()
+
+            self.assertIn(mem_id, DraftService.get_open_dialog_draft_ids())
+            self.assertFalse(sb.unified_notif_card.isVisible())
+
+            mem_resumed._on_explicit_cancel()
+            self.app.processEvents()
+            self.assertIsNone(DraftService.get_draft(mem_id))
+            self.assertFalse(sb.unified_notif_card.isVisible())
+
+            # 2. FoodFormDialog: hidden while open, revealed on unfinished close
+            food_dlg = FoodFormDialog()
+            self._widgets_to_dispose.append(food_dlg)
+            food_dlg.show()
+            self.app.processEvents()
+            food_dlg.txt_name.setText("سینه مرغ تستی")
+            food_id = food_dlg._draft_binder.draft_id
+            self.assertTrue(food_dlg._draft_binder.flush_now())
+            self.app.processEvents()
+
+            self.assertIn(food_id, DraftService.get_open_dialog_draft_ids())
+            self.assertFalse(sb.unified_notif_card.isVisible())
+
+            food_dlg.close()
+            self.app.processEvents()
+            self.assertNotIn(food_id, DraftService.get_open_dialog_draft_ids())
+            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertTrue(
+                any(
+                    "سینه مرغ تستی" in (b.toolTip() or b.text())
+                    for b in sb.notif_items_container.findChildren(QPushButton)
+                )
+            )
+            DraftService.delete_draft(food_id)
+            self.app.processEvents()
+            self.assertFalse(sb.unified_notif_card.isVisible())
+
+            # 3. ExerciseFormDialog: hidden while open, revealed on unfinished close
+            ex_dlg = ExerciseFormDialog()
+            self._widgets_to_dispose.append(ex_dlg)
+            ex_dlg.show()
+            self.app.processEvents()
+            ex_dlg.txt_name.setText("پرس سینه تستی")
+            ex_id = ex_dlg._draft_binder.draft_id
+            self.assertTrue(ex_dlg._draft_binder.flush_now())
+            self.app.processEvents()
+
+            self.assertIn(ex_id, DraftService.get_open_dialog_draft_ids())
+            self.assertFalse(sb.unified_notif_card.isVisible())
+
+            ex_dlg.close()
+            self.app.processEvents()
+            self.assertNotIn(ex_id, DraftService.get_open_dialog_draft_ids())
+            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertTrue(
+                any(
+                    "پرس سینه تستی" in (b.toolTip() or b.text())
+                    for b in sb.notif_items_container.findChildren(QPushButton)
+                )
+            )
+            DraftService.delete_draft(ex_id)
+            self.app.processEvents()
+            self.assertFalse(sb.unified_notif_card.isVisible())
+            sb.close()
+
 
 if __name__ == "__main__":
     unittest.main()

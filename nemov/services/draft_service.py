@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QTimer, pyqtSignal
 
 import config
 from nemov.auth.authentication import CurrentUser
@@ -236,6 +236,25 @@ class DraftService:
             DraftService.notify_changed()
         return count
 
+    @staticmethod
+    def get_open_dialog_draft_ids() -> set[str]:
+        """Returns draft IDs belonging to currently open/visible QDialog editors."""
+        try:
+            from PyQt6.QtWidgets import QDialog
+        except Exception:
+            return set()
+        ids: set[str] = set()
+        for binder in list(_ACTIVE_BINDERS):
+            try:
+                parent = binder.parent()
+                if isinstance(parent, QDialog) and parent.isVisible() and binder.draft_id:
+                    ids.add(binder.draft_id)
+            except RuntimeError:
+                continue
+            except Exception:
+                continue
+        return ids
+
 
 class DebouncedDraftBinder(QObject):
     """
@@ -272,6 +291,29 @@ class DebouncedDraftBinder(QObject):
         self.timer.timeout.connect(self.flush_now)
 
         _ACTIVE_BINDERS.add(self)
+        self._watching_dialog = False
+        try:
+            from PyQt6.QtWidgets import QDialog
+            if isinstance(parent, QDialog):
+                parent.installEventFilter(self)
+                self._watching_dialog = True
+        except Exception:
+            pass
+
+    def eventFilter(self, obj, event):
+        try:
+            if (
+                self._watching_dialog
+                and obj is self.parent()
+                and event.type() in (QEvent.Type.Show, QEvent.Type.Hide)
+            ):
+                if self._has_saved_file or (
+                    event.type() == QEvent.Type.Hide and DraftService.get_draft(self.draft_id) is not None
+                ):
+                    QTimer.singleShot(0, DraftService.notify_changed)
+        except RuntimeError:
+            pass
+        return super().eventFilter(obj, event)
 
     def has_active_draft(self) -> bool:
         return bool(self._has_saved_file)
