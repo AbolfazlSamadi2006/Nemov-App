@@ -39,8 +39,8 @@ class AccountingView(QWidget):
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(20, 20, 20, 20)
-        main_layout.setSpacing(16)
+        main_layout.setContentsMargins(18, 12, 18, 12)
+        main_layout.setSpacing(14)
 
         # ==========================================
         # ==========================================

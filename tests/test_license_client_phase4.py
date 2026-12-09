@@ -336,13 +336,13 @@ class LicenseClientPhase4Test(unittest.TestCase):
         bar.set_online(False)
         self.assertTrue(bar.isVisible())
         self.assertEqual(bar.current_state, "offline")
-        self.assertIn("آفلاین", bar.lbl_status.text())
+        self.assertIn("اتصال اینترنت برقرار نیست", bar.lbl_status.text())
 
         # Back online -> turns green then auto-hides after timer
         bar.set_online(True)
         self.assertTrue(bar.isVisible())
         self.assertEqual(bar.current_state, "online")
-        self.assertIn("متصل شدید", bar.lbl_status.text())
+        self.assertIn("اتصال اینترنت برقرار شد", bar.lbl_status.text())
 
         deadline = time.time() + 1.0
         while time.time() < deadline and bar.isVisible():
@@ -358,12 +358,12 @@ class LicenseClientPhase4Test(unittest.TestCase):
         qa_dir.mkdir(parents=True, exist_ok=True)
 
         bar = SubscriptionHeaderBar()
-        bar.resize(980, 38)
+        bar.resize(980, 32)
 
         # Capture & assert multiple states
         samples = [
             ("bar_trial.png", {"state": "trial", "plan_title_fa": "طلایی", "star_color": "gold", "days_remaining": 5, "warning_level": "none"}, "۵ روز مانده"),
-            ("bar_bronze_3d.png", {"state": "active", "plan_title_fa": "برنزی", "star_color": "bronze", "days_remaining": 2, "warning_level": "3_days"}, "۲ روز مانده"),
+            ("bar_bronze_3d.png", {"state": "active", "plan_title_fa": "برنزی", "star_color": "bronze", "days_remaining": 2, "warning_level": "3_days"}, "۲ روز تا پایان اشتراک"),
             ("bar_silver_grace.png", {"state": "grace_day", "plan_title_fa": "نقره‌ای", "star_color": "silver", "days_remaining": 0, "grace_hours_remaining": 18, "warning_level": "grace_day"}, "مهلت ارفاقی"),
             ("bar_readonly.png", {"state": "expired_readonly", "plan_title_fa": "نقره‌ای", "star_color": "none", "days_remaining": 0, "warning_level": "expired"}, "تمدید اشتراک"),
         ]
@@ -454,6 +454,9 @@ class LicenseClientPhase4Test(unittest.TestCase):
                 self.assertEqual(win.stack.currentIndex(), 0)
                 self.assertTrue(hasattr(win, "connectivity_bar"))
                 self.assertTrue(hasattr(win, "subscription_bar"))
+                # Active with 20 days remaining keeps top bar hidden and displays status in Sidebar Pattern C chip
+                self.assertTrue(win.subscription_bar.isHidden())
+                self.assertIn("برنزی", win.sidebar.btn_sub_status.text())
                 self.assertIn("برنزی", win.subscription_bar.lbl_status.text())
 
                 # Bronze blocks accounting & sms with upgrade message box
@@ -465,12 +468,14 @@ class LicenseClientPhase4Test(unittest.TestCase):
                     win.switch_page("sms")
                     self.assertEqual(mock_box.call_count, 2)
 
-                # Expired Read-Only allows viewing members/dashboard, blocks workout editor & add_member
+                # Expired Read-Only shows urgent top banner + updates Sidebar chip, blocks workout editor & add_member
                 svc._state["license_token"] = self._sign_synthetic_token(
                     "silver", now - timedelta(days=3), now - timedelta(days=2)
                 )
                 win.refresh_license_status_ui()
-                self.assertIn("فقط خواندنی", win.subscription_bar.lbl_status.text())
+                self.assertFalse(win.subscription_bar.isHidden())
+                self.assertIn("منقضی شده", win.subscription_bar.lbl_status.text())
+                self.assertIn("منقضی", win.sidebar.btn_sub_status.text())
                 self.assertEqual(win.subscription_bar.btn_action.text(), "تمدید اشتراک")
 
                 with patch.object(QMessageBox, "exec", return_value=0) as mock_ro:

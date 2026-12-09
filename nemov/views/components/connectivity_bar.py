@@ -44,7 +44,7 @@ class ConnectivityBar(QFrame):
             self._was_offline = True
             self._state = "offline"
             self.lbl_status.setText(
-                "●  شما آفلاین هستید — تغییرات پس از اتصال مجدد به اینترنت در سرور ذخیره می‌شوند"
+                "●  اتصال اینترنت برقرار نیست! تغییرات شما ذخیره می‌شود و پس از وصل شدن اینترنت همگام‌سازی خواهد شد."
             )
             self.setStyleSheet("""
                 QFrame#connectivity_bar {
@@ -65,7 +65,7 @@ class ConnectivityBar(QFrame):
         if self._was_offline:
             self._was_offline = False
             self._state = "online"
-            self.lbl_status.setText("✓  متصل شدید • آنلاین (در حال همگام‌سازی)")
+            self.lbl_status.setText("✓  اتصال اینترنت برقرار شد — در حال همگام‌سازی اطلاعات...")
             self.setStyleSheet("""
                 QFrame#connectivity_bar {
                     background-color: #14532D;

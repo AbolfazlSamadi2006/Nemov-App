@@ -128,6 +128,9 @@ class Sidebar(QFrame):
     draft_discard_requested = pyqtSignal(str)  # Emits draft_id dismissed via ✕ button
     notifications_marked_read = pyqtSignal()
     collapse_toggled = pyqtSignal(bool)  # True = collapsed, False = expanded
+    subscription_manage_requested = pyqtSignal()
+    subscription_renew_requested = pyqtSignal()
+    subscription_refresh_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -142,8 +145,10 @@ class Sidebar(QFrame):
         self._responsive_tier = None
         self._btn_pad = "11px 16px"
         self._btn_font = "14px"
-        self._sub_font = "11px"
-        self._sub_mb = "6px"
+        self._sub_chip_h = 30
+        self._last_sub_state: dict = {}
+        self._sub_tone: str = "info"
+        self._sub_star_color: str = "none"
 
         self.buttons = {}
         self._nav_meta = {}
@@ -245,20 +250,22 @@ class Sidebar(QFrame):
         layout.setContentsMargins(12, 14, 12, 14)
         layout.setSpacing(6)
 
-        # Brand Header (Expanded Mode: Logo far right -> Title "نِمو" close to logo (~half gap) -> Toggle button far left)
+        # Brand Header (Pattern C):
+        # Row 1: Logo far right -> Title "نِمو" close to logo -> Theme & Toggle controls far left
+        # Row 2: Compact clickable Subscription Status Chip spanning full sidebar header width
         self.expanded_header_widget = QWidget()
         self.expanded_header_widget.setObjectName("sidebarHeaderWidget")
-        header = QHBoxLayout(self.expanded_header_widget)
+        header_vbox = QVBoxLayout(self.expanded_header_widget)
+        header_vbox.setContentsMargins(0, 0, 0, 2)
+        header_vbox.setSpacing(6)
+
+        header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
 
         self.brand_cluster = QWidget()
         self.brand_cluster.setObjectName("sidebarBrandCluster")
-        brand_vbox = QVBoxLayout(self.brand_cluster)
-        brand_vbox.setContentsMargins(0, 0, 0, 0)
-        brand_vbox.setSpacing(3)
-
-        brand_top = QHBoxLayout()
+        brand_top = QHBoxLayout(self.brand_cluster)
         brand_top.setContentsMargins(0, 0, 0, 0)
         brand_top.setSpacing(15)
 
@@ -281,16 +288,9 @@ class Sidebar(QFrame):
         self.title_lbl.setContentsMargins(0, 0, 0, 0)
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
 
-        # In RTL: logo on far right, fixed 15px gap -> title "نِمو" sits close to logo, stretch fills remaining left side
+        # In RTL: logo on far right, fixed 15px gap -> title "نِمو" sits close to logo
         brand_top.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_top.addWidget(self.title_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        brand_top.addStretch(1)
-        brand_vbox.addLayout(brand_top)
-
-        self.sub_lbl = QLabel("نرم‌افزار مدیریت ورزشی")
-        self.sub_lbl.setContentsMargins(0, 0, 0, 0)
-        self.sub_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
-        brand_vbox.addWidget(self.sub_lbl)
 
         self.btn_theme_toggle = QPushButton()
         self.btn_theme_toggle.setObjectName("sidebarThemeToggleBtn")
@@ -316,14 +316,45 @@ class Sidebar(QFrame):
         toggle_slot = QWidget()
         toggle_slot.setObjectName("sidebarToggleSlot")
         toggle_slot_lay = QHBoxLayout(toggle_slot)
-        toggle_slot_lay.setContentsMargins(0, 7, 0, 0)
+        toggle_slot_lay.setContentsMargins(0, 0, 0, 0)
         toggle_slot_lay.setSpacing(4)
-        toggle_slot_lay.addWidget(self.btn_theme_toggle, 0, Qt.AlignmentFlag.AlignTop)
-        toggle_slot_lay.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignTop)
+        toggle_slot_lay.addWidget(self.btn_theme_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        toggle_slot_lay.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        header.addWidget(self.brand_cluster, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(self.brand_cluster, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addStretch(1)
-        header.addWidget(toggle_slot, 0, Qt.AlignmentFlag.AlignTop)
+        header.addWidget(toggle_slot, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_vbox.addLayout(header)
+
+        # Row 2: Pattern C Integrated Subscription Status Chip
+        from nemov.views.components.subscription_header_bar import StarBadgeWidget
+        self.sub_chip_frame = QFrame()
+        self.sub_chip_frame.setObjectName("sidebarSubChip")
+        self.sub_chip_frame.setFixedHeight(30)
+        chip_lay = QHBoxLayout(self.sub_chip_frame)
+        chip_lay.setContentsMargins(7, 2, 5, 2)
+        chip_lay.setSpacing(5)
+
+        self.sub_star_widget = StarBadgeWidget("none", size=14)
+        chip_lay.addWidget(self.sub_star_widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.btn_sub_status = QPushButton("✨ فعال‌سازی اشتراک")
+        self.btn_sub_status.setObjectName("sidebarSubChipBtn")
+        self.btn_sub_status.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sub_status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.btn_sub_status.clicked.connect(self._on_sub_chip_clicked)
+        chip_lay.addWidget(self.btn_sub_status, 1)
+
+        self.btn_sub_refresh = QPushButton()
+        self.btn_sub_refresh.setObjectName("sidebarSubRefreshBtn")
+        self.btn_sub_refresh.setFixedSize(22, 22)
+        self.btn_sub_refresh.setIconSize(QSize(13, 13))
+        self.btn_sub_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sub_refresh.setToolTip("بررسی مجدد وضعیت اشتراک از سرور")
+        self.btn_sub_refresh.clicked.connect(self.subscription_refresh_requested.emit)
+        chip_lay.addWidget(self.btn_sub_refresh, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        header_vbox.addWidget(self.sub_chip_frame)
         layout.addWidget(self.expanded_header_widget)
 
         # Collapsed Header Mode: small centered logo + expand button + compact day/night button below it
@@ -365,9 +396,18 @@ class Sidebar(QFrame):
             lambda pos: self._open_theme_pair_menu(self.btn_collapsed_theme_toggle.mapToGlobal(pos))
         )
 
+        self.btn_collapsed_sub = QPushButton()
+        self.btn_collapsed_sub.setObjectName("sidebarCollapsedSubBtn")
+        self.btn_collapsed_sub.setFixedSize(38, 28)
+        self.btn_collapsed_sub.setIconSize(QSize(16, 16))
+        self.btn_collapsed_sub.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_collapsed_sub.setToolTip("وضعیت اشتراک")
+        self.btn_collapsed_sub.clicked.connect(self._on_sub_chip_clicked)
+
         c_header.addWidget(self.collapsed_logo_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_expand_sidebar, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_collapsed_theme_toggle, 0, Qt.AlignmentFlag.AlignHCenter)
+        c_header.addWidget(self.btn_collapsed_sub, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.collapsed_header_widget)
         self.collapsed_header_widget.setVisible(False)
 
@@ -596,7 +636,9 @@ class Sidebar(QFrame):
 
             # --- 0. Unfinished Draft Work Notifications ---
             try:
-                drafts = DraftService.list_drafts(exclude_draft_ids=getattr(self, "_excluded_draft_ids", set()))
+                excluded_ids = set(getattr(self, "_excluded_draft_ids", set()))
+                excluded_ids.update(DraftService.get_open_dialog_draft_ids())
+                drafts = DraftService.list_drafts(exclude_draft_ids=excluded_ids)
             except Exception:
                 drafts = []
 
@@ -864,8 +906,7 @@ class Sidebar(QFrame):
             margins = (10, 8, 10, 8)
             main_spacing = 4
             nav_spacing = 2
-            sub_font = "10.5px"
-            sub_mb = "2px"
+            sub_chip_h = 27
             btn_pad = "6px 12px"
             btn_font = "12.5px"
             bot_h = 32
@@ -874,8 +915,7 @@ class Sidebar(QFrame):
             margins = (11, 10, 11, 10)
             main_spacing = 5
             nav_spacing = 4
-            sub_font = "11px"
-            sub_mb = "4px"
+            sub_chip_h = 28
             btn_pad = "8px 14px"
             btn_font = "13px"
             bot_h = 34
@@ -884,8 +924,7 @@ class Sidebar(QFrame):
             margins = (12, 14, 12, 14)
             main_spacing = 6
             nav_spacing = 6
-            sub_font = "11px"
-            sub_mb = "6px"
+            sub_chip_h = 30
             btn_pad = "11px 16px"
             btn_font = "14px"
             bot_h = 36
@@ -893,13 +932,14 @@ class Sidebar(QFrame):
         self._responsive_tier = tier
         self._btn_pad = btn_pad
         self._btn_font = btn_font
-        self._sub_font = sub_font
-        self._sub_mb = sub_mb
+        self._sub_chip_h = sub_chip_h
         self._bot_h = bot_h
 
         self._main_layout.setContentsMargins(*margins)
         self._main_layout.setSpacing(main_spacing)
         self.nav_layout.setSpacing(nav_spacing)
+        if hasattr(self, "sub_chip_frame"):
+            self.sub_chip_frame.setFixedHeight(sub_chip_h)
         if hasattr(self, "btn_logout"):
             self.btn_logout.setFixedHeight(bot_h)
             self.btn_dev.setFixedHeight(bot_h)
@@ -1138,15 +1178,13 @@ class Sidebar(QFrame):
                     self.collapsed_logo_lbl.setText("🔥")
                     self.collapsed_logo_lbl.setStyleSheet("font-size: 22px;")
 
-            # 2. Update title & subtitle
+            # 2. Update brand title
             club_info = BrandingService.get_club_info()
             custom_club = (club_info.get("club_name") or "").strip()
             if custom_club:
                 self.title_lbl.setText(custom_club)
-                self.sub_lbl.setText(f"مدیریت ورزشی • {config.APP_NAME}")
             else:
                 self.title_lbl.setText(config.APP_NAME)
-                self.sub_lbl.setText("نرم‌افزار مدیریت ورزشی")
 
             # 3. Synchronize theme color and font-size
             self._apply_theme_style()
@@ -1171,8 +1209,6 @@ class Sidebar(QFrame):
 
         btn_pad = getattr(self, "_btn_pad", "11px 16px")
         btn_font = getattr(self, "_btn_font", "14px")
-        sub_font = getattr(self, "_sub_font", "11px")
-        sub_mb = getattr(self, "_sub_mb", "6px")
         is_c = getattr(self, "_visual_collapsed", False)
         sb_h = self.height() if self.height() > 100 else 760
         nav_align = "center" if is_c else "right"
@@ -1256,7 +1292,7 @@ class Sidebar(QFrame):
                 b.setToolTip(dn_tip)
                 b.setAccessibleName(dn_name)
 
-        # 2. Brand title & Subtitle
+        # 2. Brand title & Pattern C Subscription Chip
         if hasattr(self, "title_lbl"):
             from nemov.services.branding_service import BrandingService
             club_info = BrandingService.get_club_info()
@@ -1267,8 +1303,7 @@ class Sidebar(QFrame):
             else:
                 self.title_lbl.setStyleSheet(f"color: {brand_color}; font-size: 24px; font-weight: bold; background: transparent;")
 
-        if hasattr(self, "sub_lbl"):
-            self.sub_lbl.setStyleSheet(f"color: {palette.text_muted}; font-size: {sub_font}; margin-bottom: {sub_mb}; background: transparent;")
+        self._apply_sub_chip_theme(palette)
 
         # 3. Navigation scroll area scrollbar
         if hasattr(self, "nav_scroll_area"):
@@ -1476,6 +1511,178 @@ class Sidebar(QFrame):
             btn.setProperty("active", (key == current_nav))
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+    def _on_sub_chip_clicked(self):
+        st_name = self._last_sub_state.get("state", "")
+        if st_name in ("expired_readonly", "no_subscription", "unactivated_strict"):
+            self.subscription_renew_requested.emit()
+        else:
+            self.subscription_manage_requested.emit()
+
+    def apply_subscription_state(self, sub_state: dict | None) -> None:
+        """Updates Pattern C header chip and collapsed star button from effective LicenseService state."""
+        from nemov.views.components.subscription_header_bar import _fa_num
+
+        st = dict(sub_state or {})
+        self._last_sub_state = st
+
+        state = st.get("state", "unactivated_soft")
+        plan_title = st.get("plan_title_fa", "")
+        star_color = st.get("star_color", "none")
+        days_rem = int(st.get("days_remaining") or 0)
+        grace_hrs = int(st.get("grace_hours_remaining") or 0)
+        warning = st.get("warning_level", "none")
+        clock_tampered = bool(st.get("clock_tampered", False))
+        phone = st.get("phone", "")
+
+        if state == "developer":
+            label = "توسعه‌دهنده • کامل"
+            tooltip = "حساب توسعه‌دهنده • دسترسی کامل\nبرای مدیریت لایسنس کلیک کنید"
+            tone = "neutral"
+        elif state == "unactivated_soft":
+            label = "✨ فعال‌سازی اشتراک"
+            tooltip = "نسخه آماده فعال‌سازی • ۵ روز تست رایگان سطح طلایی\nبرای فعال‌سازی کلیک کنید"
+            tone = "info"
+        elif state == "trial":
+            label = f"تست طلایی • {_fa_num(days_rem)} روز"
+            tooltip = f"دوره تست رایگان سطح طلایی ({_fa_num(days_rem)} روز باقی‌مانده)\nبرای مدیریت یا خرید اشتراک کلیک کنید"
+            tone = "danger" if days_rem <= 2 else ("warn" if days_rem <= 3 else "ok")
+        elif state == "active":
+            label = f"پلن {plan_title} • {_fa_num(days_rem)} روز"
+            tooltip = f"اشتراک فعال: پلن {plan_title} ({_fa_num(days_rem)} روز باقی‌مانده)"
+            if phone:
+                tooltip += f"\nشماره حساب: {_fa_num(phone)}"
+            tooltip += "\nبرای مشاهده جزئیات یا تمدید کلیک کنید"
+            tone = "danger" if (warning == "3_days" or days_rem <= 3) else ("warn" if warning == "7_days" else "ok")
+        elif state == "grace_day":
+            label = f"مهلت ارفاقی • {_fa_num(grace_hrs)} ساعت"
+            tooltip = (
+                f"اشتراک «{plan_title}» به پایان رسیده است ({_fa_num(grace_hrs)} ساعت مهلت ارفاقی)\n"
+                "برای تمدید فوری کلیک کنید"
+            )
+            tone = "warn"
+        else:
+            label = "🔒 اشتراک منقضی شده"
+            tooltip = "اشتراک شما منقضی شده است (حالت فقط خواندنی)\nبرای تمدید اشتراک کلیک کنید"
+            tone = "danger"
+
+        if clock_tampered:
+            label = "⚠️ خطای ساعت سیستم"
+            tooltip = "تاریخ و ساعت ویندوز نادرست است! لطفاً ساعت سیستم را تنظیم کنید."
+            tone = "danger"
+
+        self._sub_tone = tone
+        self._sub_star_color = star_color
+
+        if hasattr(self, "sub_star_widget"):
+            self.sub_star_widget.set_star_color(star_color)
+        if hasattr(self, "btn_sub_status"):
+            self.btn_sub_status.setText(label)
+            self.btn_sub_status.setToolTip(tooltip)
+        if hasattr(self, "sub_chip_frame"):
+            self.sub_chip_frame.setToolTip(tooltip)
+        if hasattr(self, "btn_collapsed_sub"):
+            self.btn_collapsed_sub.setToolTip(tooltip)
+
+        self._apply_sub_chip_theme()
+
+    def _apply_sub_chip_theme(self, palette=None) -> None:
+        if palette is None:
+            try:
+                from nemov.utils.theme_manager import ThemeManager
+                palette = ThemeManager.get_current_palette()
+            except Exception:
+                palette = None
+        if not palette or not hasattr(self, "sub_chip_frame"):
+            return
+
+        is_dark = bool(getattr(palette, "is_dark", True))
+        tone = getattr(self, "_sub_tone", "info")
+        if tone == "danger":
+            bg = "#3B0D12" if is_dark else "#FEF2F2"
+            hover_bg = "#4F1219" if is_dark else "#FEE2E2"
+            border = "#DC2626"
+            fg = "#FECACA" if is_dark else "#991B1B"
+            accent_fg = "#F87171" if is_dark else "#DC2626"
+        elif tone == "warn":
+            bg = "#3B1B05" if is_dark else "#FFFBEB"
+            hover_bg = "#4D2508" if is_dark else "#FEF3C7"
+            border = "#D97706"
+            fg = "#FDE68A" if is_dark else "#92400E"
+            accent_fg = "#FBBF24" if is_dark else "#D97706"
+        elif tone == "ok":
+            bg = "#072A16" if is_dark else "#F0FDF4"
+            hover_bg = "#0B3B20" if is_dark else "#DCFCE7"
+            border = "#16A34A" if is_dark else "#22C55E"
+            fg = "#BBF7D0" if is_dark else "#166534"
+            accent_fg = "#4ADE80" if is_dark else "#16A34A"
+        elif tone == "info":
+            bg = "#132248" if is_dark else "#EFF6FF"
+            hover_bg = "#1B3063" if is_dark else "#DBEAFE"
+            border = "#3B82F6" if is_dark else "#2563EB"
+            fg = "#BFDBFE" if is_dark else "#1E40AF"
+            accent_fg = "#60A5FA" if is_dark else "#2563EB"
+        else:
+            bg = palette.bg_card
+            hover_bg = palette.btn_sec_hover
+            border = palette.border
+            fg = palette.text_primary
+            accent_fg = palette.primary_hover if is_dark else palette.primary
+
+        self.sub_chip_frame.setStyleSheet(f"""
+            QFrame#sidebarSubChip {{
+                background-color: {bg};
+                border: 1px solid {border};
+                border-radius: 8px;
+            }}
+            QFrame#sidebarSubChip:hover {{
+                background-color: {hover_bg};
+            }}
+        """)
+        if hasattr(self, "btn_sub_status"):
+            self.btn_sub_status.setStyleSheet(f"""
+                QPushButton#sidebarSubChipBtn {{
+                    background: transparent;
+                    color: {fg};
+                    border: none;
+                    padding: 0px 2px;
+                    font-size: 11px;
+                    font-weight: bold;
+                    text-align: right;
+                }}
+            """)
+        if hasattr(self, "btn_sub_refresh"):
+            from nemov.views.components.subscription_header_bar import SubscriptionHeaderBar
+            self.btn_sub_refresh.setIcon(SubscriptionHeaderBar._build_refresh_icon(fg))
+            self.btn_sub_refresh.setStyleSheet(f"""
+                QPushButton#sidebarSubRefreshBtn {{
+                    background: transparent;
+                    border: none;
+                    border-radius: 5px;
+                    padding: 0px;
+                }}
+                QPushButton#sidebarSubRefreshBtn:hover {{
+                    background-color: {hover_bg};
+                }}
+            """)
+        if hasattr(self, "btn_collapsed_sub"):
+            from nemov.views.components.subscription_header_bar import StarBadgeWidget
+            star_col = getattr(self, "_sub_star_color", "none")
+            self.btn_collapsed_sub.setIcon(
+                StarBadgeWidget.build_star_icon(star_col, fallback_color=accent_fg, size=16)
+            )
+            self.btn_collapsed_sub.setStyleSheet(f"""
+                QPushButton#sidebarCollapsedSubBtn {{
+                    background-color: {bg};
+                    border: 1px solid {border};
+                    border-radius: 7px;
+                    padding: 0px;
+                }}
+                QPushButton#sidebarCollapsedSubBtn:hover {{
+                    background-color: {hover_bg};
+                    border: 1px solid {accent_fg};
+                }}
+            """)
 
     def _on_theme_changed(self, theme_key: str):
         """Immediately re-applies brand logo/title, sidebar styles, and notification cards when theme changes."""

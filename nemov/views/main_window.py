@@ -103,6 +103,9 @@ class MainWindow(QMainWindow):
         self.sidebar.draft_discard_requested.connect(self.discard_unfinished_draft)
         self.sidebar.notifications_marked_read.connect(self._on_sidebar_notifications_marked_read)
         self.sidebar.collapse_toggled.connect(self._on_sidebar_user_toggled)
+        self.sidebar.subscription_manage_requested.connect(self.open_license_account_dialog)
+        self.sidebar.subscription_renew_requested.connect(self.open_renew_checkout_url)
+        self.sidebar.subscription_refresh_requested.connect(self._trigger_license_heartbeat)
         main_layout.addWidget(self.sidebar)
 
         # Stacked Container for Views wrapped with top Connectivity & Subscription Bars
@@ -596,12 +599,14 @@ class MainWindow(QMainWindow):
         webbrowser.open(f"{svc.server_url}/checkout")
 
     def refresh_license_status_ui(self):
-        if not hasattr(self, "subscription_bar") or not self.subscription_bar:
-            return
         try:
             from nemov.services.license_service import LicenseService
             st = LicenseService.get_instance().get_effective_state()
-            self.subscription_bar.apply_state(st)
+            if hasattr(self, "subscription_bar") and self.subscription_bar:
+                self.subscription_bar.apply_state(st)
+                self.subscription_bar.setVisible(SubscriptionHeaderBar.is_urgent_state(st))
+            if hasattr(self, "sidebar") and self.sidebar:
+                self.sidebar.apply_subscription_state(st)
         except Exception:
             pass
 

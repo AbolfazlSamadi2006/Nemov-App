@@ -530,12 +530,16 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             sb.show()
             self._pump()
 
-            # Expanded header: Logo on far right -> Title "نِمو" sits ~15px left of logo -> Toggle button on far left
+            # Expanded header Row 1: Logo far right -> Title "نِمو" sits ~15px left of logo -> Toggle button far left
+            # Expanded header Row 2 (Pattern C): Subscription chip spans full inner header width below logo & title
             logo_left = sb.logo_lbl.mapTo(sb, QPoint(0, 0)).x()
             logo_right = sb.logo_lbl.mapTo(sb, QPoint(sb.logo_lbl.width() - 1, 0)).x()
+            logo_bottom = sb.logo_lbl.mapTo(sb, QPoint(0, sb.logo_lbl.height() - 1)).y()
             title_left = sb.title_lbl.mapTo(sb, QPoint(0, 0)).x()
             title_right = sb.title_lbl.mapTo(sb, QPoint(sb.title_lbl.width() - 1, 0)).x()
-            sub_left = sb.sub_lbl.mapTo(sb, QPoint(0, 0)).x()
+            chip_left = sb.sub_chip_frame.mapTo(sb, QPoint(0, 0)).x()
+            chip_right = sb.sub_chip_frame.mapTo(sb, QPoint(sb.sub_chip_frame.width() - 1, 0)).x()
+            chip_top = sb.sub_chip_frame.mapTo(sb, QPoint(0, 0)).y()
             toggle_left = sb.btn_toggle_sidebar.mapTo(sb, QPoint(0, 0)).x()
             toggle_right = sb.btn_toggle_sidebar.mapTo(sb, QPoint(sb.btn_toggle_sidebar.width() - 1, 0)).x()
 
@@ -543,11 +547,11 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             logo_title_gap = logo_left - title_right
             self.assertGreaterEqual(logo_title_gap, 10)
             self.assertLessEqual(logo_title_gap, 22)
-            self.assertGreaterEqual(title_left, sub_left - 2)
             self.assertLessEqual(toggle_left, 20)
             self.assertLess(toggle_right, title_left)
-            self.assertTrue(bool(sb.sub_lbl.alignment() & Qt.AlignmentFlag.AlignRight))
-            self.assertTrue(bool(sb.sub_lbl.alignment() & Qt.AlignmentFlag.AlignAbsolute))
+            self.assertGreater(chip_top, logo_bottom)
+            self.assertGreaterEqual(chip_left, 8)
+            self.assertLessEqual(chip_right, sb.width() - 8)
 
             sb.grab().save(str(qa_dir / "sidebar_brand_dark_qa.png"))
             ThemeManager.apply_theme("olympic_white", self.app)

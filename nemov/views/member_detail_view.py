@@ -456,8 +456,8 @@ class MemberDetailView(QWidget):
 
     def init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(14)
 
         # Header Title and Actions
         header = QHBoxLayout()

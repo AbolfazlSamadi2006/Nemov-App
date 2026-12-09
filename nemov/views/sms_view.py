@@ -627,24 +627,37 @@ class SmsView(QWidget):
         if hasattr(self, "lbl_h_title"):
             self.lbl_h_title.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {pal.text_primary};")
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._adjust_responsive_phone_size)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "phone_mockup"):
-            if self.height() >= 1050 and self.width() >= 1800:
-                pw, ph = 320, 560
-            else:
-                pw, ph = 280, 490
-            if self.phone_mockup.width() != pw or self.phone_mockup.height() != ph:
-                self.phone_mockup.setFixedSize(pw, ph)
-                if hasattr(self, "btn_send_broadcast"):
-                    self.btn_send_broadcast.setFixedWidth(pw)
-                if hasattr(self, "progress_bar"):
-                    self.progress_bar.setFixedWidth(pw)
+        self._adjust_responsive_phone_size()
+        QTimer.singleShot(0, self._adjust_responsive_phone_size)
+
+    def _adjust_responsive_phone_size(self):
+        if not hasattr(self, "phone_mockup"):
+            return
+        vp = self.tab_broadcast.viewport() if hasattr(self, "tab_broadcast") else None
+        avail_h = vp.height() if (vp and vp.height() > 100) else max(320, self.height() - 150)
+        progress_vis = hasattr(self, "progress_bar") and self.progress_bar.isVisible()
+        # Account for container top/bottom margins (8px), lbl_phone_title (22px),
+        # vertical spacing (12px), send button (40px), optional progress_bar (18px), + buffer (8px)
+        chrome_h = 90 + (18 if progress_vis else 0)
+        ph = max(270, min(560, avail_h - chrome_h))
+        pw = 310 if (self.width() >= 1700 and ph >= 480) else 280
+        if self.phone_mockup.width() != pw or self.phone_mockup.height() != ph:
+            self.phone_mockup.setFixedSize(pw, ph)
+        if hasattr(self, "btn_send_broadcast") and self.btn_send_broadcast.width() != pw:
+            self.btn_send_broadcast.setFixedWidth(pw)
+        if hasattr(self, "progress_bar") and self.progress_bar.width() != pw:
+            self.progress_bar.setFixedWidth(pw)
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(16, 12, 16, 12)
-        main_layout.setSpacing(10)
+        main_layout.setContentsMargins(16, 10, 16, 10)
+        main_layout.setSpacing(8)
 
         # =====================================================================
         # 1. Header & Wallet Status Card
@@ -652,12 +665,12 @@ class SmsView(QWidget):
         header_frame = QFrame()
         header_frame.setObjectName("card")
         header_layout = QHBoxLayout(header_frame)
-        header_layout.setContentsMargins(12, 8, 12, 8)
-        header_layout.setSpacing(16)
+        header_layout.setContentsMargins(14, 8, 14, 8)
+        header_layout.setSpacing(12)
 
         # Title & Description
         title_box = QVBoxLayout()
-        title_box.setSpacing(4)
+        title_box.setSpacing(2)
         lbl_title = QLabel("📱 سامانه هوشمند پیامک و اطلاع‌رسانی باشگاه")
         lbl_title.setObjectName("h1")
         lbl_sub = QLabel("ارسال پیام‌های گروهی، اعلام تعطیلی باشگاه و ارسال خودکار پیام‌های تبریک تولد و شهریه")
@@ -668,28 +681,30 @@ class SmsView(QWidget):
 
         # Wallet Info
         wallet_box = QHBoxLayout()
-        wallet_box.setSpacing(14)
+        wallet_box.setSpacing(10)
 
         self.card_balance = QFrame()
         self.card_balance.setObjectName("cardBalance")
         cb_layout = QVBoxLayout(self.card_balance)
-        cb_layout.setContentsMargins(16, 8, 16, 8)
-        cb_layout.setSpacing(2)
+        cb_layout.setContentsMargins(12, 5, 12, 5)
+        cb_layout.setSpacing(1)
         self.lbl_b_caption = QLabel("اعتبار پیامک باقیمانده")
         self.lbl_balance_val = QLabel("در حال دریافت...")
         cb_layout.addWidget(self.lbl_b_caption)
         cb_layout.addWidget(self.lbl_balance_val)
         wallet_box.addWidget(self.card_balance)
 
-        # Refresh & Recharge Buttons
-        btn_box = QVBoxLayout()
-        btn_box.setSpacing(6)
+        # Refresh & Recharge Buttons (side-by-side horizontally for compact header)
+        btn_box = QHBoxLayout()
+        btn_box.setSpacing(8)
 
         self.btn_refresh_bal = QPushButton("🔄 به‌روزرسانی موجودی")
+        self.btn_refresh_bal.setFixedHeight(34)
         self.btn_refresh_bal.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_bal.clicked.connect(self.refresh_balance)
 
         self.btn_buy_pkg = QPushButton("⚡ شارژ بسته پیامکی")
+        self.btn_buy_pkg.setFixedHeight(34)
         self.btn_buy_pkg.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_buy_pkg.setStyleSheet("""
             QPushButton {
@@ -697,7 +712,7 @@ class SmsView(QWidget):
                 color: #FFFFFF;
                 border: none;
                 border-radius: 6px;
-                padding: 6px 14px;
+                padding: 4px 12px;
                 font-size: 12px;
                 font-weight: bold;
             }
@@ -707,8 +722,8 @@ class SmsView(QWidget):
         """)
         self.btn_buy_pkg.clicked.connect(self.show_recharge_dialog)
 
-        btn_box.addWidget(self.btn_refresh_bal)
-        btn_box.addWidget(self.btn_buy_pkg)
+        btn_box.addWidget(self.btn_refresh_bal, 0, Qt.AlignmentFlag.AlignVCenter)
+        btn_box.addWidget(self.btn_buy_pkg, 0, Qt.AlignmentFlag.AlignVCenter)
         wallet_box.addLayout(btn_box)
 
         header_layout.addLayout(wallet_box)
@@ -746,12 +761,12 @@ class SmsView(QWidget):
         container = QWidget()
         container.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         layout = QHBoxLayout(container)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(14)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(12)
 
         # Right Column: Editor & Members Selection
         right_panel = QVBoxLayout()
-        right_panel.setSpacing(8)
+        right_panel.setSpacing(6)
 
         # 1. Template Selector
         tpl_row = QHBoxLayout()
@@ -768,8 +783,8 @@ class SmsView(QWidget):
         self.dynamic_frame = QFrame()
         self.dynamic_frame.setObjectName("sms_dynamic_card")
         self.dyn_layout = QVBoxLayout(self.dynamic_frame)
-        self.dyn_layout.setContentsMargins(14, 12, 14, 12)
-        self.dyn_layout.setSpacing(8)
+        self.dyn_layout.setContentsMargins(12, 8, 12, 8)
+        self.dyn_layout.setSpacing(6)
 
         # ---------------------------------------------------------------------
         # Panel 1: Holiday
@@ -1010,7 +1025,8 @@ class SmsView(QWidget):
         self.table_members.verticalHeader().setVisible(False)
         self.table_members.verticalHeader().setDefaultSectionSize(52)
         self.table_members.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table_members.setMinimumHeight(250)
+        self.table_members.setMinimumHeight(120)
+        self.table_members.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         right_panel.addWidget(self.table_members, 1)
 
         layout.addLayout(right_panel, 1)
@@ -1019,18 +1035,18 @@ class SmsView(QWidget):
         # Left Column: Smartphone Live Preview Container
         # =====================================================================
         phone_container = QVBoxLayout()
-        phone_container.setSpacing(10)
+        phone_container.setSpacing(6)
         phone_container.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.lbl_phone_title = QLabel("📱 پیش‌نمایش در صفحه گوشی شاگرد:")
-        self.lbl_phone_title.setFixedHeight(24)
+        self.lbl_phone_title.setFixedHeight(22)
         phone_container.addWidget(self.lbl_phone_title)
 
         # Mock Smartphone Frame
         self.phone_mockup = QFrame()
         self.phone_mockup.setObjectName("smsPhoneMockup")
         self.phone_mockup.setFixedWidth(280)
-        self.phone_mockup.setFixedHeight(490)
+        self.phone_mockup.setFixedHeight(360)
         mock_layout = QVBoxLayout(self.phone_mockup)
         mock_layout.setContentsMargins(10, 10, 10, 10)
         mock_layout.setSpacing(8)
@@ -1075,8 +1091,8 @@ class SmsView(QWidget):
         self.btn_send_broadcast.setObjectName("primary_button")
         self.btn_send_broadcast.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_send_broadcast.setFixedWidth(280)
-        self.btn_send_broadcast.setFixedHeight(44)
-        self.btn_send_broadcast.setStyleSheet("padding: 10px 16px; font-size: 13px; font-weight: bold; border-radius: 8px;")
+        self.btn_send_broadcast.setFixedHeight(40)
+        self.btn_send_broadcast.setStyleSheet("padding: 8px 14px; font-size: 13px; font-weight: bold; border-radius: 8px;")
         self.btn_send_broadcast.clicked.connect(self.execute_broadcast_send)
         phone_container.addWidget(self.btn_send_broadcast)
 
@@ -1583,6 +1599,7 @@ class SmsView(QWidget):
 
         self.btn_send_broadcast.setEnabled(False)
         self.progress_bar.setVisible(True)
+        self._adjust_responsive_phone_size()
         self.progress_bar.setMaximum(len(recipients))
         self.progress_bar.setValue(0)
 
@@ -1603,6 +1620,7 @@ class SmsView(QWidget):
 
     def on_send_finished(self, succ, fail, rem_balance):
         self.progress_bar.setVisible(False)
+        self._adjust_responsive_phone_size()
         self.btn_send_broadcast.setEnabled(True)
         self.update_selection_summary()
         self.refresh_balance()

@@ -30,8 +30,8 @@ class DashboardView(QWidget):
             palette = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(20)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(14)
 
         # Header Title & Date
         header_layout = QHBoxLayout()

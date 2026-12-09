@@ -962,7 +962,7 @@ class WorkoutLibraryView(QWidget):
 
     def init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setContentsMargins(18, 12, 18, 12)
         layout.setSpacing(15)
 
         # Header Title & Add Button

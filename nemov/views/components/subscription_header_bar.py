@@ -64,6 +64,50 @@ class StarBadgeWidget(QWidget):
         painter.setPen(QPen(QColor(c_top), 1.0))
         painter.drawPath(path)
 
+    @staticmethod
+    def build_star_icon(
+        star_color: str,
+        fallback_color: str = "#60A5FA",
+        size: int = 16,
+    ) -> QIcon:
+        """Builds a crisp @2x vector 5-point star icon for compact/collapsed buttons."""
+        dpr = 2
+        pm = QPixmap(size * dpr, size * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx = size / 2.0
+        cy = size / 2.0
+        r_outer = min(cx, cy) - 1.5
+        r_inner = r_outer * 0.43
+        path = QPainterPath()
+        for i in range(10):
+            angle = -math.pi / 2.0 + (i * math.pi / 5.0)
+            r = r_outer if i % 2 == 0 else r_inner
+            pt = QPointF(cx + r * math.cos(angle), cy + r * math.sin(angle))
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        path.closeSubpath()
+
+        if star_color in _STAR_COLORS:
+            c_top, c_bot = _STAR_COLORS[star_color]
+            grad = QLinearGradient(0, 0, size, size)
+            grad.setColorAt(0.0, QColor(c_top))
+            grad.setColorAt(1.0, QColor(c_bot))
+            painter.setBrush(grad)
+            painter.setPen(QPen(QColor(c_top), 1.0))
+        else:
+            col = QColor(fallback_color)
+            painter.setBrush(col)
+            painter.setPen(QPen(col.lighter(120), 0.9))
+        painter.drawPath(path)
+        painter.end()
+        return QIcon(pm)
+
 
 class SubscriptionHeaderBar(QFrame):
     """Slim top status strip showing plan star, remaining days, grace day, and renew CTA."""
@@ -76,14 +120,14 @@ class SubscriptionHeaderBar(QFrame):
         super().__init__(parent)
         self.setObjectName("subscription_header_bar")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.setFixedHeight(38)
+        self.setFixedHeight(32)
         self._last_state: dict[str, Any] = {}
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 4, 14, 4)
+        layout.setContentsMargins(14, 3, 14, 3)
         layout.setSpacing(10)
 
-        self.star_widget = StarBadgeWidget("none", size=18)
+        self.star_widget = StarBadgeWidget("none", size=16)
         layout.addWidget(self.star_widget)
 
         self.lbl_status = QLabel("وضعیت اشتراک: در حال بررسی...")
@@ -93,14 +137,14 @@ class SubscriptionHeaderBar(QFrame):
         layout.addStretch()
 
         self.btn_refresh = QPushButton()
-        self.btn_refresh.setFixedSize(26, 26)
+        self.btn_refresh.setFixedSize(24, 24)
         self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh.setToolTip("بررسی مجدد اشتراک از سرور")
         self.btn_refresh.clicked.connect(self.refresh_requested.emit)
         layout.addWidget(self.btn_refresh)
 
         self.btn_action = QPushButton("حساب اشتراک")
-        self.btn_action.setFixedHeight(26)
+        self.btn_action.setFixedHeight(24)
         self.btn_action.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_action.clicked.connect(self._on_action_clicked)
         layout.addWidget(self.btn_action)
@@ -115,21 +159,35 @@ class SubscriptionHeaderBar(QFrame):
 
     @staticmethod
     def _build_refresh_icon(color_hex: str) -> QIcon:
-        pm = QPixmap(18, 18)
+        dpr = 2
+        size = 16
+        pm = QPixmap(size * dpr, size * dpr)
+        pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor(color_hex), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(color_hex), 1.65, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
-        p.drawArc(QRectF(3.0, 3.0, 12.0, 12.0), 40 * 16, 290 * 16)
-        arrow = QPainterPath()
-        arrow.moveTo(13.8, 3.0)
-        arrow.lineTo(15.2, 6.8)
-        arrow.lineTo(11.3, 6.2)
-        arrow.closeSubpath()
+        # Dual circular refresh arcs (upper-left to right & lower-right to left)
+        rect = QRectF(2.5, 2.5, size - 5.0, size - 5.0)
+        p.drawArc(rect, 35 * 16, 130 * 16)
+        p.drawArc(rect, 215 * 16, 130 * 16)
+
         p.setBrush(QColor(color_hex))
         p.setPen(Qt.PenStyle.NoPen)
-        p.drawPath(arrow)
+        top_arrow = QPainterPath()
+        top_arrow.moveTo(13.2, 4.9)
+        top_arrow.lineTo(13.4, 8.2)
+        top_arrow.lineTo(10.1, 7.2)
+        top_arrow.closeSubpath()
+        p.drawPath(top_arrow)
+
+        bot_arrow = QPainterPath()
+        bot_arrow.moveTo(2.8, 11.1)
+        bot_arrow.lineTo(2.6, 7.8)
+        bot_arrow.lineTo(5.9, 8.8)
+        bot_arrow.closeSubpath()
+        p.drawPath(bot_arrow)
         p.end()
         return QIcon(pm)
 
@@ -139,6 +197,25 @@ class SubscriptionHeaderBar(QFrame):
             self.renew_requested.emit()
         else:
             self.manage_account_requested.emit()
+
+    @staticmethod
+    def is_urgent_state(sub_state: Optional[dict[str, Any]]) -> bool:
+        """Returns True only when the top warning banner must appear above workspace pages."""
+        st = sub_state or {}
+        state = st.get("state", "unactivated_soft")
+        days_rem = int(st.get("days_remaining") or 0)
+        warning = st.get("warning_level", "none")
+        clock_tampered = bool(st.get("clock_tampered", False))
+
+        if clock_tampered:
+            return True
+        if state in ("expired_readonly", "no_subscription", "unactivated_strict", "grace_day"):
+            return True
+        if state == "active" and (warning == "3_days" or days_rem <= 3):
+            return True
+        if state == "trial" and days_rem <= 2:
+            return True
+        return False
 
     def apply_state(self, sub_state: Optional[dict[str, Any]]) -> None:
         """Updates visual badge, star color, warning tint, and CTA from effective LicenseService state."""
@@ -156,6 +233,7 @@ class SubscriptionHeaderBar(QFrame):
 
         self.star_widget.set_star_color(star_color)
 
+        urgent_banner_mode = False
         if state == "developer":
             text = "حساب توسعه‌دهنده • دسترسی کامل"
             btn_text = "مدیریت لایسنس"
@@ -165,26 +243,59 @@ class SubscriptionHeaderBar(QFrame):
             btn_text = "فعال‌سازی اشتراک"
             tone = "info"
         elif state == "trial":
-            text = f"دوره تست طلایی • {_fa_num(days_rem)} روز مانده"
-            btn_text = "خرید اشتراک" if days_rem <= 2 else "حساب اشتراک"
-            tone = "danger" if days_rem <= 2 else ("warn" if days_rem <= 3 else "ok")
+            if days_rem <= 2:
+                text = (
+                    f"⚠️  تنها {_fa_num(days_rem)} روز از دوره تست رایگان شما باقی مانده است"
+                    " — برای ادامه کار اشتراک تهیه کنید"
+                )
+                btn_text = "خرید اشتراک"
+                tone = "danger"
+                urgent_banner_mode = True
+            else:
+                text = f"دوره تست طلایی • {_fa_num(days_rem)} روز مانده"
+                btn_text = "حساب اشتراک"
+                tone = "warn" if days_rem <= 3 else "ok"
         elif state == "active":
-            text = f"{_fa_num(days_rem)} روز مانده • پلن {plan_title}"
-            btn_text = "تمدید زودهنگام" if warning in ("7_days", "3_days") else "حساب اشتراک"
-            tone = "danger" if warning == "3_days" else ("warn" if warning == "7_days" else "ok")
+            if warning == "3_days" or days_rem <= 3:
+                text = (
+                    f"⚠️  تنها {_fa_num(days_rem)} روز تا پایان اشتراک «{plan_title}» باقی مانده است"
+                    " — برای جلوگیری از محدود شدن دسترسی تمدید کنید"
+                )
+                btn_text = "تمدید اشتراک"
+                tone = "danger"
+                urgent_banner_mode = True
+            else:
+                text = f"{_fa_num(days_rem)} روز مانده • پلن {plan_title}"
+                btn_text = "تمدید زودهنگام" if warning == "7_days" else "حساب اشتراک"
+                tone = "warn" if warning == "7_days" else "ok"
         elif state == "grace_day":
-            text = f"۱ روز مهلت ارفاقی ({_fa_num(grace_hrs)} ساعت مانده) • پلن {plan_title}"
-            btn_text = "تمدید فوری اشتراک"
+            text = (
+                f"⏳  اشتراک «{plan_title}» به پایان رسیده است"
+                f" ({_fa_num(grace_hrs)} ساعت مهلت ارفاقی باقی‌مانده) — لطفاً هرچه سریع‌تر تمدید کنید"
+            )
+            btn_text = "تمدید فوری"
             tone = "warn"
+            urgent_banner_mode = True
         else:
-            text = "اشتراک منقضی شده (حالت فقط خواندنی — داده‌های شما محفوظ است)"
+            text = (
+                "🔒  اشتراک شما منقضی شده است؛ اطلاعات شما کاملاً محفوظ است"
+                " ولی برای ثبت اطلاعات جدید باید تمدید کنید"
+            )
             btn_text = "تمدید اشتراک"
             tone = "danger"
+            urgent_banner_mode = True
 
-        if phone and state not in ("developer", "unactivated_soft"):
+        if phone and state not in ("developer", "unactivated_soft") and not urgent_banner_mode:
             text += f"  |  {_fa_num(phone)}"
         if clock_tampered:
-            text += "  |  ⚠️ ساعت سیستم نامعتبر"
+            if tone not in ("danger", "warn") and not urgent_banner_mode:
+                text = (
+                    "⚠️  تاریخ و ساعت سیستم شما نادرست است!"
+                    " لطفاً ساعت ویندوز را تنظیم کنید تا وضعیت اشتراک بررسی شود."
+                )
+                tone = "danger"
+            else:
+                text += "  |  ⚠️ تاریخ و ساعت سیستم نادرست است"
 
         self.lbl_status.setText(text)
         self.btn_action.setText(btn_text)
@@ -246,7 +357,7 @@ class SubscriptionHeaderBar(QFrame):
                 color: {btn_fg};
                 border: 1px solid {border};
                 border-radius: 6px;
-                padding: 2px 10px;
+                padding: 1px 10px;
                 font-size: 11px;
                 font-weight: bold;
             }}
