@@ -436,12 +436,14 @@ class BackupView(QWidget):
         self.tab_profile = self._create_profile_tab()
         self.tab_backup = self._create_backup_tab()
         self.tab_logs_notifs = self._create_logs_notifs_tab()
+        self.tab_branding = self._create_branding_tab()
         self.tab_appearance = self._create_appearance_tab()
 
         self.tabs.addTab(self.tab_profile, "👤  مشخصات مربی و امنیت حساب")
         self.tabs.addTab(self.tab_backup, "💾  مرکز پشتیبان‌گیری و بازگردانی دیتابیس")
         self.tabs.addTab(self.tab_logs_notifs, "🔔  تاریخچه اعلانات و لاگ‌های سیستم")
-        self.tabs.addTab(self.tab_appearance, "🎨  تنظیمات ظاهری و برندینگ باشگاه")
+        self.tabs.addTab(self.tab_branding, "🏢  برندینگ باشگاه")
+        self.tabs.addTab(self.tab_appearance, "🎨  تنظیمات ظاهری")
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
         main_layout.addWidget(self.tabs, 1)
@@ -480,15 +482,15 @@ class BackupView(QWidget):
 
         self.load_all_data()
 
-    def _create_appearance_tab(self) -> QWidget:
+    def _create_branding_tab(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
 
         container = QWidget()
-        container.setObjectName("appearance_scroll_container")
-        container.setStyleSheet("QWidget#appearance_scroll_container { background: transparent; }")
+        container.setObjectName("branding_scroll_container")
+        container.setStyleSheet("QWidget#branding_scroll_container { background: transparent; }")
         layout = QVBoxLayout(container)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(16)
@@ -595,9 +597,26 @@ class BackupView(QWidget):
 
         layout_logo.addLayout(details_layout, 1)
         layout.addWidget(logo_box)
+        layout.addStretch(1)
+
+        scroll.setWidget(container)
+        return scroll
+
+    def _create_appearance_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background-color: transparent; border: none; }")
+
+        container = QWidget()
+        container.setObjectName("appearance_scroll_container")
+        container.setStyleSheet("QWidget#appearance_scroll_container { background: transparent; }")
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(16)
 
         # -------------------------------------------------------------
-        # GROUP 3: انتخاب تم و پالت رنگی نرم‌افزار
+        # انتخاب تم و پالت رنگی نرم‌افزار
         # -------------------------------------------------------------
         from nemov.views.components.theme_card import ThemePaletteCard, PALETTES_METADATA
 
