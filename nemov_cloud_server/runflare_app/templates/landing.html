@@ -76,7 +76,8 @@
             "name": "مهندس ابوالفضل صمدی کوچکسرائی",
             "alternateName": "Abolfazl Samadi",
             "image": "https://nemovapp.ir/images/developer_photo.jpg",
-            "email": "support@nemovapp.ir",
+            "email": "a.samadi2006@gmail.com",
+            "telephone": "+989336427711",
             "url": "https://t.me/AqaSamadi"
           },
           "featureList": [
@@ -146,7 +147,8 @@
           "alternateName": "Abolfazl Samadi",
           "image": "https://nemovapp.ir/images/developer_photo.jpg",
           "jobTitle": "Software Developer & Architect",
-          "email": "support@nemovapp.ir",
+          "email": "a.samadi2006@gmail.com",
+          "telephone": "+989336427711",
           "url": "https://t.me/AqaSamadi"
         },
         {
@@ -1120,22 +1122,62 @@
         }
 
         .contact-btn {
-            padding: 11px 20px;
+            min-height: 44px;
+            padding: 10px 18px;
             border-radius: 10px;
+            font-family: inherit;
             font-size: 13.5px;
             font-weight: 700;
             text-decoration: none;
             display: inline-flex;
             align-items: center;
+            justify-content: center;
             gap: 8px;
             transition: all 0.25s ease;
             direction: ltr;
-            word-break: break-all;
+            word-break: break-word;
+            cursor: pointer;
+            border: 1px solid transparent;
+        }
+
+        .contact-btn-phone {
+            background: rgba(255, 255, 255, 0.06);
+            border-color: rgba(255, 255, 255, 0.16);
+            color: #FFFFFF;
+        }
+
+        .contact-btn-phone:hover {
+            background: rgba(255, 255, 255, 0.12);
+            border-color: rgba(255, 255, 255, 0.34);
+            transform: translateY(-2px);
+        }
+
+        .contact-btn-phone.copied {
+            background: rgba(34, 197, 94, 0.16);
+            border-color: rgba(34, 197, 94, 0.55);
+            color: #BBF7D0;
+            box-shadow: 0 6px 18px rgba(34, 197, 94, 0.24);
+        }
+
+        .copy-phone-hint {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.09);
+            color: #CBD5E1;
+            direction: rtl;
+            white-space: nowrap;
+        }
+
+        .contact-btn-phone.copied .copy-phone-hint {
+            background: rgba(34, 197, 94, 0.28);
+            color: #DCFCE7;
         }
 
         .contact-btn-email {
             background: rgba(255, 255, 255, 0.06);
-            border: 1px solid rgba(255, 255, 255, 0.15);
+            border-color: rgba(255, 255, 255, 0.15);
             color: #FFFFFF;
         }
 
@@ -1147,7 +1189,7 @@
 
         .contact-btn-telegram {
             background: linear-gradient(135deg, #0088cc, #006699);
-            border: 1px solid rgba(0, 136, 204, 0.4);
+            border-color: rgba(0, 136, 204, 0.4);
             color: #FFFFFF;
             box-shadow: 0 6px 18px rgba(0, 136, 204, 0.35);
         }
@@ -1158,24 +1200,34 @@
             transform: translateY(-2px);
         }
 
-        /* Footer */
+        /* Option B Footer Base */
         .footer {
-            background: #060709;
+            background: linear-gradient(180deg, #090a0e 0%, #050609 45%);
             border-top: 1px solid var(--border-subtle);
-            padding: 36px 16px;
-            text-align: center;
+            padding: 28px 20px 26px;
             position: relative;
             z-index: 1;
             width: 100%;
         }
 
-        .footer-content {
+        .footer-inner {
             max-width: 1200px;
             margin: 0 auto;
+        }
+
+        .footer-brand-row {
             display: flex;
-            flex-direction: column;
             align-items: center;
             gap: 12px;
+            margin-bottom: 12px;
+        }
+
+        .footer-brand-logo {
+            width: 42px;
+            height: 42px;
+            border-radius: 12px;
+            object-fit: contain;
+            flex-shrink: 0;
         }
 
         .footer-brand {
@@ -1184,29 +1236,29 @@
             color: #FFFFFF;
         }
 
-        .footer-copy {
-            font-size: 12.5px;
+        .footer-brand-sub {
+            font-size: 12px;
             color: var(--text-muted);
-            line-height: 1.6;
-            max-width: 680px;
         }
 
-        .footer-badges {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-            justify-content: center;
-            margin-top: 6px;
+        .footer-copy {
+            font-size: 13px;
+            color: var(--text-muted);
+            line-height: 1.8;
+            max-width: 460px;
         }
 
         .footer-badge {
-            font-size: 11px;
-            color: var(--text-dim);
-            background: rgba(255, 255, 255, 0.03);
-            border: 1px solid rgba(255, 255, 255, 0.06);
-            padding: 4px 10px;
-            border-radius: 6px;
+            font-size: 11.5px;
+            color: #86EFAC;
+            background: rgba(34, 197, 94, 0.1);
+            border: 1px solid rgba(34, 197, 94, 0.28);
+            padding: 7px 10px;
+            border-radius: 8px;
+            font-weight: 700;
+            display: block;
+            width: 100%;
+            text-align: center;
         }
 
         /* Responsive Breakpoints */
@@ -2461,13 +2513,19 @@
             background: var(--bg-card);
             border: 1px solid var(--border-subtle);
             border-radius: 14px;
-            transition: border-color 0.22s ease, background 0.22s ease;
+            transition: border-color 0.32s ease, background 0.32s ease, box-shadow 0.32s ease;
             overflow: hidden;
         }
 
-        .faq-item[open] {
+        .faq-item:hover {
+            border-color: rgba(255, 255, 255, 0.16);
+        }
+
+        .faq-item.is-open,
+        .faq-item[open]:not(.is-closing) {
             border-color: rgba(220, 38, 38, 0.45);
             background: var(--bg-card-hover);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
         }
 
         .faq-item summary {
@@ -2488,8 +2546,8 @@
         }
 
         .faq-chevron {
-            width: 26px;
-            height: 26px;
+            width: 28px;
+            height: 28px;
             border-radius: 8px;
             background: rgba(220, 38, 38, 0.14);
             border: 1px solid rgba(220, 38, 38, 0.3);
@@ -2500,13 +2558,20 @@
             font-size: 14px;
             font-weight: 800;
             flex-shrink: 0;
-            transition: transform 0.22s ease;
+            transition: transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
         }
 
-        .faq-item[open] .faq-chevron {
+        .faq-item.is-open .faq-chevron,
+        .faq-item[open]:not(.is-closing) .faq-chevron {
             transform: rotate(180deg);
             background: var(--crimson);
+            border-color: var(--crimson);
             color: #FFFFFF;
+        }
+
+        .faq-answer-wrap {
+            overflow: hidden;
+            will-change: height, opacity, transform;
         }
 
         .faq-answer {
@@ -2518,35 +2583,115 @@
             padding-top: 12px;
         }
 
-        /* Enhanced 3-Column Footer with eNAMAD Slot */
+        @media (prefers-reduced-motion: reduce) {
+            .faq-item, .faq-chevron {
+                transition: none !important;
+            }
+        }
+
+        /* Option B Footer: Pre-Footer CTA + 4-Column Structure + eNAMAD Trust Card */
+        .footer-pre-cta {
+            position: relative;
+            overflow: hidden;
+            border-radius: 22px;
+            padding: 28px 32px;
+            margin-bottom: 40px;
+            background: radial-gradient(circle at 12% 50%, rgba(220, 38, 38, 0.22), transparent 52%),
+                        linear-gradient(135deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+            border: 1px solid rgba(220, 38, 38, 0.34);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 24px;
+            box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+            text-align: right;
+        }
+
+        .footer-pre-cta h2 {
+            font-size: 19px;
+            font-weight: 800;
+            color: #FFFFFF;
+            margin-bottom: 6px;
+        }
+
+        .footer-pre-cta p {
+            font-size: 13.5px;
+            color: #CBD5E1;
+            line-height: 1.7;
+        }
+
+        .footer-cta-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+        }
+
+        .footer-cta-primary {
+            background: linear-gradient(135deg, #DC2626, #991B1B);
+            color: #FFFFFF;
+            padding: 12px 22px;
+            border-radius: 12px;
+            font-size: 13.5px;
+            font-weight: 800;
+            text-decoration: none;
+            box-shadow: 0 8px 20px rgba(220, 38, 38, 0.35);
+            transition: filter 0.2s ease, transform 0.2s ease;
+            white-space: nowrap;
+        }
+
+        .footer-cta-primary:hover {
+            filter: brightness(1.08);
+            transform: translateY(-2px);
+        }
+
+        .footer-cta-ghost {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #F8FAFC;
+            padding: 12px 20px;
+            border-radius: 12px;
+            font-size: 13.5px;
+            font-weight: 700;
+            text-decoration: none;
+            transition: background 0.2s ease, transform 0.2s ease;
+            white-space: nowrap;
+        }
+
+        .footer-cta-ghost:hover {
+            background: rgba(255, 255, 255, 0.12);
+            transform: translateY(-2px);
+        }
+
         .footer-grid {
-            max-width: 1200px;
-            margin: 0 auto;
             display: grid;
-            grid-template-columns: 1.5fr 1fr 0.9fr;
-            gap: 28px;
+            grid-template-columns: 1.5fr 1fr 1fr 1.05fr;
+            gap: 32px;
             text-align: right;
             align-items: start;
+            padding-bottom: 32px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         }
 
         .footer-col-title {
-            font-size: 14px;
+            font-size: 13.5px;
             font-weight: 800;
             color: #FFFFFF;
-            margin-bottom: 12px;
+            margin-bottom: 14px;
         }
 
         .footer-links-list {
             list-style: none;
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 8px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
         }
 
         .footer-links-list a {
             color: var(--text-muted);
             text-decoration: none;
-            font-size: 12.5px;
+            font-size: 13px;
             transition: color 0.2s ease;
         }
 
@@ -2554,17 +2699,29 @@
             color: #FFFFFF;
         }
 
+        .footer-trust-card {
+            background: #11131A;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 14px;
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            text-align: center;
+        }
+
         .enamad-seal-card {
             display: inline-flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            min-width: 148px;
-            min-height: 118px;
-            padding: 12px 16px;
-            border-radius: 14px;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.12);
+            width: 100%;
+            min-height: 98px;
+            padding: 10px 14px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px dashed rgba(255, 255, 255, 0.14);
             text-decoration: none;
             text-align: center;
             transition: border-color 0.2s ease;
@@ -2575,11 +2732,22 @@
         }
 
         .enamad-seal-card img {
-            max-width: 110px;
-            max-height: 110px;
+            max-width: 105px;
+            max-height: 105px;
             border-radius: 8px;
             background: #FFFFFF;
             padding: 4px;
+        }
+
+        .footer-bottom-bar {
+            padding-top: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            font-size: 12px;
+            color: #64748B;
         }
 
         @media (max-width: 1024px) {
@@ -2591,12 +2759,17 @@
             .trust-row {
                 grid-template-columns: repeat(2, minmax(0, 1fr));
             }
-            .footer-grid {
-                grid-template-columns: 1fr;
+            .footer-pre-cta {
+                flex-direction: column;
                 text-align: center;
+                padding: 24px 20px;
             }
-            .footer-links-list {
-                justify-items: center;
+            .footer-cta-actions {
+                justify-content: center;
+            }
+            .footer-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 24px;
             }
         }
 
@@ -2614,8 +2787,28 @@
             .trust-row {
                 grid-template-columns: 1fr;
             }
-            .footer-links-list {
+            .footer-grid {
                 grid-template-columns: 1fr;
+                text-align: center;
+            }
+            .footer-brand-row {
+                justify-content: center;
+            }
+            .footer-copy {
+                margin: 0 auto;
+            }
+            .footer-cta-actions {
+                width: 100%;
+                flex-direction: column;
+            }
+            .footer-cta-primary,
+            .footer-cta-ghost {
+                width: 100%;
+                text-align: center;
+            }
+            .footer-bottom-bar {
+                justify-content: center;
+                text-align: center;
             }
         }
 
@@ -3451,28 +3644,28 @@
 
             <div class="faq-list">
                 <details class="faq-item">
-                    <summary><span>دوره تست ۵ روزه چگونه فعال می‌شود و چه امکاناتی دارد؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">بلافاصله پس از ورود و ثبت‌نام با شماره موبایل داخل نرم‌افزار نِمو، ۵ روز اشتراک کامل سطح طلایی به‌صورت خودکار و رایگان فعال می‌شود تا همه بخش‌ها را با داده‌های واقعی تست کنید. این دوره روی هر شماره موبایل و هر دستگاه یک‌بار فعال است.</div>
+                    <summary><span>دوره تست ۵ روزه چگونه فعال می‌شود و چه امکاناتی دارد؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">بلافاصله پس از ورود و ثبت‌نام با شماره موبایل داخل نرم‌افزار نِمو، ۵ روز اشتراک کامل سطح طلایی به‌صورت خودکار و رایگان فعال می‌شود تا همه بخش‌ها را با داده‌های واقعی تست کنید. این دوره روی هر شماره موبایل و هر دستگاه یک‌بار فعال است.</div></div>
                 </details>
                 <details class="faq-item">
-                    <summary><span>آیا هنگام قطع اینترنت هم می‌توانم با نرم‌افزار کار کنم؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">بله! هسته نِمو کاملاً آفلاین و محلی روی ویندوز کار می‌کند؛ ثبت شاگرد، طراحی برنامه و چاپ PDF بدون اینترنت هم در لحظه انجام می‌شود. هنگام قطعی اینترنت یک نوار نازک بالای صفحه وضعیت آفلاین را نشان می‌دهد و به‌محض اتصال مجدد، تغییرات در سرور ذخیره می‌شوند.</div>
+                    <summary><span>آیا هنگام قطع اینترنت هم می‌توانم با نرم‌افزار کار کنم؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">بله! هسته نِمو کاملاً آفلاین و محلی روی ویندوز کار می‌کند؛ ثبت شاگرد، طراحی برنامه و چاپ PDF بدون اینترنت هم در لحظه انجام می‌شود. هنگام قطعی اینترنت یک نوار نازک بالای صفحه وضعیت آفلاین را نشان می‌دهد و به‌محض اتصال مجدد، تغییرات در سرور ذخیره می‌شوند.</div></div>
                 </details>
                 <details class="faq-item">
-                    <summary><span>در پلن برنزی (۱ دستگاه) اگر سیستمم را عوض کردم اطلاعاتم چه می‌شود؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">در هر سه پلن برنزی، نقره‌ای و طلایی، آخرین وضعیت پایگاه‌داده شما در سرور ذخیره می‌شود. کافی است روی سیستم اول خروج بزنید و در سیستم دوم با همان حساب وارد شوید تا اطلاعاتتان به‌صورت خودکار دریافت و بارگذاری گردد.</div>
+                    <summary><span>در پلن برنزی (۱ دستگاه) اگر سیستمم را عوض کردم اطلاعاتم چه می‌شود؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">در هر سه پلن برنزی، نقره‌ای و طلایی، آخرین وضعیت پایگاه‌داده شما در سرور ذخیره می‌شود. کافی است روی سیستم اول خروج بزنید و در سیستم دوم با همان حساب وارد شوید تا اطلاعاتتان به‌صورت خودکار دریافت و بارگذاری گردد.</div></div>
                 </details>
                 <details class="faq-item">
-                    <summary><span>تفاوت پلن‌های ۱، ۲ و ۳ دستگاهه و ادغام هوشمند در تداخل آفلاین چیست؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">در پلن نقره‌ای (۲ دستگاه) و طلایی (۳ دستگاه)، می‌توانید هم‌زمان روی کامپیوتر باشگاه و لپ‌تاپ منزل کار کنید. اگر روی دو دستگاه به‌صورت آفلاین شاگردان یا برنامه‌های مختلفی ثبت کنید، موتور ادغام هوشمند هر دو تغییر را بدون بازنویسی و حذف ادغام می‌کند.</div>
+                    <summary><span>تفاوت پلن‌های ۱، ۲ و ۳ دستگاهه و ادغام هوشمند در تداخل آفلاین چیست؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">در پلن نقره‌ای (۲ دستگاه) و طلایی (۳ دستگاه)، می‌توانید هم‌زمان روی کامپیوتر باشگاه و لپ‌تاپ منزل کار کنید. اگر روی دو دستگاه به‌صورت آفلاین شاگردان یا برنامه‌های مختلفی ثبت کنید، موتور ادغام هوشمند هر دو تغییر را بدون بازنویسی و حذف ادغام می‌کند.</div></div>
                 </details>
                 <details class="faq-item">
-                    <summary><span>پس از اتمام مدت اشتراک آیا اطلاعات شاگردان و حسابداری پاک می‌شود؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">خیر، به هیچ وجه! پس از اتمام دوره ابتدا ۱ روز (۲۴ ساعت) مهلت ارفاقی رایگان با تمام امکانات پلن قبلی دارید و پس از آن برنامه در حالت «فقط خواندنی» قرار می‌گیرد تا سوابق شاگردان و مالی شما قابل مشاهده بماند و با تمدید اشتراک دوباره کامل باز شود.</div>
+                    <summary><span>پس از اتمام مدت اشتراک آیا اطلاعات شاگردان و حسابداری پاک می‌شود؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">خیر، به هیچ وجه! پس از اتمام دوره ابتدا ۱ روز (۲۴ ساعت) مهلت ارفاقی رایگان با تمام امکانات پلن قبلی دارید و پس از آن برنامه در حالت «فقط خواندنی» قرار می‌گیرد تا سوابق شاگردان و مالی شما قابل مشاهده بماند و با تمدید اشتراک دوباره کامل باز شود.</div></div>
                 </details>
                 <details class="faq-item">
-                    <summary><span>پس از پرداخت در درگاه زرین‌پال، چطور اشتراک روی برنامه فعال می‌شود؟</span><span class="faq-chevron">⌄</span></summary>
-                    <div class="faq-answer">نیازی به کپی و وارد کردن کد لایسنس نیست. اشتراک مستقیماً روی شماره موبایل شما فعال می‌شود و نرم‌افزار نِمو پس از اتصال به اینترنت به‌طور خودکار سطح جدید و روزهای اعتبار را اعمال می‌کند.</div>
+                    <summary><span>پس از پرداخت در درگاه زرین‌پال، چطور اشتراک روی برنامه فعال می‌شود؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
+                    <div class="faq-answer-wrap"><div class="faq-answer">نیازی به کپی و وارد کردن کد لایسنس نیست. اشتراک مستقیماً روی شماره موبایل شما فعال می‌شود و نرم‌افزار نِمو پس از اتصال به اینترنت به‌طور خودکار سطح جدید و روزهای اعتبار را اعمال می‌کند.</div></div>
                 </details>
             </div>
         </section>
@@ -3499,49 +3692,86 @@
                 </p>
 
                 <div class="contact-links-grid">
-                    <a href="mailto:support@nemovapp.ir" class="contact-btn contact-btn-email" aria-label="ارسال ایمیل به پشتیبانی رسمی نرم‌افزار نِمُو">
+                    <button type="button" class="contact-btn contact-btn-phone" data-copy-phone="09336427711" aria-label="کپی شماره تماس 09336427711 در کلیپ‌بورد">
+                        <span aria-hidden="true">📞</span>
+                        <span class="copy-phone-number" dir="ltr">09336427711</span>
+                        <span class="copy-phone-hint">کپی شماره</span>
+                    </button>
+                    <a href="mailto:a.samadi2006@gmail.com" class="contact-btn contact-btn-email" aria-label="ارسال ایمیل مستقیم به مهندس ابوالفضل صمدی">
                         <span aria-hidden="true">📧</span>
-                        <span>support@nemovapp.ir</span>
+                        <span dir="ltr">a.samadi2006@gmail.com</span>
                     </a>
                     <a href="https://t.me/AqaSamadi" target="_blank" rel="noopener noreferrer" class="contact-btn contact-btn-telegram" aria-label="ارتباط در تلگرام با مهندس ابوالفضل صمدی (باز شدن در تب جدید)">
                         <span aria-hidden="true">✈️</span>
-                        <span>Telegram: @AqaSamadi</span>
+                        <span dir="ltr">Telegram: @AqaSamadi</span>
                     </a>
                 </div>
+                <span id="copy-phone-live-status" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;"></span>
             </div>
         </section>
     </main>
 
-    <!-- Public Trust Footer -->
+    <!-- Option B Public Trust Footer -->
     <footer class="footer" role="contentinfo">
-        <div class="footer-grid">
-            <div>
-                <div class="footer-brand" style="margin-bottom:8px;">نرم‌افزار مدیریت ورزشی نِمُو • Nemov</div>
-                <p class="footer-copy">
-                    سامانه یکپارچه مربیگری، طراحی تمرین و تغذیه، حسابداری و مدیریت باشگاه با عملکرد ۱۰۰٪ آفلاین و همگام‌سازی ابری در سرور ایران.
-                </p>
-                <p class="footer-copy" style="margin-top:10px;font-size:11.5px;color:#64748B;">
-                    تمامی حقوق مادی و معنوی این وب‌سایت و نرم‌افزار نِمُو محفوظ است © ۲۰۲۶ • توسعه‌دهنده: مهندس ابوالفضل صمدی کوچکسرائی
-                </p>
+        <div class="footer-inner">
+            <div class="footer-pre-cta">
+                <div>
+                    <h2>آماده حرفه‌ای‌سازی مدیریت باشگاه و شاگردان خود هستید؟</h2>
+                    <p>همین حالا نسخه دسکتاپ نِمو را با ۵ روز اشتراک کامل سطح طلایی به‌صورت رایگان امتحان کنید.</p>
+                </div>
+                <div class="footer-cta-actions">
+                    <a href="#pricing" class="footer-cta-primary">شروع ۵ روز تست رایگان</a>
+                    <a href="https://license.nemovapp.ir/checkout" class="footer-cta-ghost">مشاهده پلن‌ها و تعرفه‌ها</a>
+                </div>
             </div>
 
-            <div>
-                <div class="footer-col-title">دسترسی سریع و قوانین</div>
-                <ul class="footer-links-list">
-                    <li><a href="#pricing">تعرفه‌ها و پلن‌ها</a></li>
-                    <li><a href="https://license.nemovapp.ir/checkout">خرید اشتراک</a></li>
-                    <li><a href="#faq">سوالات متداول</a></li>
-                    <li><a href="/terms">قوانین و شرایط استفاده</a></li>
-                    <li><a href="/privacy">حریم خصوصی</a></li>
-                    <li><a href="/refund">سیاست بازگشت وجه</a></li>
-                    <li><a href="/contact">تماس با ما و پشتیبانی</a></li>
-                    <li><a href="#partner-gyms">باشگاه‌های عضو</a></li>
-                </ul>
+            <div class="footer-grid">
+                <div>
+                    <div class="footer-brand-row">
+                        <img src="/images/nemov_logo.png" alt="لوگوی نِمو" class="footer-brand-logo" width="42" height="42" loading="lazy" />
+                        <div>
+                            <div class="footer-brand">نِمو • Nemov</div>
+                            <div class="footer-brand-sub">توسعه‌یافته توسط مهندس ابوالفضل صمدی کوچکسرائی</div>
+                        </div>
+                    </div>
+                    <p class="footer-copy">
+                        مدیریت یکپارچه مربیگری، طراحی برنامه تمرین و تغذیه، حسابداری و بکاپ ابری خودکار با سرعت بالا و عملکرد ۱۰۰٪ آفلاین در سرور ایران.
+                    </p>
+                </div>
+
+                <div>
+                    <div class="footer-col-title">دسترسی سریع</div>
+                    <ul class="footer-links-list">
+                        <li><a href="#pricing">تعرفه‌ها و پلن‌ها</a></li>
+                        <li><a href="https://license.nemovapp.ir/checkout">خرید آنلاین اشتراک</a></li>
+                        <li><a href="https://license.nemovapp.ir/dashboard">پنل اشتراک من</a></li>
+                        <li><a href="#partner-gyms">باشگاه‌های عضو</a></li>
+                    </ul>
+                </div>
+
+                <div>
+                    <div class="footer-col-title">پشتیبانی و قوانین</div>
+                    <ul class="footer-links-list">
+                        <li><a href="#faq">سوالات متداول (FAQ)</a></li>
+                        <li><a href="/terms">قوانین و شرایط استفاده</a></li>
+                        <li><a href="/privacy">سیاست حفظ حریم خصوصی</a></li>
+                        <li><a href="/refund">سیاست بازگشت وجه</a></li>
+                        <li><a href="/contact">تماس با ما و پشتیبانی</a></li>
+                    </ul>
+                </div>
+
+                <div>
+                    <div class="footer-col-title">تضمین و نماد اعتماد</div>
+                    <div class="footer-trust-card">
+                        <!-- ENAMAD_SEAL_SLOT -->
+                        <span class="footer-badge">✓ تحویل آنی لایسنس • درگاه زرین‌پال</span>
+                    </div>
+                </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;align-items:center;gap:10px;">
-                <!-- ENAMAD_SEAL_SLOT -->
-                <span class="footer-badge">پرداخت امن از طریق درگاه زرین‌پال</span>
+            <div class="footer-bottom-bar">
+                <div>© ۱۴۰۵ تمامی حقوق مادی و معنوی وب‌سایت و نرم‌افزار مدیریت ورزشی نِمُو محفوظ است.</div>
+                <div>نسخه ۳.۴.۶ • میزبانی ابری امن ایران</div>
             </div>
         </div>
     </footer>
@@ -3639,6 +3869,93 @@
                 });
             });
             applyLandingPeriod('monthly');
+
+            // 0.5 Smooth FAQ Accordion Height & Chevron Animator
+            var prefersReducedFaqMotion = false;
+            try {
+                prefersReducedFaqMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            } catch (e) {
+                prefersReducedFaqMotion = false;
+            }
+            document.querySelectorAll('.faq-list details.faq-item').forEach(function(item) {
+                var summary = item.querySelector('summary');
+                var wrap = item.querySelector('.faq-answer-wrap');
+                if (!summary || !wrap) return;
+
+                summary.addEventListener('click', function(ev) {
+                    if (prefersReducedFaqMotion || typeof wrap.animate !== 'function') {
+                        return;
+                    }
+                    ev.preventDefault();
+
+                    var isClosing = item.classList.contains('is-closing');
+                    var isCurrentlyOpen = item.open && !isClosing;
+
+                    var computedStyle = window.getComputedStyle(wrap);
+                    var currentHeight = wrap.getBoundingClientRect().height;
+                    var currentOpacity = parseFloat(computedStyle.opacity);
+                    if (isNaN(currentOpacity)) currentOpacity = isCurrentlyOpen ? 1 : 0;
+
+                    if (item._faqAnim) {
+                        try { item._faqAnim.cancel(); } catch (e) {}
+                        item._faqAnim = null;
+                    }
+
+                    if (!isCurrentlyOpen) {
+                        item.classList.remove('is-closing');
+                        item.open = true;
+                        item.classList.add('is-open');
+                        wrap.style.height = 'auto';
+                        var endHeight = wrap.scrollHeight;
+                        var startH = currentHeight > 0 ? currentHeight : 0;
+                        var startY = currentHeight > 0 ? 'translateY(-2px)' : 'translateY(-6px)';
+                        wrap.style.overflow = 'hidden';
+
+                        var animIn = wrap.animate(
+                            [
+                                { height: startH + 'px', opacity: currentOpacity, transform: startY },
+                                { height: endHeight + 'px', opacity: 1, transform: 'translateY(0)' }
+                            ],
+                            { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+                        );
+                        item._faqAnim = animIn;
+                        animIn.onfinish = function() {
+                            item._faqAnim = null;
+                            item.classList.remove('is-closing');
+                            wrap.style.height = '';
+                            wrap.style.overflow = '';
+                        };
+                        animIn.oncancel = function() {
+                            item._faqAnim = null;
+                        };
+                    } else {
+                        item.classList.remove('is-open');
+                        item.classList.add('is-closing');
+                        var startHeight = currentHeight > 0 ? currentHeight : wrap.scrollHeight;
+                        wrap.style.overflow = 'hidden';
+
+                        var animOut = wrap.animate(
+                            [
+                                { height: startHeight + 'px', opacity: currentOpacity, transform: 'translateY(0)' },
+                                { height: '0px', opacity: 0, transform: 'translateY(-6px)' }
+                            ],
+                            { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+                        );
+                        item._faqAnim = animOut;
+                        animOut.onfinish = function() {
+                            item._faqAnim = null;
+                            item.open = false;
+                            item.classList.remove('is-closing');
+                            wrap.style.height = '';
+                            wrap.style.overflow = '';
+                        };
+                        animOut.oncancel = function() {
+                            item._faqAnim = null;
+                        };
+                    }
+                });
+            });
+
             // 1. Scroll Progress Bar
             var progressBar = document.getElementById('scroll-progress-bar');
             if (progressBar) {
@@ -3737,6 +4054,66 @@
                     });
                 });
             }
+
+            // 4. Cross-Platform Click-to-Copy Phone Number (Windows, Android, iOS Safari, Desktop)
+            function fallbackCopyText(text) {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '0';
+                ta.style.left = '-9999px';
+                ta.style.fontSize = '16px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                try {
+                    ta.focus({ preventScroll: true });
+                } catch (e) {
+                    ta.focus();
+                }
+                ta.select();
+                try {
+                    ta.setSelectionRange(0, 999999);
+                } catch (e) {}
+                var ok = false;
+                try {
+                    ok = document.execCommand('copy');
+                } catch (e) {
+                    ok = false;
+                }
+                document.body.removeChild(ta);
+                return ok;
+            }
+
+            function markPhoneCopied(btn, phone) {
+                var hint = btn.querySelector('.copy-phone-hint');
+                var live = document.getElementById('copy-phone-live-status');
+                if (btn._copyTimer) clearTimeout(btn._copyTimer);
+                btn.classList.add('copied');
+                if (hint) hint.textContent = '✓ کپی شد!';
+                if (live) live.textContent = 'شماره ' + phone + ' در کلیپ‌بورد کپی شد.';
+                btn._copyTimer = setTimeout(function() {
+                    btn.classList.remove('copied');
+                    if (hint) hint.textContent = 'کپی شماره';
+                    btn._copyTimer = null;
+                }, 2400);
+            }
+
+            document.addEventListener('click', function(ev) {
+                var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-phone]') : null;
+                if (!btn) return;
+                var phone = btn.getAttribute('data-copy-phone') || '';
+                if (!phone) return;
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    navigator.clipboard.writeText(phone).then(function() {
+                        markPhoneCopied(btn, phone);
+                    }).catch(function() {
+                        if (fallbackCopyText(phone)) markPhoneCopied(btn, phone);
+                    });
+                } else {
+                    if (fallbackCopyText(phone)) markPhoneCopied(btn, phone);
+                }
+            });
         })();
     </script>
 </body>

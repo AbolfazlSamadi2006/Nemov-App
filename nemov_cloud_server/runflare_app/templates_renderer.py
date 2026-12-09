@@ -636,7 +636,7 @@ def render_legal_page(page_key: str) -> str:
     """Renders eNAMAD-compliant legal/support pages (/terms, /privacy, /refund, /contact)."""
     support_phone = os.environ.get("SUPPORT_PHONE", "09336427711").strip() or "09336427711"
     support_phone_fa = support_phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-    support_email = os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip() or "support@nemovapp.ir"
+    support_email = os.environ.get("SUPPORT_EMAIL", "a.samadi2006@gmail.com").strip() or "a.samadi2006@gmail.com"
     support_tg = os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip() or "https://t.me/AqaSamadi"
 
     pages: dict[str, tuple[str, str]] = {
@@ -689,7 +689,7 @@ def render_legal_page(page_key: str) -> str:
             <div class="contact-card-box">
                 <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
                 <div><strong>نشانی دفتر و باشگاه مرجع:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
-                <div><strong>تلفن تماس و پشتیبانی:</strong> <a href="tel:{escape_html(support_phone)}" dir="ltr">{escape_html(support_phone_fa)}</a></div>
+                <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone)}" aria-label="کپی شماره تماس {escape_html(support_phone)} در کلیپ‌بورد"><span dir="ltr">{escape_html(support_phone_fa)}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
                 <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
                 <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>
                 <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ الی ۲۱</div>
@@ -821,6 +821,41 @@ def render_legal_page(page_key: str) -> str:
             font-size: 14px;
         }}
         .contact-card-box a {{ color: #FCA5A5; text-decoration: none; font-weight: 700; }}
+        .copy-phone-inline-btn {{
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            color: #FCA5A5;
+            font-family: inherit;
+            font-size: 13.5px;
+            font-weight: 700;
+            padding: 5px 12px;
+            border-radius: 9px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }}
+        .copy-phone-inline-btn:hover {{
+            background: rgba(255, 255, 255, 0.12);
+            border-color: rgba(255, 255, 255, 0.32);
+        }}
+        .copy-phone-inline-btn.copied {{
+            background: rgba(34, 197, 94, 0.16);
+            border-color: rgba(34, 197, 94, 0.55);
+            color: #BBF7D0;
+        }}
+        .copy-phone-badge {{
+            font-size: 11px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            color: #CBD5E1;
+        }}
+        .copy-phone-inline-btn.copied .copy-phone-badge {{
+            background: rgba(34, 197, 94, 0.28);
+            color: #DCFCE7;
+        }}
         .legal-footer {{
             border-top: 1px solid rgba(255, 255, 255, 0.08);
             background: #060709;
@@ -868,5 +903,53 @@ def render_legal_page(page_key: str) -> str:
         {enamad_html}
         <div style="font-size:12px;color:#64748B;">تمامی حقوق برای نرم‌افزار مدیریت ورزشی نِمُو محفوظ است © ۲۰۲۶</div>
     </footer>
+    <script>
+        (function() {{
+            function fallbackCopy(text) {{
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.top = '0';
+                ta.style.left = '-9999px';
+                ta.style.fontSize = '16px';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                try {{ ta.focus({{ preventScroll: true }}); }} catch (e) {{ ta.focus(); }}
+                ta.select();
+                try {{ ta.setSelectionRange(0, 999999); }} catch (e) {{}}
+                var ok = false;
+                try {{ ok = document.execCommand('copy'); }} catch (e) {{ ok = false; }}
+                document.body.removeChild(ta);
+                return ok;
+            }}
+            function markCopied(btn) {{
+                var b = btn.querySelector('.copy-phone-badge');
+                if (btn._copyTimer) clearTimeout(btn._copyTimer);
+                btn.classList.add('copied');
+                if (b) b.textContent = '✓ کپی شد!';
+                btn._copyTimer = setTimeout(function() {{
+                    btn.classList.remove('copied');
+                    if (b) b.textContent = 'کپی شماره';
+                    btn._copyTimer = null;
+                }}, 2400);
+            }}
+            document.addEventListener('click', function(ev) {{
+                var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy-phone]') : null;
+                if (!btn) return;
+                var phone = btn.getAttribute('data-copy-phone') || '';
+                if (!phone) return;
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {{
+                    navigator.clipboard.writeText(phone).then(function() {{
+                        markCopied(btn);
+                    }}).catch(function() {{
+                        if (fallbackCopy(phone)) markCopied(btn);
+                    }});
+                }} else {{
+                    if (fallbackCopy(phone)) markCopied(btn);
+                }}
+            }});
+        }})();
+    </script>
 </body>
 </html>"""

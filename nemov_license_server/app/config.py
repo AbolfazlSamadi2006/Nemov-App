@@ -253,7 +253,7 @@ class Settings:
     enamad_id: str = ""
     enamad_code: str = ""
     support_phone: str = "09336427711"
-    support_email: str = "support@nemovapp.ir"
+    support_email: str = "a.samadi2006@gmail.com"
     support_telegram: str = "https://t.me/AqaSamadi"
     admin_secret_path: str = DEFAULT_ADMIN_SECRET_PATH
     admin_username: str = "abolfazl"
@@ -295,7 +295,7 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         enamad_id=os.environ.get("ENAMAD_ID", "").strip(),
         enamad_code=os.environ.get("ENAMAD_CODE", "").strip(),
         support_phone=os.environ.get("SUPPORT_PHONE", "09336427711").strip(),
-        support_email=os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip(),
+        support_email=os.environ.get("SUPPORT_EMAIL", "a.samadi2006@gmail.com").strip(),
         support_telegram=os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip(),
         admin_secret_path=normalize_admin_path(os.environ.get("ADMIN_SECRET_PATH", "")),
         admin_username=(os.environ.get("ADMIN_USERNAME", "abolfazl").strip() or "abolfazl"),

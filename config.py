@@ -215,12 +215,12 @@ LICENSE_PUBLIC_KEY_B64 = os.environ.get(
 ).strip()
 LICENSE_ENFORCEMENT_MODE = os.environ.get("NEMOV_LICENSE_ENFORCEMENT", "soft").strip().lower()
 
-# Support Email Settings (Gmail SMTP)
-SUPPORT_EMAIL_ADDRESS = "gymassistantapp.support@gmail.com"
-SUPPORT_EMAIL_DISPLAY_ADDRESS = "support@nemovapp.ir"
-SUPPORT_EMAIL_APP_PASSWORD = "bfiwutjzroelfpow"
+# Support Email Settings (disabled by default until explicitly configured via environment)
+SUPPORT_EMAIL_ADDRESS = os.environ.get("NEMOV_SUPPORT_EMAIL_ADDRESS", "").strip()
+SUPPORT_EMAIL_DISPLAY_ADDRESS = os.environ.get("NEMOV_SUPPORT_EMAIL_DISPLAY", "").strip()
+SUPPORT_EMAIL_APP_PASSWORD = os.environ.get("NEMOV_SUPPORT_EMAIL_APP_PASSWORD", "").strip()
 SUPPORT_EMAIL_SENDER_NAME = "پشتیبانی نرم‌افزار مدیریت ورزشی نِمو (Nemov)"
-SMTP_SERVER = "smtp.gmail.com"
+SMTP_SERVER = os.environ.get("NEMOV_SMTP_SERVER", "").strip()
 SMTP_PORT_SSL = 465
 SMTP_PORT_TLS = 587
 

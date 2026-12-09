@@ -108,9 +108,6 @@ def render_layout(
     """Wraps page content with consistent Nemov RTL header, nav, and eNAMAD-ready trust footer."""
     safe_title = html.escape(title)
     main_site = html.escape(settings.main_site_url)
-    phone_fa = to_persian_digits(settings.support_phone)
-    email_esc = html.escape(settings.support_email)
-    tg_esc = html.escape(settings.support_telegram)
     enamad_html = _render_enamad_seal(settings)
 
     def _cls(name: str) -> str:
@@ -149,24 +146,44 @@ def render_layout(
 
   <footer class="site-footer">
     <div class="container">
+      <div class="footer-pre-cta">
+        <div>
+          <h2>آماده حرفه‌ای‌سازی مدیریت باشگاه و شاگردان خود هستید؟</h2>
+          <p>اشتراک خود را آنلاین تهیه کنید یا در پنل کاربری وضعیت دستگاه‌ها و فاکتورهای نِمو را مدیریت نمایید.</p>
+        </div>
+        <div class="footer-cta-actions">
+          <a href="/checkout" class="btn btn-primary">انتخاب و خرید اشتراک</a>
+          <a href="/dashboard" class="btn btn-secondary">پنل اشتراک من</a>
+        </div>
+      </div>
+
       <div class="footer-grid">
         <div>
           <div class="brand" style="margin-bottom:12px;">
             <img src="/static/nemov_logo.png" alt="نِمو" />
             <div>
-              <div class="brand-title">نرم‌افزار مدیریت ورزشی نِمو (Nemov)</div>
-              <div class="brand-sub">توسعه‌یافته توسط ابوالفضل صمدی کوچکسرائی</div>
+              <div class="brand-title">نِمو • Nemov</div>
+              <div class="brand-sub">توسعه‌یافته توسط مهندس ابوالفضل صمدی کوچکسرائی</div>
             </div>
           </div>
-          <p style="color:#94a3b8;font-size:0.88rem;line-height:1.8;">
-            سامانه رسمی فروش و مدیریت اشتراک نرم‌افزار دسکتاپ نِمو. پرداخت‌ها از طریق درگاه پرداخت امن زرین‌پال انجام شده و بلافاصله روی حساب کاربری مربی فعال می‌شوند.
+          <p style="color:#94a3b8;font-size:0.86rem;line-height:1.8;">
+            سامانه رسمی فروش و مدیریت اشتراک نرم‌افزار دسکتاپ نِمو. پرداخت‌ها از طریق درگاه امن زرین‌پال انجام شده و بلافاصله روی حساب کاربری مربی فعال می‌شوند.
           </p>
         </div>
 
         <div>
-          <h3 style="font-size:1rem;margin-bottom:12px;">دسترسی و اعتماد</h3>
+          <h3 class="footer-col-title">دسترسی سریع</h3>
           <ul class="footer-links">
             <li><a href="/">مشاهده پلن‌ها و قیمت‌ها</a></li>
+            <li><a href="/checkout">خرید آنلاین اشتراک</a></li>
+            <li><a href="/dashboard">پنل اشتراک من</a></li>
+            <li><a href="{main_site}" target="_blank" rel="noopener">وب‌سایت اصلی نِمو</a></li>
+          </ul>
+        </div>
+
+        <div>
+          <h3 class="footer-col-title">پشتیبانی و قوانین</h3>
+          <ul class="footer-links">
             <li><a href="/faq">سوالات متداول (FAQ)</a></li>
             <li><a href="/terms">قوانین و مقررات استفاده</a></li>
             <li><a href="/privacy">سیاست حفظ حریم خصوصی</a></li>
@@ -174,21 +191,18 @@ def render_layout(
           </ul>
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:14px;align-items:flex-start;">
-          <div>
-            <h3 style="font-size:1rem;margin-bottom:8px;">پشتیبانی مستقیم</h3>
-            <ul class="footer-links">
-              <li>تلفن پشتیبانی: <a href="tel:{html.escape(settings.support_phone)}">{phone_fa}</a></li>
-              <li>ایمیل: <a href="mailto:{email_esc}">{email_esc}</a></li>
-              <li>تلگرام: <a href="{tg_esc}" target="_blank" rel="noopener">پشتیبانی تلگرام</a></li>
-            </ul>
+        <div>
+          <h3 class="footer-col-title">تضمین و نماد اعتماد</h3>
+          <div class="footer-trust-card">
+            {enamad_html}
+            <span class="footer-zp-chip">✓ تحویل آنی لایسنس پس از پرداخت</span>
           </div>
-          {enamad_html}
         </div>
       </div>
 
       <div class="footer-bottom">
-        © ۱۴۰۵ نرم‌افزار مدیریت ورزشی نِمو (Nemov) — تمامی حقوق برای توسعه‌دهنده محفوظ است.
+        <div>© ۱۴۰۵ تمامی حقوق مادی و معنوی سامانه و نرم‌افزار مدیریت ورزشی نِمو محفوظ است.</div>
+        <div>پشتیبانی همه‌روزه ۹ تا ۲۱ • ایران</div>
       </div>
     </div>
   </footer>
@@ -204,10 +218,58 @@ def render_layout(
     function formatTomanFa(n) {{
       return toFaDigits(Number(n || 0).toLocaleString('en-US'));
     }}
+    function fallbackCopyText(text) {{
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '-9999px';
+      ta.style.fontSize = '16px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      try {{ ta.focus({{ preventScroll: true }}); }} catch (e) {{ ta.focus(); }}
+      ta.select();
+      try {{ ta.setSelectionRange(0, 999999); }} catch (e) {{}}
+      let ok = false;
+      try {{ ok = document.execCommand('copy'); }} catch (e) {{ ok = false; }}
+      document.body.removeChild(ta);
+      return ok;
+    }}
+    function markPhoneCopied(btn) {{
+      const pill = btn.querySelector('.copy-phone-pill');
+      if (btn._copyTimer) clearTimeout(btn._copyTimer);
+      btn.classList.add('copied');
+      if (pill) pill.textContent = '✓ کپی شد!';
+      btn._copyTimer = setTimeout(() => {{
+        btn.classList.remove('copied');
+        if (pill) pill.textContent = 'کپی شماره';
+        btn._copyTimer = null;
+      }}, 2400);
+    }}
     document.addEventListener('click', (ev) => {{
       const btn = ev.target.closest('.faq-q');
       if (btn) {{
-        btn.closest('.faq-item').classList.toggle('open');
+        const item = btn.closest('.faq-item');
+        if (item) {{
+          const isOpen = item.classList.toggle('open');
+          btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }}
+        return;
+      }}
+      const copyBtn = ev.target.closest('[data-copy-phone]');
+      if (copyBtn) {{
+        const phone = copyBtn.getAttribute('data-copy-phone') || '';
+        if (!phone) return;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {{
+          navigator.clipboard.writeText(phone).then(() => {{
+            markPhoneCopied(copyBtn);
+          }}).catch(() => {{
+            if (fallbackCopyText(phone)) markPhoneCopied(copyBtn);
+          }});
+        }} else {{
+          if (fallbackCopyText(phone)) markPhoneCopied(copyBtn);
+        }}
       }}
     }});
   </script>
@@ -221,11 +283,11 @@ def _render_faq_items_html() -> str:
     for q, a in FAQ_ITEMS:
         parts.append(
             f'<div class="faq-item">'
-            f'<button type="button" class="faq-q">'
+            f'<button type="button" class="faq-q" aria-expanded="false">'
             f"<span>{html.escape(q)}</span>"
-            f'<span style="color:#94a3b8;font-size:1.2rem;">+</span>'
+            f'<span class="faq-plus" aria-hidden="true">+</span>'
             f"</button>"
-            f'<div class="faq-a">{html.escape(a)}</div>'
+            f'<div class="faq-a"><div class="faq-a-inner"><div class="faq-a-content">{html.escape(a)}</div></div></div>'
             f"</div>"
         )
     return "\n".join(parts)
@@ -1023,8 +1085,8 @@ def render_contact_page(settings: Settings) -> str:
         <div style="display:flex;flex-direction:column;gap:14px;background:#171a24;padding:20px;border-radius:14px;font-size:0.96rem;">
           <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
           <div><strong>محل فعالیت:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
-          <div><strong>تلفن تماس و پشتیبانی:</strong> <a href="tel:{html.escape(settings.support_phone)}" style="color:#fca5a5;">{phone_fa}</a></div>
-          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;">{email_esc}</a></div>
+          <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(settings.support_phone)}" aria-label="کپی شماره تماس {html.escape(settings.support_phone)} در کلیپ‌بورد"><span dir="ltr">{phone_fa}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
+          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
           <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
         </div>

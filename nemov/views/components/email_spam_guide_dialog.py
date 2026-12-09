@@ -144,7 +144,11 @@ class EmailSpamGuideDialog(QDialog):
         m2_layout.addWidget(lbl_m2_desc)
 
         # Support email display and Copy button
-        email_addr = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", getattr(config, "SUPPORT_EMAIL_ADDRESS", "support@nemovapp.ir"))
+        email_addr = (
+            getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").strip()
+            or getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip()
+            or "a.samadi2006@gmail.com"
+        )
         email_row = QHBoxLayout()
         email_row.setSpacing(8)
 

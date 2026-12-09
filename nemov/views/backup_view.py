@@ -1488,10 +1488,11 @@ class BackupView(QWidget):
             self.txt_phone.setText(u.phone or "")
             email_val = (u.email or "").strip()
             system_support_emails = {
-                getattr(config, "SUPPORT_EMAIL_ADDRESS", "").lower(),
-                getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").lower(),
-                "support@nemovapp.ir",
-                "gymassistantapp.support@gmail.com"
+                addr for addr in (
+                    getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip().lower(),
+                    getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").strip().lower(),
+                )
+                if addr
             }
             if email_val.lower() in system_support_emails:
                 email_val = ""

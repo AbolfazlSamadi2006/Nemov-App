@@ -74,11 +74,13 @@ class EmailService:
     @classmethod
     def _create_smtp_connection(cls):
         """Creates an authenticated SMTP connection using SSL (Port 465) or TLS (Port 587)."""
-        smtp_host = getattr(config, "SMTP_SERVER", "smtp.gmail.com")
+        smtp_host = getattr(config, "SMTP_SERVER", "").strip()
         smtp_port_ssl = getattr(config, "SMTP_PORT_SSL", 465)
         smtp_port_tls = getattr(config, "SMTP_PORT_TLS", 587)
-        email_addr = getattr(config, "SUPPORT_EMAIL_ADDRESS", "gymassistantapp.support@gmail.com")
-        app_password = getattr(config, "SUPPORT_EMAIL_APP_PASSWORD", "bfiwutjzroelfpow")
+        email_addr = getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip()
+        app_password = getattr(config, "SUPPORT_EMAIL_APP_PASSWORD", "").strip()
+        if not smtp_host or not email_addr or not app_password:
+            raise RuntimeError("سرویس ارسال ایمیل در حال حاضر فعال و پیکربندی نشده است.")
 
         # Try Port 465 SSL first
         try:
@@ -102,8 +104,8 @@ class EmailService:
         """
         Sends an HTML email with the 5-digit verification OTP code.
         """
-        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "gymassistantapp.support@gmail.com")
-        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "support@nemovapp.ir")
+        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip()
+        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").strip() or auth_email
         sender_name = getattr(config, "SUPPORT_EMAIL_SENDER_NAME", "پشتیبانی نرم‌افزار مدیریت ورزشی نِمُو (Nemov)")
 
         msg = MIMEMultipart("alternative")
@@ -258,7 +260,7 @@ class EmailService:
 
         try:
             with cls._create_smtp_connection() as server:
-                server.sendmail(auth_email, [to_email], msg.as_string())
+                server.sendmail(auth_email or sender_email, [to_email], msg.as_string())
             return True, "کد تایید یک‌بارمصرف با موفقیت به ایمیل شما ارسال شد."
         except Exception as e:
             err_msg = str(e)
@@ -284,8 +286,8 @@ class EmailService:
         except Exception:
             pass
 
-        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "gymassistantapp.support@gmail.com")
-        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "support@nemovapp.ir")
+        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip()
+        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").strip() or auth_email
         sender_name = getattr(config, "SUPPORT_EMAIL_SENDER_NAME", "پشتیبانی نرم‌افزار مدیریت ورزشی نِمُو (Nemov)")
 
         msg = MIMEMultipart("alternative")
@@ -472,7 +474,7 @@ class EmailService:
 
         try:
             with cls._create_smtp_connection() as server:
-                server.sendmail(auth_email, [to_email], msg.as_string())
+                server.sendmail(auth_email or sender_email, [to_email], msg.as_string())
             return True, "کد امنیتی یک‌بارمصرف با موفقیت به ایمیل شما ارسال شد."
         except Exception as e:
             err_msg = str(e)
@@ -490,8 +492,8 @@ class EmailService:
         if not os.path.exists(backup_filepath):
             return False, "فایل پشتیبان در مسیر مشخص‌شده یافت نشد."
 
-        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "gymassistantapp.support@gmail.com")
-        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "support@nemovapp.ir")
+        auth_email = getattr(config, "SUPPORT_EMAIL_ADDRESS", "").strip()
+        sender_email = getattr(config, "SUPPORT_EMAIL_DISPLAY_ADDRESS", "").strip() or auth_email
         sender_name = getattr(config, "SUPPORT_EMAIL_SENDER_NAME", "پشتیبانی نرم‌افزار مدیریت ورزشی نِمُو (Nemov)")
 
         metadata = metadata or {}
@@ -707,7 +709,7 @@ class EmailService:
         # Send via SMTP
         try:
             with cls._create_smtp_connection() as server:
-                server.sendmail(auth_email, [to_email], msg.as_string())
+                server.sendmail(auth_email or sender_email, [to_email], msg.as_string())
             return True, f"نسخه پشتیبان با موفقیت به ایمیل {to_email} ارسال شد."
         except Exception as e:
             err_msg = str(e)
