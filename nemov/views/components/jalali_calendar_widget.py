@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import pyqtSignal, Qt
 import jdatetime
-from nemov.utils.jalali_date import get_today_shamsi, format_shamsi
+from nemov.utils.jalali_date import get_today_shamsi, parse_shamsi
 from nemov.utils.theme_manager import ThemeManager
 
 class JalaliCalendarDialog(QDialog):
@@ -41,22 +41,34 @@ class JalaliCalendarDialog(QDialog):
                 font-size: 13px;
                 font-weight: bold;
             }}
-            QPushButton#cal_day_btn:hover {{
-                background-color: {palette.primary};
-                border: 1px solid {palette.primary};
-                color: {palette.text_primary};
-            }}
             QPushButton#cal_day_btn[today="true"] {{
                 border: 2px solid {palette.primary};
-                background-color: {palette.bg_card};
+                background-color: {palette.bg_surface};
+                color: {palette.text_primary};
+            }}
+            QPushButton#cal_day_btn[selected="true"] {{
+                background-color: {palette.primary};
+                color: {palette.primary_text};
+                border: 2px solid {palette.primary};
+            }}
+            QPushButton#cal_day_btn:hover {{
+                background-color: {palette.primary_hover};
+                border: 1px solid {palette.primary_hover};
+                color: {palette.primary_text};
+            }}
+            QPushButton#cal_day_btn[selected="true"]:hover {{
+                background-color: {palette.primary_hover};
+                border: 2px solid {palette.primary_hover};
+                color: {palette.primary_text};
             }}
         """)
 
+        self.selected_date = None
         if initial_date:
             try:
-                parts = format_shamsi(initial_date).split("/")
-                self.current_year = int(parts[0])
-                self.current_month = int(parts[1])
+                parsed = parse_shamsi(str(initial_date))
+                self.selected_date = (parsed.year, parsed.month, parsed.day)
+                self.current_year, self.current_month = parsed.year, parsed.month
             except Exception:
                 today = jdatetime.date.today()
                 self.current_year, self.current_month = today.year, today.month
@@ -77,17 +89,23 @@ class JalaliCalendarDialog(QDialog):
 
         lbl_month = QLabel("ماه:")
         self.month_combo = QComboBox()
+        self.month_combo.blockSignals(True)
         month_names = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"]
         for idx, m_name in enumerate(month_names, start=1):
             self.month_combo.addItem(m_name, idx)
-        self.month_combo.setCurrentIndex(self.current_month - 1)
+        self.month_combo.setCurrentIndex(max(0, min(11, self.current_month - 1)))
+        self.month_combo.blockSignals(False)
         self.month_combo.currentIndexChanged.connect(self.on_month_changed)
 
         lbl_year = QLabel("سال:")
         self.year_combo = QComboBox()
-        for y in range(1300, 1451):
+        self.year_combo.blockSignals(True)
+        min_y = min(1300, self.current_year)
+        max_y = max(1450, self.current_year)
+        for y in range(min_y, max_y + 1):
             self.year_combo.addItem(str(y), y)
         self.year_combo.setCurrentText(str(self.current_year))
+        self.year_combo.blockSignals(False)
         self.year_combo.currentTextChanged.connect(self.on_year_changed)
 
 
@@ -122,6 +140,8 @@ class JalaliCalendarDialog(QDialog):
             item = self.grid_layout.takeAt(0)
             widget = item.widget()
             if widget:
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
 
         palette = ThemeManager.get_current_palette()
@@ -133,7 +153,7 @@ class JalaliCalendarDialog(QDialog):
             lbl.setStyleSheet(f"""
                 QLabel {{
                     background-color: {palette.primary};
-                    color: {palette.text_primary};
+                    color: {palette.primary_text};
                     font-size: 13px;
                     font-weight: bold;
                     border-radius: 6px;
@@ -167,6 +187,9 @@ class JalaliCalendarDialog(QDialog):
                 if self.current_year == today.year and self.current_month == today.month and day == today.day:
                     btn.setProperty("today", "true")
 
+                if self.selected_date == (self.current_year, self.current_month, day):
+                    btn.setProperty("selected", "true")
+
                 btn.clicked.connect(lambda _, d=day: self.select_day(d))
                 self.grid_layout.addWidget(btn, row, col)
 
@@ -178,6 +201,7 @@ class JalaliCalendarDialog(QDialog):
             pass
 
     def select_day(self, day):
+        self.selected_date = (self.current_year, self.current_month, day)
         selected_str = f"{self.current_year:04d}/{self.current_month:02d}/{day:02d}"
         self.date_selected.emit(selected_str)
         self.accept()
