@@ -137,7 +137,7 @@ class NemovWebsiteBranchSyncTest(unittest.TestCase):
 
             r_css = client.get("/static/store.css", headers={"host": "license.nemovapp.ir"})
             self.assertEqual(r_css.status_code, 200)
-            self.assertIn("margin-top: 42px;", r_css.text)
+            self.assertIn("margin: 42px auto;", r_css.text)
 
             # Dispose license engine before deleting temp dir on Windows
             if getattr(stage_main.app, "_license_app", None) is not None:

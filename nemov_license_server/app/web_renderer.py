@@ -120,7 +120,7 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/png" href="/static/nemov_logo.png" />
-  <link rel="stylesheet" href="/static/store.css" />
+  <link rel="stylesheet" href="/static/store.css?v=20261210" />
 </head>
 <body>
   <header class="site-header">
