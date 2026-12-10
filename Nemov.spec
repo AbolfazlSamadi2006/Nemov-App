@@ -18,7 +18,8 @@ a = Analysis(
         'imageio_ffmpeg',
         'openpyxl',
         'requests',
-        'cryptography'
+        'cryptography',
+        'PyQt6.QtSvg'
     ] + collect_submodules('reportlab') + collect_submodules('cryptography') + collect_submodules('nemov'),
     hookspath=[],
     hooksconfig={},

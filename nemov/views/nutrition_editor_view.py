@@ -13,6 +13,7 @@ from nemov.views.components.day_management_dialogs import DaySelectionReductionD
 from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
 from nemov.views.components.animated_accordion import AnimatedAccordionCurtain
 from nemov.views.components.draft_banner import DraftBanner
+from nemov.views.components.undo_redo_rocker import UndoRedoRockerWidget, ThemedAddButton
 from nemov.utils.theme_manager import ThemeManager
 
 class NutritionEditorView(QWidget):
@@ -54,7 +55,9 @@ class NutritionEditorView(QWidget):
             get_meta_fn=self._get_draft_meta,
             debounce_ms=3000,
         )
-        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
+        self._draft_binder.banner_state_changed.connect(self._sync_draft_banner)
+        if hasattr(self, "draft_banner"):
+            self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
 
         # Keyboard shortcuts
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo)
@@ -899,15 +902,20 @@ class NutritionEditorView(QWidget):
                 days_data.append({"day_title": day_tab_text, "meals": meals_list})
         return days_data
 
+    @staticmethod
+    def _count_nutrition_day_foods(day_data: dict) -> int:
+        if not isinstance(day_data, dict):
+            return 0
+        return sum(
+            len([
+                item for item in m.get("items", [])
+                if item.get("food_id") or (item.get("food_text") and "انتخاب" not in item.get("food_text"))
+            ])
+            for m in day_data.get("meals", [])
+        )
+
     def _has_non_empty_nutrition_days(self, days_data: list) -> bool:
-        if not days_data:
-            return False
-        for d in days_data:
-            for m in d.get("meals", []):
-                for item in m.get("items", []):
-                    if item.get("food_id") or (item.get("food_text") and "انتخاب" not in item.get("food_text")):
-                        return True
-        return False
+        return bool(days_data and any(self._count_nutrition_day_foods(d) > 0 for d in days_data))
 
     def on_days_pattern_changed(self):
         new_mode = self.combo_days.currentData() or "all_days"
@@ -934,44 +942,51 @@ class NutritionEditorView(QWidget):
         selected_days = None
 
         if new_count < old_count:
-            # Decreasing
-            summary = []
-            for idx, d in enumerate(current_days):
-                tot_food = sum(len([item for item in m.get("items", []) if item.get("food_id") or (item.get("food_text") and "انتخاب" not in item.get("food_text"))]) for m in d.get("meals", []))
-                summary.append((idx, d.get("day_title", f"روز {idx+1}"), f"{tot_food} ماده غذایی"))
-
-            dlg = DaySelectionReductionDialog(summary, new_count, self, is_nutrition=True)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                self.combo_days.blockSignals(True)
-                idx = self.combo_days.findData(old_mode)
-                if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                self.combo_days.blockSignals(False)
-                return
-
-            if dlg.start_fresh:
-                selected_days = []
+            # Decreasing: only prompt if any dropped day actually has foods
+            dropped_has_content = any(self._count_nutrition_day_foods(d) > 0 for d in current_days[new_count:])
+            if not self._has_non_empty_nutrition_days(current_days) or not dropped_has_content:
+                selected_days = current_days[:new_count]
             else:
-                selected_days = [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
+                summary = []
+                for idx, d in enumerate(current_days):
+                    tot_food = self._count_nutrition_day_foods(d)
+                    summary.append((idx, d.get("day_title", f"روز {idx+1}"), f"{tot_food} ماده غذایی", tot_food))
+
+                dlg = DaySelectionReductionDialog(summary, new_count, self, is_nutrition=True)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_mode)
+                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+
+                if dlg.start_fresh:
+                    selected_days = []
+                else:
+                    selected_days = [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
 
         elif new_count > old_count:
-            # Increasing
+            # Increasing: instant append unless a non-empty cached plan exists for target mode
             cached_plan = self._days_cache.get(new_mode)
             has_cached = bool(cached_plan and self._has_non_empty_nutrition_days(cached_plan))
 
-            dlg = DayIncreaseChoiceDialog(new_count, old_count, self, is_nutrition=True, has_cached_plan=has_cached)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                self.combo_days.blockSignals(True)
-                idx = self.combo_days.findData(old_mode)
-                if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                self.combo_days.blockSignals(False)
-                return
-
-            if dlg.choice == "restore" and cached_plan:
-                selected_days = cached_plan
-            elif dlg.choice == "fresh":
-                selected_days = []
-            else:
+            if not has_cached:
                 selected_days = current_days
+            else:
+                dlg = DayIncreaseChoiceDialog(new_count, old_count, self, is_nutrition=True, has_cached_plan=True)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_mode)
+                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+
+                if dlg.choice == "restore" and cached_plan:
+                    selected_days = cached_plan
+                elif dlg.choice == "fresh":
+                    selected_days = []
+                else:
+                    selected_days = current_days
 
         else:
             # Same count (e.g. switching between training_rest and 2_days)
@@ -1063,11 +1078,18 @@ class NutritionEditorView(QWidget):
     def _sync_draft_banner(self, active: bool = None):
         if not hasattr(self, "draft_banner"):
             return
+        binder = getattr(self, "_draft_binder", None)
         if active is None:
-            binder = getattr(self, "_draft_binder", None)
-            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+            active = bool(binder and binder.should_show_banner())
         if active:
-            self.draft_banner.show_banner(self.get_unfinished_summary())
+            meta = self._get_draft_meta()
+            items_count = sum(table.rowCount() for _k, table in getattr(self, "meal_tables", []))
+            time_label = binder.get_time_label() if binder else ""
+            self.draft_banner.show_banner(
+                title=meta.get("title", ""),
+                summary=f"{items_count} ماده غذایی",
+                time_label=time_label,
+            )
         else:
             self.draft_banner.hide_banner()
 
@@ -1131,7 +1153,10 @@ class NutritionEditorView(QWidget):
             if binder and ctx:
                 ctx.__exit__(None, None, None)
             self._loading_plan = False
-        self._sync_draft_banner(True)
+        if binder:
+            binder.mark_restored(draft.get("updated_at"))
+        else:
+            self._sync_draft_banner(True)
 
     def _push_undo_state(self):
         self._snapshot_change()
@@ -2149,32 +2174,23 @@ class NutritionEditorView(QWidget):
         """)
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(4, 0, 4, 0)
-        bar_layout.setSpacing(6)
+        bar_layout.setSpacing(8)
 
-        self.btn_undo = QPushButton("↩️ Undo")
-        self.btn_undo.setObjectName("undo_button")
-        self.btn_undo.setFixedHeight(32)
-        self.btn_undo.setToolTip("بازگشت به مرحله قبل (Ctrl+Z)")
-        self.btn_undo.clicked.connect(self.undo)
+        self.undo_redo_rocker = UndoRedoRockerWidget(height=36, width=156, parent=bar)
+        self.undo_redo_rocker.undo_clicked.connect(self.undo)
+        self.undo_redo_rocker.redo_clicked.connect(self.redo)
 
-        self.btn_redo = QPushButton("↪️ Redo")
-        self.btn_redo.setObjectName("redo_button")
-        self.btn_redo.setFixedHeight(32)
-        self.btn_redo.setToolTip("انجام مجدد مرحله بعد (Ctrl+Y)")
-        self.btn_redo.clicked.connect(self.redo)
+        self.btn_undo = self.undo_redo_rocker.undo_proxy
+        self.btn_redo = self.undo_redo_rocker.redo_proxy
 
-        self.btn_add_food = QPushButton("➕ افزودن ماده غذایی")
-        self.btn_add_food.setObjectName("secondary_button")
-        self.btn_add_food.setFixedHeight(32)
-        self.btn_add_food.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_food = ThemedAddButton("افزودن ماده غذایی", height=36, parent=bar)
         self.btn_add_food.clicked.connect(self.on_add_food_clicked)
 
         self._undo_buttons = [self.btn_undo]
         self._redo_buttons = [self.btn_redo]
 
-        # In RTL layout: right-to-left renders Undo -> Redo -> Add Food at far left
-        bar_layout.addWidget(self.btn_undo)
-        bar_layout.addWidget(self.btn_redo)
+        # In RTL layout: right-to-left renders Rocker (قبلی | بعدی) -> Add Food at far left
+        bar_layout.addWidget(self.undo_redo_rocker)
         bar_layout.addWidget(self.btn_add_food)
 
         return bar

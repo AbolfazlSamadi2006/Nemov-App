@@ -6,19 +6,20 @@ from nemov.utils.theme_manager import ThemeManager
 
 class DraftBanner(QFrame):
     """
-    Slim in-form status banner shown while an active/restored draft exists,
-    allowing coaches to permanently discard unsaved draft work in place.
+    Slim in-form status banner shown when returning to an abandoned or restored draft,
+    allowing coaches to either dismiss the banner and continue editing or permanently discard.
     """
 
     discard_clicked = pyqtSignal()
+    dismiss_clicked = pyqtSignal()
 
-    DEFAULT_MESSAGE = "📝 پیش‌نویس ناتمام در حال ویرایش (ذخیره خودکار فعال)"
+    DEFAULT_MESSAGE = "📝 پیش‌نویس ناتمام"
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("draft_banner")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.setFixedHeight(40)
+        self.setFixedHeight(42)
         self._init_ui()
         self._apply_theme_style()
         try:
@@ -30,11 +31,18 @@ class DraftBanner(QFrame):
     def _init_ui(self):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 4, 12, 4)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         self.lbl_message = QLabel(self.DEFAULT_MESSAGE)
-        layout.addWidget(self.lbl_message)
-        layout.addStretch(1)
+        layout.addWidget(self.lbl_message, 1)
+
+        self.btn_dismiss = QPushButton("ادامه ویرایش ✕")
+        self.btn_dismiss.setObjectName("btn_dismiss_draft")
+        self.btn_dismiss.setFixedHeight(28)
+        self.btn_dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dismiss.setToolTip("بستن نوار و ادامه ویرایش (پیش‌نویس حفظ می‌شود)")
+        self.btn_dismiss.clicked.connect(self.dismiss_clicked.emit)
+        layout.addWidget(self.btn_dismiss)
 
         self.btn_discard = QPushButton("🗑️ صرف‌نظر از پیش‌نویس")
         self.btn_discard.setObjectName("btn_discard_draft")
@@ -52,7 +60,7 @@ class DraftBanner(QFrame):
 
     def _apply_theme_style(self):
         pal = ThemeManager.get_current_palette()
-        b_bg, b_fg, b_bd, _ = ThemeManager.get_tone_colors("blue", pal)
+        b_bg, b_fg, b_bd, b_hv = ThemeManager.get_tone_colors("blue", pal)
         r_bg, r_fg, r_bd, r_hv = ThemeManager.get_tone_colors("rose", pal)
 
         self.setStyleSheet(f"""
@@ -67,6 +75,20 @@ class DraftBanner(QFrame):
                 font-weight: bold;
                 background: transparent;
                 border: none;
+            }}
+            QPushButton#btn_dismiss_draft {{
+                background-color: transparent;
+                color: {b_fg};
+                border: 1px solid {b_bd};
+                border-radius: 6px;
+                padding: 2px 10px;
+                font-size: 11px;
+                font-weight: bold;
+            }}
+            QPushButton#btn_dismiss_draft:hover {{
+                background-color: {b_hv};
+                color: #FFFFFF;
+                border-color: {b_hv};
             }}
             QPushButton#btn_discard_draft {{
                 background-color: {r_bg};
@@ -84,12 +106,23 @@ class DraftBanner(QFrame):
             }}
         """)
 
-    def show_banner(self, title: str = ""):
+    def show_banner(self, title: str = "", summary: str = "", time_label: str = ""):
         clean = (title or "").strip()
-        if clean:
-            self.lbl_message.setText(f"📝 پیش‌نویس ناتمام: {clean} — ذخیره خودکار فعال")
-        else:
-            self.lbl_message.setText(self.DEFAULT_MESSAGE)
+        clean_summary = (summary or "").strip()
+        clean_time = (time_label or "").strip()
+
+        parts = [f"📝 پیش‌نویس رهاشده: {clean}" if clean else self.DEFAULT_MESSAGE]
+        if clean_summary and clean_summary not in clean:
+            parts.append(f" — {clean_summary}")
+        if clean_time:
+            if clean_time == "از نشست قبلی":
+                parts.append(" • از نشست قبلی")
+            else:
+                parts.append(f" • آخرین ویرایش: {clean_time}")
+
+        full_text = "".join(parts)
+        self.lbl_message.setText(full_text)
+        self.lbl_message.setToolTip(full_text)
         self.show()
 
     def hide_banner(self):

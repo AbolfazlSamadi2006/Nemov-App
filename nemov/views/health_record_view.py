@@ -403,7 +403,7 @@ class HealthRecordView(QWidget):
             debounce_ms=3000,
         )
         self.init_ui()
-        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
+        self._draft_binder.banner_state_changed.connect(self._sync_draft_banner)
         self.load_data()
         self.load_documents()
 
@@ -423,6 +423,7 @@ class HealthRecordView(QWidget):
 
         self.draft_banner = DraftBanner(self)
         self.draft_banner.discard_clicked.connect(self.revert_changes)
+        self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
         layout.addWidget(self.draft_banner)
 
         # Medical History Group
@@ -674,11 +675,17 @@ class HealthRecordView(QWidget):
     def _sync_draft_banner(self, active: bool = None):
         if not hasattr(self, "draft_banner"):
             return
+        binder = getattr(self, "_draft_binder", None)
         if active is None:
-            binder = getattr(self, "_draft_binder", None)
-            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+            active = bool(binder and binder.should_show_banner())
         if active:
-            self.draft_banner.show_banner(self._get_draft_meta().get("title", ""))
+            meta = self._get_draft_meta()
+            time_label = binder.get_time_label() if binder else ""
+            self.draft_banner.show_banner(
+                title=meta.get("title", ""),
+                summary="",
+                time_label=time_label,
+            )
         else:
             self.draft_banner.hide_banner()
 
@@ -718,7 +725,9 @@ class HealthRecordView(QWidget):
         self._check_dirty_state()
         if binder:
             binder.set_draft_id(draft.get("draft_id") or binder.draft_id)
-        self._sync_draft_banner(True)
+            binder.mark_restored(draft.get("updated_at"))
+        else:
+            self._sync_draft_banner(True)
 
     def _check_dirty_state(self):
         if not hasattr(self, "saved_data") or not hasattr(self, "btn_save") or not hasattr(self, "btn_reset"):

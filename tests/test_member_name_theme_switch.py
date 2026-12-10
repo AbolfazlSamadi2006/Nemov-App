@@ -136,10 +136,12 @@ class TestMemberNameThemeSwitch(unittest.TestCase):
                 f"Expected placeholder or photo label at row={row}",
             )
             if lbl_placeholder is not None:
+                pm = lbl_placeholder.pixmap()
+                self.assertIsNotNone(pm)
+                self.assertFalse(pm.isNull())
+                self.assertGreaterEqual(pm.width(), 34)
                 av_qss = lbl_placeholder.styleSheet()
-                self.assertIn(f"background-color: {pal.btn_sec_bg}", av_qss)
-                self.assertIn(f"border: 1px solid {pal.border}", av_qss)
-                self.assertIn(f"color: {pal.text_muted}", av_qss)
+                self.assertIn("background: transparent", av_qss)
             if lbl_photo is not None:
                 pm = lbl_photo.pixmap()
                 self.assertIsNotNone(pm)

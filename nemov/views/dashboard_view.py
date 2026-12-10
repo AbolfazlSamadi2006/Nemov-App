@@ -6,7 +6,12 @@ from PyQt6.QtCore import pyqtSignal, Qt, QTimer
 from PyQt6.QtGui import QPixmap, QFontMetrics
 from nemov.services.member_service import MemberService
 from nemov.utils.jalali_date import days_until_expire, get_today_shamsi
-from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
+from nemov.utils.image_utils import (
+    get_circular_pixmap,
+    get_gender_default_avatar,
+    normalize_gender_key,
+    resolve_image_path,
+)
 from nemov.views.components.circular_image_preview_dialog import CircularImagePreviewDialog
 
 class DashboardView(QWidget):
@@ -305,7 +310,7 @@ class DashboardView(QWidget):
 
             if not has_valid_photo:
                 lbl_avatar.setObjectName("member_avatar_placeholder")
-                lbl_avatar.setText("👤")
+                lbl_avatar.setProperty("avatar_gender", normalize_gender_key(getattr(m, "gender", "male")))
                 self._style_avatar_placeholder(lbl_avatar, palette)
 
             lbl_name = QLabel(m.full_name)
@@ -362,26 +367,11 @@ class DashboardView(QWidget):
             self.table.setItem(row, 5, status_item)
 
     def _style_avatar_placeholder(self, lbl_avatar: QLabel, palette) -> None:
-        if palette:
-            lbl_avatar.setStyleSheet(f"""
-                QLabel {{
-                    background-color: {palette.btn_sec_bg};
-                    border: 1px solid {palette.border};
-                    border-radius: 18px;
-                    color: {palette.text_muted};
-                    font-size: 16px;
-                }}
-            """)
-        else:
-            lbl_avatar.setStyleSheet("""
-                QLabel {
-                    background-color: #242424;
-                    border: 1px solid #444444;
-                    border-radius: 18px;
-                    color: #777777;
-                    font-size: 16px;
-                }
-            """)
+        is_dark = bool(getattr(palette, "is_dark", True)) if palette else True
+        gender_key = normalize_gender_key(lbl_avatar.property("avatar_gender") or "male")
+        lbl_avatar.setText("")
+        lbl_avatar.setStyleSheet("background: transparent; border: none;")
+        lbl_avatar.setPixmap(get_gender_default_avatar(gender=gender_key, size=36, is_dark=is_dark))
 
     def _apply_member_cells_theme(self, palette) -> None:
         if not hasattr(self, "table") or not self.table:

@@ -816,11 +816,17 @@ class AssessmentView(QWidget):
     def _sync_draft_banner(self, active: bool = None):
         if not hasattr(self, "draft_banner"):
             return
+        binder = getattr(self, "_draft_binder", None)
         if active is None:
-            binder = getattr(self, "_draft_binder", None)
-            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+            active = bool(binder and binder.should_show_banner())
         if active:
-            self.draft_banner.show_banner(self._get_draft_meta().get("title", ""))
+            meta = self._get_draft_meta()
+            time_label = binder.get_time_label() if binder else ""
+            self.draft_banner.show_banner(
+                title=meta.get("title", ""),
+                summary=meta.get("summary", ""),
+                time_label=time_label,
+            )
         else:
             self.draft_banner.hide_banner()
 
@@ -837,7 +843,9 @@ class AssessmentView(QWidget):
             draft_id=f"assessment_m{self.member_id}",
             debounce_ms=3000,
         )
-        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
+        self._draft_binder.banner_state_changed.connect(self._sync_draft_banner)
+        if hasattr(self, "draft_banner"):
+            self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
         for sp in (self.spin_height, self.spin_weight, self.spin_fat, self.spin_neck,
                    self.spin_chest, self.spin_arm, self.spin_abdomen, self.spin_waist,
                    self.spin_hip, self.spin_thigh):
@@ -895,7 +903,9 @@ class AssessmentView(QWidget):
                 ctx.__exit__(None, None, None)
         if binder:
             binder.set_draft_id(draft.get("draft_id") or binder.draft_id)
-        self._sync_draft_banner(True)
+            binder.mark_restored(draft.get("updated_at"))
+        else:
+            self._sync_draft_banner(True)
 
     def update_live_bmr(self):
         from nemov.services.member_service import MemberService

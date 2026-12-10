@@ -220,13 +220,20 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             mw.show()
             self.app.processEvents()
 
-            # 1. NutritionEditorView: create draft, switch away, click ✕ in sidebar
+            # 1. NutritionEditorView: create draft, confirm banner stays hidden during live typing,
+            #    then appears upon return, and sidebar ✕ resets live form + banner
             mw.sidebar.navigate("nutrition")
             self.app.processEvents()
             mw.view_nutrition.txt_title.setText("رژیم کات تست")
             mw.view_nutrition._snapshot_change()
             nut_id = mw.view_nutrition.get_active_draft_id()
             self.assertTrue(mw.view_nutrition._draft_binder.flush_now())
+            self.assertFalse(mw.view_nutrition.draft_banner.isVisible())
+
+            mw.sidebar.navigate("dashboard")
+            self.app.processEvents()
+            mw.sidebar.navigate("nutrition")
+            self.app.processEvents()
             self.assertTrue(mw.view_nutrition.draft_banner.isVisible())
 
             mw.sidebar.navigate("dashboard")
@@ -256,6 +263,12 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             mw.view_workouts._snapshot_change()
             wrk_id = mw.view_workouts.get_active_draft_id()
             self.assertTrue(mw.view_workouts._draft_binder.flush_now())
+            self.assertFalse(mw.view_workouts.draft_banner.isVisible())
+
+            mw.sidebar.navigate("dashboard")
+            self.app.processEvents()
+            mw.sidebar.navigate("workouts")
+            self.app.processEvents()
             self.assertTrue(mw.view_workouts.draft_banner.isVisible())
 
             mw.sidebar.navigate("dashboard")
@@ -317,9 +330,17 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             nut_id = nut.get_active_draft_id()
             self.assertTrue(nut._draft_binder.flush_now())
             self.app.processEvents()
+            # Banner MUST stay hidden while actively typing without leaving
+            self.assertFalse(nut.draft_banner.isVisible())
+            # Leave and return -> smart banner appears
+            nut.hide()
+            self.app.processEvents()
+            nut.show()
+            self.app.processEvents()
             self.assertTrue(nut.draft_banner.isVisible())
-            self.assertIn("پیش‌نویس ناتمام", nut.draft_banner.lbl_message.text())
+            self.assertIn("پیش‌نویس رهاشده", nut.draft_banner.lbl_message.text())
             self.assertIn("صرف‌نظر از پیش‌نویس", nut.draft_banner.btn_discard.text())
+            self.assertIn("ادامه ویرایش", nut.draft_banner.btn_dismiss.text())
 
             dark_qss = nut.draft_banner.styleSheet()
             nut.draft_banner.grab().save(str(QA_OUT_DIR / "draft_banner_dark.png"))
@@ -347,6 +368,11 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             wrk._snapshot_change()
             wrk_id = wrk.get_active_draft_id()
             self.assertTrue(wrk._draft_binder.flush_now())
+            self.assertFalse(wrk.draft_banner.isVisible())
+            wrk.hide()
+            self.app.processEvents()
+            wrk.show()
+            self.app.processEvents()
             self.assertTrue(wrk.draft_banner.isVisible())
             wrk.draft_banner.btn_discard.click()
             self.app.processEvents()
@@ -364,6 +390,11 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             hv.txt_limitations.setText("درد شانه")
             hv_id = hv.get_active_draft_id()
             self.assertTrue(hv._draft_binder.flush_now())
+            self.assertFalse(hv.draft_banner.isVisible())
+            hv.hide()
+            self.app.processEvents()
+            hv.show()
+            self.app.processEvents()
             self.assertTrue(hv.draft_banner.isVisible())
             hv.draft_banner.btn_discard.click()
             self.app.processEvents()

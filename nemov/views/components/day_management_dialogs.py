@@ -1,18 +1,33 @@
+import re
+
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
     QGroupBox, QRadioButton
 )
 from PyQt6.QtCore import Qt
 
+from nemov.utils.theme_manager import ThemeManager
+
+
+def _normalize_day_summary_item(item) -> tuple[int, str, str, int]:
+    """Normalizes (idx, title, count_text[, item_count]) tuples for smart reduction UI."""
+    if len(item) >= 4:
+        return int(item[0]), str(item[1]), str(item[2]), int(item[3] or 0)
+    idx, title, count_text = int(item[0]), str(item[1]), str(item[2])
+    m = re.search(r"\d+", count_text)
+    inferred_count = int(m.group(0)) if m else 0
+    return idx, title, count_text, inferred_count
+
 
 class DaySelectionReductionDialog(QDialog):
     """
-    Dialog shown when the user reduces the number of days in a workout or nutrition plan.
-    Allows selecting which existing days to keep, their order, or starting fresh.
+    Dialog shown when the user reduces the number of days in a workout or nutrition plan
+    and at least one dropped day contains exercises or foods.
+    Smartly pre-selects populated days and displays a dropped-content warning.
     """
     def __init__(self, current_days_summary: list, target_count: int, parent=None, is_nutrition=False):
         super().__init__(parent)
-        self.current_days_summary = current_days_summary  # list of tuples: (index, title, count_text)
+        self.current_days_summary = [_normalize_day_summary_item(x) for x in current_days_summary]
         self.target_count = target_count
         self.is_nutrition = is_nutrition
         self.selected_indices = []
@@ -21,7 +36,7 @@ class DaySelectionReductionDialog(QDialog):
         plan_type = "تغذیه" if is_nutrition else "تمرینی"
         self.setWindowTitle(f"⚙️ کاهش روزهای برنامه {plan_type}")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.setFixedWidth(460)
+        self.setFixedWidth(480)
         self.init_ui()
 
     def init_ui(self):
@@ -38,6 +53,32 @@ class DaySelectionReductionDialog(QDialog):
         lbl_msg.setStyleSheet("font-size: 13px; line-height: 1.5;")
         layout.addWidget(lbl_msg)
 
+        # Dropped content warning when any day >= target_count has items
+        dropped_populated = [
+            f"{title} ({count_text})"
+            for pos, (idx, title, count_text, cnt) in enumerate(self.current_days_summary)
+            if pos >= self.target_count and cnt > 0
+        ]
+        self.lbl_warning = None
+        if dropped_populated:
+            pal = ThemeManager.get_current_palette()
+            a_bg, a_fg, a_bd, _ = ThemeManager.get_tone_colors("amber", pal)
+            self.lbl_warning = QLabel(
+                "⚠️ توجه: روزهای حذف‌شونده دارای محتوا هستند: " + "، ".join(dropped_populated)
+            )
+            self.lbl_warning.setObjectName("lbl_dropped_days_warning")
+            self.lbl_warning.setWordWrap(True)
+            self.lbl_warning.setStyleSheet(
+                f"background-color: {a_bg}; color: {a_fg}; border: 1px solid {a_bd}; "
+                f"border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: bold;"
+            )
+            layout.addWidget(self.lbl_warning)
+
+        # Smart pre-selection: prioritize populated days while preserving chronological order
+        non_empty = [idx for idx, _t, _ct, cnt in self.current_days_summary if cnt > 0]
+        empty = [idx for idx, _t, _ct, cnt in self.current_days_summary if cnt == 0]
+        preselected = sorted((non_empty + empty)[:self.target_count])
+
         # Dropdowns container
         box_slots = QGroupBox(f"انتخاب {self.target_count} روز مدنظر")
         layout_slots = QVBoxLayout(box_slots)
@@ -50,11 +91,11 @@ class DaySelectionReductionDialog(QDialog):
             lbl.setFixedWidth(55)
             combo = QComboBox()
             combo.setFixedHeight(34)
-            for idx, title, count_text in self.current_days_summary:
+            for idx, title, count_text, _cnt in self.current_days_summary:
                 combo.addItem(f"{title} ({count_text})", idx)
-            # Default to i-1 if in range
-            default_idx = min(i - 1, len(self.current_days_summary) - 1)
-            combo.setCurrentIndex(default_idx)
+            target_idx = preselected[i - 1] if (i - 1) < len(preselected) else min(i - 1, len(self.current_days_summary) - 1)
+            found = combo.findData(target_idx)
+            combo.setCurrentIndex(found if found >= 0 else min(i - 1, len(self.current_days_summary) - 1))
             self.combos.append(combo)
             row.addWidget(lbl)
             row.addWidget(combo)

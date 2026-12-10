@@ -13,7 +13,12 @@ from nemov.views.components.field_validator import (
     validate_birthdate_age, validate_tuition_amount
 )
 from nemov.utils.jalali_date import add_months_shamsi, days_until_expire, format_shamsi
-from nemov.utils.image_utils import get_cached_circular_avatar, get_circular_pixmap
+from nemov.utils.image_utils import (
+    get_cached_circular_avatar,
+    get_circular_pixmap,
+    get_gender_default_avatar,
+    normalize_gender_key,
+)
 
 _FA_DIGITS_TRANS = str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹')
 _ENG_DIGITS_TRANS = str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789')
@@ -33,25 +38,15 @@ def _make_camera_icon(size: int = 14, color: str = "#FFFFFF") -> QIcon:
     return QIcon(pm)
 
 
-def _make_default_avatar_pixmap(size: int, border_color: str, bg_color: str, fg_color: str) -> QPixmap:
-    src = QPixmap(180, 180)
-    src.fill(Qt.GlobalColor.transparent)
-    p = QPainter(src)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    grad = QLinearGradient(0, 0, 180, 180)
-    grad.setColorAt(0.0, QColor(border_color).darker(170))
-    grad.setColorAt(1.0, QColor(bg_color))
-    p.fillRect(0, 0, 180, 180, grad)
-    p.setBrush(QColor(fg_color))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(62, 34, 56, 56)
-    path = QPainterPath()
-    path.moveTo(30, 175)
-    path.quadTo(90, 96, 150, 175)
-    path.closeSubpath()
-    p.drawPath(path)
-    p.end()
-    return get_circular_pixmap(src, size, border_color=border_color, border_width=3)
+def _make_default_avatar_pixmap(
+    size: int,
+    border_color: str = "#8B0000",
+    bg_color: str = "#1E1E1E",
+    fg_color: str = "#A1A1AA",
+    gender: str = "male",
+    is_dark: bool = True,
+) -> QPixmap:
+    return get_gender_default_avatar(gender=gender, size=size, is_dark=is_dark)
 
 
 class _RTLComboBox(QComboBox):
@@ -280,12 +275,12 @@ class MemberFormDialog(QDialog):
         tab_lay.setContentsMargins(4, 4, 4, 4)
         tab_lay.setSpacing(4)
 
-        self.btn_tab_quick = QPushButton("۱. ثبت سریع و عضویت")
+        self.btn_tab_quick = QPushButton("ثبت سریع و عضویت")
         self.btn_tab_quick.setFixedHeight(34)
         self.btn_tab_quick.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_quick.clicked.connect(lambda: self._switch_tab(0))
 
-        self.btn_tab_details = QPushButton("۲. مشخصات بدنی، بیمه و یادداشت")
+        self.btn_tab_details = QPushButton("مشخصات بدنی، بیمه و یادداشت")
         self.btn_tab_details.setFixedHeight(34)
         self.btn_tab_details.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_tab_details.clicked.connect(lambda: self._switch_tab(1))
@@ -684,6 +679,7 @@ class MemberFormDialog(QDialog):
 
     def _on_gender_combo_changed(self) -> None:
         self._sync_gender_buttons_from_combo()
+        self._refresh_avatar_preview()
         self.update_bmr_display()
 
     def _sync_gender_buttons_from_combo(self) -> None:
@@ -761,11 +757,29 @@ class MemberFormDialog(QDialog):
         sec_bg = palette.btn_sec_bg if palette else "#252525"
         sec_text = palette.btn_sec_text if palette else "#CCCCCC"
         sec_border = palette.btn_sec_border if palette else "#333333"
-        sec_hover = palette.btn_sec_hover if palette else "#303030"
+        from nemov.utils.theme_manager import ThemeManager
+        b_bg, b_fg, b_bd, _b_hv = ThemeManager.get_tone_colors("blue", palette)
+
+        # Harmonize primary contrast if palette primary is bright (e.g. magenta_force / bronze_titan)
+        from PyQt6.QtGui import QColor as _QColor
+        _c_pri = _QColor(primary)
+        def _lum(c):
+            return 0.2126 * (c.redF() / 12.92 if c.redF() <= 0.03928 else ((c.redF() + 0.055) / 1.055) ** 2.4) + \
+                   0.7152 * (c.greenF() / 12.92 if c.greenF() <= 0.03928 else ((c.greenF() + 0.055) / 1.055) ** 2.4) + \
+                   0.0722 * (c.blueF() / 12.92 if c.blueF() <= 0.03928 else ((c.blueF() + 0.055) / 1.055) ** 2.4)
+        _bg_l = _lum(_c_pri)
+        _dark_l = _lum(_QColor("#0F172A"))
+        if ((max(_bg_l, _dark_l) + 0.05) / (min(_bg_l, _dark_l) + 0.05)) >= (1.05 / (_bg_l + 0.05)):
+            primary_text = "#0F172A"
+            p_hov = _c_pri.lighter(108).name()
+        else:
+            primary_text = "#FFFFFF"
+            p_hov = _c_pri.lighter(106).name()
+        p_bot = _c_pri.darker(114).name()
 
         active_css = f"""
             QPushButton {{
-                background-color: {primary};
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {primary}, stop:1 {p_bot});
                 color: {primary_text};
                 border: 1px solid {primary_hover};
                 border-radius: 14px;
@@ -773,7 +787,9 @@ class MemberFormDialog(QDialog):
                 font-weight: bold;
                 padding: 2px 8px;
             }}
-            QPushButton:hover {{ background-color: {primary_hover}; }}
+            QPushButton:hover {{
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p_hov}, stop:1 {primary});
+            }}
         """
         inactive_css = f"""
             QPushButton {{
@@ -784,7 +800,11 @@ class MemberFormDialog(QDialog):
                 font-size: 11px;
                 padding: 2px 8px;
             }}
-            QPushButton:hover {{ background-color: {sec_hover}; }}
+            QPushButton:hover {{
+                background-color: {b_bg};
+                color: {b_fg};
+                border-color: {b_bd};
+            }}
         """
         for months, btn in self._duration_buttons.items():
             is_sel = (self._selected_duration_months == months)
@@ -828,8 +848,8 @@ class MemberFormDialog(QDialog):
     def _refresh_avatar_preview(self) -> None:
         palette = self._get_palette()
         primary = palette.primary if palette else "#8B0000"
-        bg_card = palette.bg_card if palette else "#1E1E1E"
-        text_muted = palette.text_muted if palette else "#A1A1AA"
+        is_dark = bool(getattr(palette, "is_dark", True)) if palette else True
+        curr_gender = normalize_gender_key(self.combo_gender.currentData() or "male")
 
         circ_pix = None
         if self.photo_path:
@@ -838,8 +858,10 @@ class MemberFormDialog(QDialog):
             )
         if circ_pix is not None and not circ_pix.isNull():
             self.lbl_avatar.setPixmap(circ_pix)
+            self.lbl_avatar.setProperty("default_avatar_gender", "")
         else:
-            self.lbl_avatar.setPixmap(_make_default_avatar_pixmap(82, primary, bg_card, text_muted))
+            self.lbl_avatar.setPixmap(get_gender_default_avatar(gender=curr_gender, size=82, is_dark=is_dark))
+            self.lbl_avatar.setProperty("default_avatar_gender", curr_gender)
 
     def _update_sidebar_live_info(self) -> None:
         first_n = self.txt_first_name.text().strip()
@@ -1407,12 +1429,12 @@ class MemberFormDialog(QDialog):
         self.photo_path = m.photo_path
         if self.photo_path:
             self.btn_photo.setToolTip(f"تصویر فعلی: {os.path.basename(self.photo_path)}")
-        self._refresh_avatar_preview()
 
-        idx_g = self.combo_gender.findData(m.gender)
+        idx_g = self.combo_gender.findData(normalize_gender_key(m.gender))
         if idx_g >= 0:
             self.combo_gender.setCurrentIndex(idx_g)
         self._sync_gender_buttons_from_combo()
+        self._refresh_avatar_preview()
 
         act_val = getattr(m, "activity_level", None) or "moderately_active"
         idx_act = self.combo_activity.findData(act_val)
@@ -1504,7 +1526,7 @@ class MemberFormDialog(QDialog):
             self.txt_last_name.setText(payload.get("last_name", "") or "")
             self.txt_phone.setText(payload.get("phone", "") or "")
             self.txt_job.setText(payload.get("job", "") or "")
-            idx_g = self.combo_gender.findData(payload.get("gender"))
+            idx_g = self.combo_gender.findData(normalize_gender_key(payload.get("gender")))
             if idx_g >= 0:
                 self.combo_gender.setCurrentIndex(idx_g)
             self._sync_gender_buttons_from_combo()

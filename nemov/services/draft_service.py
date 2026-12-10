@@ -21,6 +21,31 @@ from nemov.auth.authentication import CurrentUser
 from nemov.utils.jalali_date import gregorian_to_shamsi
 
 DEFAULT_DRAFT_DEBOUNCE_MS = 3000  # 3 seconds after typing stops
+APP_SESSION_STARTED_AT = time.time()
+
+
+def format_draft_time_label(
+    updated_at: Optional[float],
+    session_started_at: Optional[float] = None,
+) -> str:
+    """Formats relative draft timestamp or marks drafts saved in a previous app session."""
+    if updated_at is None:
+        return ""
+    try:
+        ts = float(updated_at)
+    except (TypeError, ValueError):
+        return ""
+    sess_start = APP_SESSION_STARTED_AT if session_started_at is None else float(session_started_at)
+    if ts < sess_start:
+        return "از نشست قبلی"
+    delta = max(0, int(time.time() - ts))
+    if delta < 60:
+        return "لحظاتی پیش"
+    if delta < 3600:
+        return f"{delta // 60} دقیقه پیش"
+    if delta < 86400:
+        return f"{delta // 3600} ساعت پیش"
+    return f"{delta // 86400} روز پیش"
 
 
 class _DraftNotifier(QObject):
@@ -171,7 +196,11 @@ class DraftService:
             try:
                 if binder.draft_id == safe_id:
                     binder._has_saved_file = False
+                    binder.last_saved_at = None
+                    binder._banner_pending = False
+                    binder._banner_visible_requested = False
                     binder._emit_draft_state(False)
+                    binder._emit_banner_state(False)
             except RuntimeError:
                 continue
             except Exception:
@@ -263,6 +292,7 @@ class DebouncedDraftBinder(QObject):
     """
 
     draft_state_changed = pyqtSignal(bool)
+    banner_state_changed = pyqtSignal(bool)
 
     def __init__(
         self,
@@ -283,7 +313,13 @@ class DebouncedDraftBinder(QObject):
         self._get_meta = get_meta_fn
         self.draft_id = _sanitize_draft_id(draft_id or f"{section}_{uuid.uuid4().hex[:10]}")
         self._suppress_depth = 0
-        self._has_saved_file = DraftService.get_draft(self.draft_id) is not None
+        self._banner_pending = False
+        self._banner_visible_requested = False
+        existing = DraftService.get_draft(self.draft_id)
+        self._has_saved_file = existing is not None
+        self.last_saved_at: Optional[float] = (
+            existing.get("updated_at") if isinstance(existing, dict) else None
+        )
 
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -292,11 +328,14 @@ class DebouncedDraftBinder(QObject):
 
         _ACTIVE_BINDERS.add(self)
         self._watching_dialog = False
+        self._watching_widget = False
         try:
-            from PyQt6.QtWidgets import QDialog
-            if isinstance(parent, QDialog):
+            from PyQt6.QtWidgets import QDialog, QWidget
+            if isinstance(parent, QWidget):
                 parent.installEventFilter(self)
-                self._watching_dialog = True
+                self._watching_widget = True
+                if isinstance(parent, QDialog):
+                    self._watching_dialog = True
         except Exception:
             pass
 
@@ -311,6 +350,32 @@ class DebouncedDraftBinder(QObject):
                     event.type() == QEvent.Type.Hide and DraftService.get_draft(self.draft_id) is not None
                 ):
                     QTimer.singleShot(0, DraftService.notify_changed)
+            elif (
+                self._watching_widget
+                and not self._watching_dialog
+                and obj is self.parent()
+            ):
+                etype = event.type()
+                if etype == QEvent.Type.Hide and self._suppress_depth == 0:
+                    try:
+                        dirty = bool(self._is_dirty())
+                    except Exception:
+                        dirty = False
+                    if dirty or self._has_saved_file:
+                        if self.timer.isActive() or (dirty and not self._has_saved_file):
+                            self.flush_now()
+                        self._banner_pending = True
+                elif etype == QEvent.Type.Show:
+                    try:
+                        dirty = bool(self._is_dirty())
+                    except Exception:
+                        dirty = False
+                    if self._banner_pending and (self._has_saved_file or dirty):
+                        self._banner_visible_requested = True
+                        self._emit_banner_state(True)
+                    else:
+                        self._banner_visible_requested = False
+                        self._emit_banner_state(False)
         except RuntimeError:
             pass
         return super().eventFilter(obj, event)
@@ -318,21 +383,55 @@ class DebouncedDraftBinder(QObject):
     def has_active_draft(self) -> bool:
         return bool(self._has_saved_file)
 
+    def should_show_banner(self) -> bool:
+        return bool(self._banner_visible_requested)
+
     def _emit_draft_state(self, active: bool) -> None:
         try:
             self.draft_state_changed.emit(bool(active))
         except RuntimeError:
             pass
 
+    def _emit_banner_state(self, visible: bool) -> None:
+        try:
+            self.banner_state_changed.emit(bool(visible))
+        except RuntimeError:
+            pass
+
+    def mark_restored(self, updated_at: Optional[float] = None) -> None:
+        if updated_at is not None:
+            self.last_saved_at = updated_at
+        else:
+            existing = DraftService.get_draft(self.draft_id)
+            if isinstance(existing, dict):
+                self.last_saved_at = existing.get("updated_at")
+        self._banner_pending = True
+        self._banner_visible_requested = True
+        self._emit_banner_state(True)
+
+    def dismiss_banner(self) -> None:
+        self._banner_pending = False
+        self._banner_visible_requested = False
+        self._emit_banner_state(False)
+
+    def get_time_label(self) -> str:
+        return format_draft_time_label(self.last_saved_at)
+
     def new_draft_id(self) -> str:
         self.draft_id = _sanitize_draft_id(f"{self.section}_{uuid.uuid4().hex[:10]}")
         self._has_saved_file = False
+        self.last_saved_at = None
+        self._banner_pending = False
+        self._banner_visible_requested = False
         self._emit_draft_state(False)
+        self._emit_banner_state(False)
         return self.draft_id
 
     def set_draft_id(self, draft_id: str):
         self.draft_id = _sanitize_draft_id(draft_id)
-        self._has_saved_file = DraftService.get_draft(self.draft_id) is not None
+        existing = DraftService.get_draft(self.draft_id)
+        self._has_saved_file = existing is not None
+        self.last_saved_at = existing.get("updated_at") if isinstance(existing, dict) else None
         self._emit_draft_state(self._has_saved_file)
 
     @contextmanager
@@ -347,6 +446,10 @@ class DebouncedDraftBinder(QObject):
         if self._suppress_depth > 0:
             return
         self.timer.start()
+        if self._banner_visible_requested:
+            self._banner_visible_requested = False
+            self._banner_pending = False
+            self._emit_banner_state(False)
 
     def flush_now(self, emit_signal: bool = True) -> bool:
         if self.timer.isActive():
@@ -359,8 +462,9 @@ class DebouncedDraftBinder(QObject):
             dirty = False
 
         if not dirty:
-            if self._has_saved_file:
+            if self._has_saved_file and not self._banner_visible_requested:
                 self._has_saved_file = False
+                self.last_saved_at = None
                 DraftService.delete_draft(self.draft_id, emit_signal=emit_signal)
                 self._emit_draft_state(False)
             return False
@@ -384,15 +488,21 @@ class DebouncedDraftBinder(QObject):
             emit_signal=emit_signal,
         )
         self._has_saved_file = res is not None
+        if isinstance(res, dict):
+            self.last_saved_at = res.get("updated_at")
         self._emit_draft_state(self._has_saved_file)
         return self._has_saved_file
 
     def clear_draft(self, rotate_id: bool = True, emit_signal: bool = True):
         if self.timer.isActive():
             self.timer.stop()
+        self._banner_pending = False
+        self._banner_visible_requested = False
         DraftService.delete_draft(self.draft_id, emit_signal=emit_signal)
         self._has_saved_file = False
+        self.last_saved_at = None
         if rotate_id:
             self.new_draft_id()
         else:
             self._emit_draft_state(False)
+            self._emit_banner_state(False)

@@ -422,10 +422,18 @@ class MemberDetailView(QWidget):
     def _on_theme_changed(self, _theme_key: str):
         self._apply_theme_style()
 
+    def _render_default_detail_avatar(self, pal) -> None:
+        from nemov.utils.image_utils import get_gender_default_avatar
+        is_dark = bool(getattr(pal, "is_dark", True)) if pal else True
+        gender_key = getattr(self, "_current_member_gender", "male")
+        self.lbl_avatar.setText("")
+        self.lbl_avatar.setStyleSheet("border: none; background: transparent;")
+        self.lbl_avatar.setPixmap(get_gender_default_avatar(gender=gender_key, size=100, is_dark=is_dark))
+
     def _apply_theme_style(self):
         pal = ThemeManager.get_current_palette()
         if hasattr(self, "lbl_avatar") and not self._has_avatar_photo:
-            self.lbl_avatar.setStyleSheet(f"border-radius: 50px; background-color: {pal.bg_surface}; color: {pal.text_muted}; font-size: 40px;")
+            self._render_default_detail_avatar(pal)
         for attr in ("lbl_workout_title", "lbl_nutrition_title"):
             lbl = getattr(self, attr, None)
             if lbl is not None:
@@ -575,6 +583,9 @@ class MemberDetailView(QWidget):
             info_str = f"<b>کد عضویت:</b> {member.id}  |  <b>تلفن:</b> {member.phone}  |  <b>ثبت نام:</b> {reg_str}  |  <b>بیمه:</b> {ins_str}  |  <b>شهریه:</b> {fee_str}<br><b>قد/وزن:</b> {hw_display}  |  <b>متابولیسم و کالری:</b> {bmr_tdee_str}  |  <b>تاریخ انقضا:</b> <font color='#EF4444'><b>{member.membership_expire_shamsi or '-'}</b></font>"
             self.lbl_member_details.setText(info_str)
 
+            from nemov.utils.image_utils import normalize_gender_key
+            self._current_member_gender = normalize_gender_key(getattr(member, "gender", "male"))
+
             if member.photo_path and os.path.exists(member.photo_path):
                 pixmap = QPixmap(member.photo_path)
                 if not pixmap.isNull():
@@ -586,13 +597,20 @@ class MemberDetailView(QWidget):
                 else:
                     self._has_avatar_photo = False
                     pal = ThemeManager.get_current_palette()
-                    self.lbl_avatar.setText("👤")
-                    self.lbl_avatar.setStyleSheet(f"font-size: 50px; background-color: {pal.bg_surface}; color: {pal.text_muted}; border-radius: 50px;")
+                    self._render_default_detail_avatar(pal)
             else:
                 self._has_avatar_photo = False
                 pal = ThemeManager.get_current_palette()
-                self.lbl_avatar.setText("👤")
-                self.lbl_avatar.setStyleSheet(f"font-size: 50px; background-color: {pal.bg_surface}; color: {pal.text_muted}; border-radius: 50px;")
+                self._render_default_detail_avatar(pal)
+
+    def _compute_archive_status_col_width(self, table: QTableWidget) -> int:
+        """Computes proportional status column width so longest label fits without ellipsis."""
+        fm = table.fontMetrics()
+        longest_px = max(
+            fm.horizontalAdvance("🟢 فعال (جاری)"),
+            fm.horizontalAdvance("⚪ بایگانی (سابق)"),
+        )
+        return max(126, min(138, longest_px + 38))
 
     def init_workout_tab(self):
         layout = QVBoxLayout(self.tab_workout)
@@ -650,7 +668,7 @@ class MemberDetailView(QWidget):
         self.table_workout.setColumnWidth(4, 86)
         self.table_workout.setColumnWidth(5, 80)
         self.table_workout.setColumnWidth(6, 92)
-        self.table_workout.setColumnWidth(7, 105)
+        self.table_workout.setColumnWidth(7, self._compute_archive_status_col_width(self.table_workout))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_workout.setColumnWidth(8, 268)
         self.table_workout.verticalHeader().setVisible(False)
@@ -930,7 +948,7 @@ class MemberDetailView(QWidget):
         self.table_nutrition.setColumnWidth(4, 86)
         self.table_nutrition.setColumnWidth(5, 158)
         self.table_nutrition.setColumnWidth(6, 92)
-        self.table_nutrition.setColumnWidth(7, 105)
+        self.table_nutrition.setColumnWidth(7, self._compute_archive_status_col_width(self.table_nutrition))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_nutrition.setColumnWidth(8, 268)
         self.table_nutrition.verticalHeader().setVisible(False)

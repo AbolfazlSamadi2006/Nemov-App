@@ -12,6 +12,7 @@ from nemov.views.components.field_validator import (
 from nemov.views.components.day_management_dialogs import DaySelectionReductionDialog, DayIncreaseChoiceDialog
 from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
 from nemov.views.components.draft_banner import DraftBanner
+from nemov.views.components.undo_redo_rocker import UndoRedoRockerWidget, ThemedAddButton
 from nemov.utils.theme_manager import ThemeManager
 
 class ExerciseNotesDialog(QDialog):
@@ -188,7 +189,9 @@ class WorkoutEditorView(QWidget):
             get_meta_fn=self._get_draft_meta,
             debounce_ms=3000,
         )
-        self._draft_binder.draft_state_changed.connect(self._sync_draft_banner)
+        self._draft_binder.banner_state_changed.connect(self._sync_draft_banner)
+        if hasattr(self, "draft_banner"):
+            self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
 
         # Keyboard shortcuts
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo)
@@ -586,14 +589,24 @@ class WorkoutEditorView(QWidget):
             })
         return days_data
 
+    @staticmethod
+    def _count_day_exercises(day_data: dict) -> int:
+        if not isinstance(day_data, dict):
+            return 0
+        return len([
+            e for e in day_data.get("exercises", [])
+            if e.get("exercise_id") or (e.get("exercise_text") and "انتخاب" not in e.get("exercise_text"))
+        ])
+
+    def _has_any_exercises(self, days_data: list) -> bool:
+        return bool(days_data and any(self._count_day_exercises(d) > 0 for d in days_data))
+
     def _has_non_empty_days(self, days_data: list) -> bool:
         if not days_data:
             return False
         for d in days_data:
-            ex_list = d.get("exercises", [])
-            for ex in ex_list:
-                if ex.get("exercise_id") or (ex.get("exercise_text") and "انتخاب" not in ex.get("exercise_text")):
-                    return True
+            if self._count_day_exercises(d) > 0:
+                return True
             title = d.get("day_title", "")
             if title and not (title.startswith("روز ") and "تمرین عضلات" in title):
                 return True
@@ -611,46 +624,53 @@ class WorkoutEditorView(QWidget):
         selected_days = None
 
         if new_days < old_days:
-            # Decreasing days
-            summary = []
-            for idx, d in enumerate(current_days):
-                valid_ex_count = len([e for e in d.get("exercises", []) if e.get("exercise_id") or (e.get("exercise_text") and "انتخاب" not in e.get("exercise_text"))])
-                summary.append((idx, d.get("day_title", f"روز {idx+1}"), f"{valid_ex_count} حرکت"))
-
-            dlg = DaySelectionReductionDialog(summary, new_days, self, is_nutrition=False)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                # User cancelled
-                self.combo_days.blockSignals(True)
-                idx = self.combo_days.findData(old_days)
-                if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                self.combo_days.blockSignals(False)
-                return
-
-            if dlg.start_fresh:
-                selected_days = []
+            # Decreasing days: only prompt if any dropped day actually has exercises
+            dropped_has_content = any(self._count_day_exercises(d) > 0 for d in current_days[new_days:])
+            if not self._has_any_exercises(current_days) or not dropped_has_content:
+                selected_days = current_days[:new_days]
             else:
-                selected_days = [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
+                summary = []
+                for idx, d in enumerate(current_days):
+                    valid_ex_count = self._count_day_exercises(d)
+                    summary.append((idx, d.get("day_title", f"روز {idx+1}"), f"{valid_ex_count} حرکت", valid_ex_count))
+
+                dlg = DaySelectionReductionDialog(summary, new_days, self, is_nutrition=False)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    # User cancelled
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_days)
+                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+
+                if dlg.start_fresh:
+                    selected_days = []
+                else:
+                    selected_days = [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
 
         else:
-            # Increasing days
+            # Increasing days: instant append unless a non-empty cached plan exists for target day count
             cached_plan = self._days_cache.get(new_days)
-            has_cached = bool(cached_plan and self._has_non_empty_days(cached_plan))
+            has_cached = bool(cached_plan and self._has_any_exercises(cached_plan))
 
-            dlg = DayIncreaseChoiceDialog(new_days, old_days, self, is_nutrition=False, has_cached_plan=has_cached)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                # User cancelled
-                self.combo_days.blockSignals(True)
-                idx = self.combo_days.findData(old_days)
-                if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                self.combo_days.blockSignals(False)
-                return
-
-            if dlg.choice == "restore" and cached_plan:
-                selected_days = cached_plan
-            elif dlg.choice == "fresh":
-                selected_days = []
-            else:
+            if not has_cached:
                 selected_days = current_days
+            else:
+                dlg = DayIncreaseChoiceDialog(new_days, old_days, self, is_nutrition=False, has_cached_plan=True)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    # User cancelled
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_days)
+                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+
+                if dlg.choice == "restore" and cached_plan:
+                    selected_days = cached_plan
+                elif dlg.choice == "fresh":
+                    selected_days = []
+                else:
+                    selected_days = current_days
 
         self._prev_num_days = new_days
         self.setup_day_tabs_with_data(new_days, selected_days)
@@ -693,29 +713,22 @@ class WorkoutEditorView(QWidget):
                 day_title_text = f"روز {d}: تمرین عضلات"
 
             txt_day_title = QLineEdit(day_title_text)
+            txt_day_title.setFixedHeight(34)
             txt_day_title.textEdited.connect(lambda: self._snapshot_change())
 
-            btn_undo = QPushButton("↩️ Undo")
-            btn_undo.setObjectName("undo_button")
-            btn_undo.setToolTip("بازگشت به مرحله قبل (Ctrl+Z)")
-            btn_undo.clicked.connect(self.undo)
+            rocker = UndoRedoRockerWidget(height=38, width=160, parent=day_widget)
+            rocker.undo_clicked.connect(self.undo)
+            rocker.redo_clicked.connect(self.redo)
+            self._undo_buttons.append(rocker.undo_proxy)
+            self._redo_buttons.append(rocker.redo_proxy)
 
-            btn_redo = QPushButton("↪️ Redo")
-            btn_redo.setObjectName("redo_button")
-            btn_redo.setToolTip("انجام مجدد مرحله بعد (Ctrl+Y)")
-            btn_redo.clicked.connect(self.redo)
+            btn_add_row = ThemedAddButton("افزودن حرکت", height=38, parent=day_widget)
 
-            self._undo_buttons.append(btn_undo)
-            self._redo_buttons.append(btn_redo)
-
-            btn_add_row = QPushButton("➕ افزودن حرکت")
-            btn_add_row.setObjectName("secondary_button")
-
+            row_top.setSpacing(8)
             row_top.addWidget(lbl_title)
             row_top.addWidget(txt_day_title)
             row_top.addStretch()
-            row_top.addWidget(btn_undo)
-            row_top.addWidget(btn_redo)
+            row_top.addWidget(rocker)
             row_top.addWidget(btn_add_row)
             layout_day.addLayout(row_top)
 
@@ -850,11 +863,18 @@ class WorkoutEditorView(QWidget):
     def _sync_draft_banner(self, active: bool = None):
         if not hasattr(self, "draft_banner"):
             return
+        binder = getattr(self, "_draft_binder", None)
         if active is None:
-            binder = getattr(self, "_draft_binder", None)
-            active = bool(self.has_unfinished_work() or (binder and binder.has_active_draft()))
+            active = bool(binder and binder.should_show_banner())
         if active:
-            self.draft_banner.show_banner(self.get_unfinished_summary())
+            meta = self._get_draft_meta()
+            ex_count = sum(table.rowCount() for _t, table in getattr(self, "day_tables", []))
+            time_label = binder.get_time_label() if binder else ""
+            self.draft_banner.show_banner(
+                title=meta.get("title", ""),
+                summary=f"{ex_count} حرکت",
+                time_label=time_label,
+            )
         else:
             self.draft_banner.hide_banner()
 
@@ -913,7 +933,10 @@ class WorkoutEditorView(QWidget):
             if binder and ctx:
                 ctx.__exit__(None, None, None)
             self._loading_plan = False
-        self._sync_draft_banner(True)
+        if binder:
+            binder.mark_restored(draft.get("updated_at"))
+        else:
+            self._sync_draft_banner(True)
 
     def _push_undo_state(self):
         self._snapshot_change()
