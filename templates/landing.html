@@ -3902,31 +3902,38 @@
                     }
 
                     if (!isCurrentlyOpen) {
+                        var startH = isClosing ? currentHeight : 0;
+                        var startOpacity = isClosing ? currentOpacity : 0;
+                        var startY = isClosing && currentHeight > 0 ? 'translateY(-2px)' : 'translateY(-8px)';
+
                         item.classList.remove('is-closing');
                         item.open = true;
                         item.classList.add('is-open');
+                        wrap.style.overflow = 'hidden';
                         wrap.style.height = 'auto';
                         var endHeight = wrap.scrollHeight;
-                        var startH = currentHeight > 0 ? currentHeight : 0;
-                        var startY = currentHeight > 0 ? 'translateY(-2px)' : 'translateY(-6px)';
-                        wrap.style.overflow = 'hidden';
+                        wrap.style.height = startH + 'px';
+                        wrap.style.opacity = String(startOpacity);
+                        void wrap.offsetHeight;
 
                         var animIn = wrap.animate(
                             [
-                                { height: startH + 'px', opacity: currentOpacity, transform: startY },
+                                { height: startH + 'px', opacity: startOpacity, transform: startY },
                                 { height: endHeight + 'px', opacity: 1, transform: 'translateY(0)' }
                             ],
-                            { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+                            { duration: 400, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' }
                         );
                         item._faqAnim = animIn;
                         animIn.onfinish = function() {
                             item._faqAnim = null;
                             item.classList.remove('is-closing');
                             wrap.style.height = '';
+                            wrap.style.opacity = '';
                             wrap.style.overflow = '';
                         };
                         animIn.oncancel = function() {
                             item._faqAnim = null;
+                            wrap.style.opacity = '';
                         };
                     } else {
                         item.classList.remove('is-open');
@@ -3937,9 +3944,9 @@
                         var animOut = wrap.animate(
                             [
                                 { height: startHeight + 'px', opacity: currentOpacity, transform: 'translateY(0)' },
-                                { height: '0px', opacity: 0, transform: 'translateY(-6px)' }
+                                { height: '0px', opacity: 0, transform: 'translateY(-8px)' }
                             ],
-                            { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+                            { duration: 360, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' }
                         );
                         item._faqAnim = animOut;
                         animOut.onfinish = function() {
@@ -3947,10 +3954,12 @@
                             item.open = false;
                             item.classList.remove('is-closing');
                             wrap.style.height = '';
+                            wrap.style.opacity = '';
                             wrap.style.overflow = '';
                         };
                         animOut.oncancel = function() {
                             item._faqAnim = null;
+                            wrap.style.opacity = '';
                         };
                     }
                 });

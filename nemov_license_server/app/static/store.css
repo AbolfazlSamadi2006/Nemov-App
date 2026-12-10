@@ -458,8 +458,7 @@ a {
 
 /* Comparison Table */
 .section-block {
-  margin-top: 42px;
-  margin-bottom: 42px;
+  margin: 42px auto;
 }
 
 .section-title {
@@ -692,7 +691,7 @@ a {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition: grid-template-rows 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
+  transition: grid-template-rows 0.42s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.34s ease;
 }
 
 .faq-item.open .faq-a {
@@ -712,7 +711,7 @@ a {
   line-height: 1.8;
   border-top: 1px solid var(--border);
   transform: translateY(-6px);
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.42s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .faq-item.open .faq-a-content {
