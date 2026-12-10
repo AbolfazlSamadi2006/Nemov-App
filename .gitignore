@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite*
+.dev_key
+.env
