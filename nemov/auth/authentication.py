@@ -561,7 +561,7 @@ def delete_trainer_account(user_id: int) -> bool:
                     del_url = f"{config.DEFAULT_CLOUD_BACKUP_URL.rstrip('/')}/api/backup/delete/{clean_phone}"
                     req = urllib.request.Request(del_url, method="POST")
                     req.add_header("X-API-Key", config.CLOUD_BACKUP_SECRET_KEY)
-                    req.add_header("User-Agent", "NemovDesktop/3.4.6")
+                    req.add_header("User-Agent", "NemovDesktop/3.4.7")
                     urllib.request.urlopen(req, timeout=5)
             except Exception:
                 pass

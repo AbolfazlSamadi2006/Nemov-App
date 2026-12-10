@@ -21,7 +21,7 @@ ADMIN_USERNAME = os.environ.get("ADMIN_USER", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASS", "2006")
 SESSION_SECRET = os.environ.get("SESSION_SECRET", "super_secret_session_key_nemov_2006")
 
-app = FastAPI(title="Nemov Cloud Backup Server", version="v3.4.6")
+app = FastAPI(title="Nemov Cloud Backup Server", version="v3.4.7")
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET)
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))

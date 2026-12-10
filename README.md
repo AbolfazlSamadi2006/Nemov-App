@@ -6,7 +6,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/نسخه-v3.4.6-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.6)
+[![Version](https://img.shields.io/badge/نسخه-v3.4.7-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.7)
 [![Platform](https://img.shields.io/badge/پلتفرم-Windows%2010%20%7C%2011%20(64--bit)-blue.svg?style=for-the-badge&logo=windows)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB.svg?style=for-the-badge&logo=python)](https://python.org)
 [![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52.svg?style=for-the-badge&logo=qt)](https://www.riverbankcomputing.com/software/pyqt/)
@@ -15,8 +15,8 @@
 
 <br/><br/>
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.6/Nemov_Setup_v3.4.6.exe">
-  <img src="resources/github_assets/download_btn_v3_4_6.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۶ (Nemov_Setup_v3.4.6.exe)" />
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.7/Nemov_Setup_v3.4.7.exe">
+  <img src="resources/github_assets/download_btn_v3_4_7.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۷ (Nemov_Setup_v3.4.7.exe)" />
 </a>
 
 <br/><br/>
@@ -37,7 +37,13 @@
 
 ## 🚀 مهم‌ترین قابلیت‌ها و امکانات کلیدی:
 
-### ۱. 📐 رابط کاربری هوشمند، سایدبار کشویی و بهینه‌سازی چندرزولوشنی (جدید در نسخه ۳.۴.۵)
+### ✨ تازه‌های نسخه ۳.۴.۷ (Nemov v3.4.7)
+- **بررسی خودکار نسخه جدید پس از هر بار ورود + بنر اعلان کلیک‌پذیر:** چند ثانیه پس از ورود به برنامه، در صورت اتصال به اینترنت نسخه جدید گیت‌هاب به‌صورت بی‌صدا در پس‌زمینه بررسی شده و در صورت انتشار نسخه تازه، نوار اعلان کلیک‌پذیر (`UpdateNotificationBanner`) جهت انتقال مستقیم به صفحه به‌روزرسانی نمایش داده می‌شود.
+- **طراحی مجدد فرم ثبت‌نام شاگرد و پس‌زمینه تار مودال‌ها:** بازطراحی دو ستونه فرم ورزشکار همراه با آواتارهای جنسیتی، هماهنگی دوطرفه تاریخ انقضا با دکمه‌های ۱/۳/۶ ماهه و تار شدن صفحه پشت تمام پنجره‌های پاپ‌آپ.
+- **پیش‌نویس هوشمند، Undo/Redo فیزیکی و افکت ۲۲ پالت رنگی:** نمایش اعلان پیش‌نویس فقط پس از خروج واقعی از فرم، تغییر آنی تعداد روزهای جدول خالی بدون دیالوگ، کلید دوحالته «قبلی | بعدی» و هماهنگی افکت دکمه‌ها در کل برنامه.
+- **خروجی PDF هماهنگ با ۲۲ تم + رفع باگ‌های RTL و جداول:** حذف نوار سفید بالای PDF تمرینی، نمایش فقط یادداشت‌های دستی مربی، تثبیت جهت راست‌به‌چپ ایموجی و متن روی دکمه‌ها و منوی سایدبار هنگام هاور، و رفع کامل بریدگی و محوشدگی دکمه‌های عملیات جداول.
+
+### ۱. 📐 رابط کاربری هوشمند، سایدبار کشویی و بهینه‌سازی چندرزولوشنی (نسخه ۳.۴.۵)
 - **سایدبار باز و بسته‌شونده کشویی (`230px ↔ 74px`):** امکان جمع و باز کردن سایدبار با انیمیشن نرم به سمت راست (هم به‌صورت دستی از هدر سایدبار و هم به‌صورت خودکار در پنجره‌های زیر `1050px` با حفظ اولویت کنترل کاربر)، نمایش آیکن‌های وسط‌چین با راهنمای متنی فارسی (Tooltip) و نشانگر فشرده یادآوری‌های روز (`🔔`).
 - **هماهنگی کامل با انواع نمایشگرها (`ui_scaling.py`):** مقیاس‌دهی خودکار پنجره‌ها و دیالوگ‌ها در لپ‌تاپ‌های کوچک (`۱۳۶۶×۷۶۸` با اسکیل `۱۵۰%`)، مانیتورهای استاندارد و صفحه‌نمایش‌های بزرگ `۲K / ۴K` و تلویزیون.
 - **داشبورد و الگوهای غذایی بدون بریدگی متن:** حفظ حداقل عرض خوانای ستون ورزشکار، شکست هوشمند و وسط‌چین ۲ ردیفه دکمه‌های دسترسی سریع در عرض‌های باریک، نمایش فارسی خالص هدف‌های رژیم و گسترش ستون `پروتئین / کربوهیدرات / چربی` جهت نمایش کامل مقادیر `P / C / F`.
@@ -97,7 +103,7 @@
 
 ### ۱. نصب سریع برای مربیان و کاربران نهایی (Windows Installer)
 1. فایل نصاب آخرین نسخه را از بخش **[Releases](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)** دانلود نمایید:
-   - فایل: `Nemov_Setup_v3.4.6.exe`
+   - فایل: `Nemov_Setup_v3.4.7.exe`
 2. فایل ستاپ را اجرا کرده و مسیر نصب دلخواه را انتخاب کنید.
 3. پس از اتمام نصب، آیکون نرم‌افزار روی دسکتاپ و منوی استارت ایجاد شده و برنامه آماده استفاده خواهد بود.
 
@@ -131,8 +137,8 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 <div align="center">
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.6/Nemov_Setup_v3.4.6.exe">
-  <img src="resources/github_assets/download_btn_v3_4_6.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۶ (Nemov_Setup_v3.4.6.exe)" />
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.7/Nemov_Setup_v3.4.7.exe">
+  <img src="resources/github_assets/download_btn_v3_4_7.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۷ (Nemov_Setup_v3.4.7.exe)" />
 </a>
 
 <br/><br/>
