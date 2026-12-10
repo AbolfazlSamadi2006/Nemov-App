@@ -24,6 +24,7 @@ class NemovApplication:
 
         self.app = QApplication(sys.argv)
         self.app.setApplicationName(config.APP_NAME)
+        self.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         try:
             from nemov.utils.ui_scaling import HorizontalWheelNormalizer
             self._hwheel_normalizer = HorizontalWheelNormalizer(self.app)

@@ -271,7 +271,7 @@ class FoodLibraryDialog(QDialog):
         self.table = QTableWidget()
         self.table.setColumnCount(8)
         self.table.setHorizontalHeaderLabels(["نام", "دسته‌بندی", "واحد", "کالری", "پروتئین", "کربوهیدرات", "چربی", "عملیات"])
-        self.table.verticalHeader().setDefaultSectionSize(40)
+        self.table.verticalHeader().setDefaultSectionSize(48)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -281,7 +281,7 @@ class FoodLibraryDialog(QDialog):
         self.table.setColumnWidth(4, 80)
         self.table.setColumnWidth(5, 95)
         self.table.setColumnWidth(6, 80)
-        self.table.setColumnWidth(7, 90)
+        self.table.setColumnWidth(7, 108)
 
         layout.addWidget(self.table)
         self.load_foods()

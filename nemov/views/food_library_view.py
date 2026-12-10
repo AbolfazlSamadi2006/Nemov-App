@@ -115,7 +115,7 @@ class FoodLibraryView(QWidget):
         self.table.setColumnWidth(6, 85)   # پروتئین (g)
         self.table.setColumnWidth(7, 105)  # کربوهیدرات (g)
         self.table.setColumnWidth(8, 85)   # چربی (g)
-        self.table.setColumnWidth(9, 145)  # عملیات
+        self.table.setColumnWidth(9, 158)  # عملیات
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -179,12 +179,12 @@ class FoodLibraryView(QWidget):
             btn_container = QWidget()
             btn_container.setStyleSheet("background: transparent;")
             btn_layout = QHBoxLayout(btn_container)
-            btn_layout.setContentsMargins(4, 2, 4, 2)
+            btn_layout.setContentsMargins(6, 2, 6, 2)
             btn_layout.setSpacing(5)
             btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
             btn_edit = QPushButton("✏️ ویرایش")
-            btn_edit.setFixedSize(78, 30)
+            btn_edit.setFixedSize(82, 30)
             btn_edit.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_edit.setStyleSheet("""
                 QPushButton {

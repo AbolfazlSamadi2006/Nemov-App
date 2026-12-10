@@ -1,5 +1,5 @@
 from PyQt6.QtWidgets import (
-    QFrame, QVBoxLayout, QPushButton, QLabel, QHBoxLayout, QSpacerItem, QSizePolicy, QProgressBar,
+    QApplication, QFrame, QVBoxLayout, QPushButton, QLabel, QHBoxLayout, QSpacerItem, QSizePolicy, QProgressBar,
     QScrollArea, QWidget, QGridLayout, QMenu
 )
 from PyQt6.QtCore import (
@@ -7,6 +7,15 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QPixmap, QFontMetrics, QFont, QPainter, QPen, QColor, QIcon, QPainterPath
 import config
+
+
+def _qss_rtl_start_align() -> str:
+    """Returns QSS text-align value that visually aligns QPushButton text to the right edge."""
+    app = QApplication.instance()
+    if app is not None and app.layoutDirection() == Qt.LayoutDirection.RightToLeft:
+        return "left"
+    return "right"
+
 
 class SidebarNotifButton(QPushButton):
     """
@@ -629,6 +638,7 @@ class Sidebar(QFrame):
             from nemov.services.notification_service import NotificationService
             from nemov.services.draft_service import DraftService
             from nemov.utils.theme_manager import ThemeManager
+            notif_align = _qss_rtl_start_align()
             try:
                 palette = ThemeManager.get_current_palette()
             except Exception:
@@ -687,7 +697,7 @@ class Sidebar(QFrame):
                             padding: 4px 6px;
                             font-size: 11px;
                             font-weight: bold;
-                            text-align: right;
+                            text-align: {notif_align};
                         }}
                         QPushButton:hover {{
                             background-color: {d_hover};
@@ -761,7 +771,7 @@ class Sidebar(QFrame):
                             border-radius: 6px;
                             padding: 4px 6px;
                             font-size: 11px;
-                            text-align: right;
+                            text-align: {notif_align};
                         }}
                         QPushButton:hover {{
                             background-color: {bday_hover};
@@ -808,7 +818,7 @@ class Sidebar(QFrame):
                             border-radius: 6px;
                             padding: 4px 6px;
                             font-size: 11px;
-                            text-align: right;
+                            text-align: {notif_align};
                         }}
                         QPushButton:hover {{
                             background-color: {exp_hover};
@@ -856,7 +866,7 @@ class Sidebar(QFrame):
                             padding: 4px 6px;
                             font-size: 11px;
                             font-weight: bold;
-                            text-align: right;
+                            text-align: {notif_align};
                         }}
                         QPushButton:hover {{
                             background-color: {up_hover};
@@ -1211,7 +1221,7 @@ class Sidebar(QFrame):
         btn_font = getattr(self, "_btn_font", "14px")
         is_c = getattr(self, "_visual_collapsed", False)
         sb_h = self.height() if self.height() > 100 else 760
-        nav_align = "center" if is_c else "right"
+        nav_align = "center" if is_c else _qss_rtl_start_align()
         nav_pad = "4px 2px" if is_c else btn_pad
         nav_font = ("16px" if sb_h < 660 else "19px") if is_c else btn_font
 
@@ -1640,6 +1650,7 @@ class Sidebar(QFrame):
             }}
         """)
         if hasattr(self, "btn_sub_status"):
+            sub_align = _qss_rtl_start_align()
             self.btn_sub_status.setStyleSheet(f"""
                 QPushButton#sidebarSubChipBtn {{
                     background: transparent;
@@ -1648,7 +1659,7 @@ class Sidebar(QFrame):
                     padding: 0px 2px;
                     font-size: 11px;
                     font-weight: bold;
-                    text-align: right;
+                    text-align: {sub_align};
                 }}
             """)
         if hasattr(self, "btn_sub_refresh"):

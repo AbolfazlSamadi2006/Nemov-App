@@ -1858,8 +1858,8 @@ QTableWidget QComboBox:focus {{
 }}
 
 QTableWidget QPushButton {{
-    min-height: 30px;
-    padding: 2px 4px;
+    min-height: 22px;
+    padding: 2px 6px;
     font-size: 12px;
 }}
 

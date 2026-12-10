@@ -29,28 +29,28 @@ _MEMBERSHIP_TYPE_MAP = {
 
 _BTN_TUITION_STYLE = """
                 QPushButton {
-                    background-color: #10B981; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                    background-color: #10B981; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 7px; font-size: 11px;
                 }
                 QPushButton:hover { background-color: #059669; }
             """
 
 _BTN_VIEW_STYLE = """
                 QPushButton {
-                    background-color: #2563EB; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                    background-color: #2563EB; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 7px; font-size: 11px;
                 }
                 QPushButton:hover { background-color: #1D4ED8; }
             """
 
 _BTN_EDIT_STYLE = """
                 QPushButton {
-                    background-color: #D97706; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                    background-color: #D97706; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 7px; font-size: 11px;
                 }
                 QPushButton:hover { background-color: #B45309; }
             """
 
 _BTN_DELETE_STYLE = """
                 QPushButton {
-                    background-color: #DC2626; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 7px; font-size: 11px;
+                    background-color: #DC2626; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 7px; font-size: 11px;
                 }
                 QPushButton:hover { background-color: #B91C1C; }
             """
@@ -173,7 +173,7 @@ class MemberListView(QWidget):
         self.table.setColumnWidth(6, 125)
 
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(7, 290)
+        self.table.setColumnWidth(7, 304)
 
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -191,7 +191,7 @@ class MemberListView(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(0, 60)
-        self.table.setColumnWidth(7, 290)
+        self.table.setColumnWidth(7, 304)
 
         vw = self.table.viewport().width()
         if vw <= 100:
@@ -203,9 +203,9 @@ class MemberListView(QWidget):
         col4_w = 105
         col5_w = 95
         col6_w = 125
-        col7_w = 290
+        col7_w = 304
         min_col1_w = 110
-        min_total = col0_w + min_col1_w + col2_w + col3_w + col4_w + col5_w + col6_w + col7_w  # 1000px
+        min_total = col0_w + min_col1_w + col2_w + col3_w + col4_w + col5_w + col6_w + col7_w  # 1014px
 
         if vw >= min_total:
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)

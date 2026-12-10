@@ -9,11 +9,12 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QEvent, QPointF, Qt
-from PyQt6.QtGui import QColor, QEnterEvent, QFontDatabase
+from PyQt6.QtGui import QColor, QEnterEvent, QFont, QFontDatabase
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
     QGraphicsDropShadowEffect,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -54,12 +55,14 @@ class TestAppWideButtonEffects(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+        cls.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         for fp in (
             PROJECT_ROOT / "resources" / "fonts" / "Vazirmatn-Regular.ttf",
             PROJECT_ROOT / "resources" / "fonts" / "Vazirmatn-Bold.ttf",
         ):
             if fp.exists():
                 QFontDatabase.addApplicationFont(str(fp))
+        cls.app.setFont(QFont("Vazirmatn", 11))
 
     def setUp(self):
         self._widgets = []
@@ -257,6 +260,197 @@ class TestAppWideButtonEffects(unittest.TestCase):
             self.app.processEvents()
             panel.grab().save(str(QA_DIR / fname))
         panel.close()
+
+    def test_05_rtl_button_text_and_emoji_do_not_flip_on_hover_glow(self):
+        app_src = (PROJECT_ROOT / "nemov" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("self.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)", app_src)
+
+        flt = install_app_button_effects(self.app)
+        self.assertIsNotNone(flt)
+        self.assertEqual(self.app.layoutDirection(), Qt.LayoutDirection.RightToLeft)
+
+        host = QWidget()
+        self._widgets.append(host)
+        host.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        lay = QVBoxLayout(host)
+
+        # Mismatched button direction must be skipped defensively by _is_eligible
+        btn_ltr = QPushButton("⚡ تست جهت")
+        btn_ltr.setObjectName("primary_button")
+        btn_ltr.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        btn_ltr.setFixedSize(220, 42)
+        lay.addWidget(btn_ltr)
+
+        sample_labels = [
+            "⚡ شارژ بسته پیامکی",
+            "📄 گزارش PDF",
+            "🚪  خروج",
+            "📊  داشبورد",
+            "📝 برنامه تمرینی",
+        ]
+        pairs = []
+        for label in sample_labels:
+            row = QHBoxLayout()
+            b_ref = QPushButton(label)
+            b_ref.setObjectName("primary_button")
+            b_ref.setFixedSize(240, 42)
+            eff_ref = QGraphicsDropShadowEffect(b_ref)
+            eff_ref.setProperty("_nemov_btn_glow", True)
+            eff_ref.setBlurRadius(14.0)
+            eff_ref.setOffset(0.0, 2.0)
+            eff_ref.setEnabled(False)
+            b_ref.setGraphicsEffect(eff_ref)
+
+            b_glow = QPushButton(label)
+            b_glow.setObjectName("primary_button")
+            b_glow.setFixedSize(240, 42)
+            row.addWidget(b_ref)
+            row.addWidget(b_glow)
+            lay.addLayout(row)
+            pairs.append((label, b_ref, b_glow))
+
+        host.show()
+        self.app.processEvents()
+
+        self.assertFalse(flt._is_eligible(btn_ltr))
+        QApplication.sendEvent(btn_ltr, QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+        self.assertIsNone(btn_ltr.graphicsEffect())
+
+        for label, b_ref, b_glow in pairs:
+            self.assertTrue(flt._is_eligible(b_glow), f"{label} should be eligible under RTL")
+            QApplication.sendEvent(b_glow, QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+            self.app.processEvents()
+            eff = b_glow.graphicsEffect()
+            self.assertIsNotNone(eff, f"Glow effect missing on {label}")
+            self.assertTrue(eff.isEnabled(), f"Glow effect not enabled on {label}")
+
+            # Grab interior region (excluding 6px outer border/shadow edge) to verify zero BiDi horizontal flip
+            img_ref = b_ref.grab().toImage().copy(12, 8, b_ref.width() - 24, b_ref.height() - 16)
+            img_glow = b_glow.grab().toImage().copy(12, 8, b_glow.width() - 24, b_glow.height() - 16)
+            self.assertEqual(img_ref.size(), img_glow.size())
+
+            diff_pixels = 0
+            w, h = img_ref.width(), img_ref.height()
+            for y in range(h):
+                for x in range(w):
+                    c1 = img_ref.pixelColor(x, y)
+                    c2 = img_glow.pixelColor(x, y)
+                    if (
+                        abs(c1.red() - c2.red()) > 6
+                        or abs(c1.green() - c2.green()) > 6
+                        or abs(c1.blue() - c2.blue()) > 6
+                    ):
+                        diff_pixels += 1
+            diff_ratio = diff_pixels / float(max(1, w * h))
+            self.assertLess(
+                diff_ratio,
+                0.01,
+                f"Interior BiDi layout shifted/flipped on hover glow for '{label}' (diff={diff_ratio:.4f})",
+            )
+
+            QApplication.sendEvent(b_glow, QEvent(QEvent.Type.Leave))
+            self.assertFalse(eff.isEnabled())
+
+        host.close()
+
+    def test_06_sidebar_nav_and_chip_start_from_right_edge_under_rtl(self):
+        from nemov.views.components.sidebar import Sidebar
+
+        self.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        sb = Sidebar()
+        self._widgets.append(sb)
+        sb.setFixedSize(230, 760)
+        sb.show()
+        ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
+        sb._apply_theme_style()
+        self.app.processEvents()
+
+        # Under QApplication RightToLeft, QSS logical-start (`left`) aligns buttons to visual right edge
+        self.assertIn("text-align: left;", sb.styleSheet())
+        self.assertIn("text-align: left;", sb.btn_sub_status.styleSheet())
+
+        # Verify nav button ("📊  داشبورد") bright pixels are concentrated in the RIGHT half
+        btn_dash = sb.buttons["dashboard"]
+        img = btn_dash.grab().toImage()
+        w, h = img.width(), img.height()
+        weighted_x_sum = 0.0
+        bright_count = 0
+        for y in range(4, h - 4):
+            for x in range(6, w - 6):
+                c = img.pixelColor(x, y)
+                # Text/icon is significantly brighter than deep crimson background
+                if (c.red() + c.green() + c.blue()) > 420:
+                    weighted_x_sum += x
+                    bright_count += 1
+        self.assertGreater(bright_count, 20)
+        mean_x = weighted_x_sum / bright_count
+        self.assertGreater(
+            mean_x,
+            w * 0.55,
+            f"Expected sidebar dashboard label in right half (mean_x={mean_x:.1f}, width={w})",
+        )
+
+        # Collapsed mode still centers icons
+        sb._visual_collapsed = True
+        sb._apply_theme_style()
+        self.assertIn("text-align: center;", sb.styleSheet())
+        sb.close()
+
+    def test_07_buttons_inside_ancestor_graphics_effect_do_not_vanish_on_hover(self):
+        flt = install_app_button_effects(self.app)
+        self.assertIsNotNone(flt)
+
+        host = QWidget()
+        self._widgets.append(host)
+        host.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        host.setStyleSheet("background-color: #121212;")
+
+        inner = QWidget(host)
+        opacity_eff = QGraphicsOpacityEffect(inner)
+        opacity_eff.setOpacity(1.0)
+        inner.setGraphicsEffect(opacity_eff)
+
+        row = QHBoxLayout(inner)
+        row.setContentsMargins(10, 10, 10, 10)
+        row.setSpacing(8)
+        btns = {}
+        for label, bg in (("+300", "#064E3B"), ("+500", "#064E3B"), ("-300", "#450A0A"), ("-500", "#450A0A")):
+            b = QPushButton(label)
+            b.setFixedSize(40, 28)
+            b.setStyleSheet(
+                f"QPushButton {{ background-color: {bg}; color: #FFFFFF; border: 1px solid #10B981; border-radius: 4px; padding: 0px; }}"
+            )
+            row.addWidget(b)
+            btns[label] = b
+
+        host_lay = QVBoxLayout(host)
+        host_lay.addWidget(inner)
+        host.resize(240, 64)
+        host.show()
+        self.app.processEvents()
+
+        for label, b in btns.items():
+            self.assertFalse(flt._is_eligible(b), f"{label} inside ancestor graphicsEffect must be skipped")
+            QApplication.sendEvent(b, QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+            self.app.processEvents()
+            self.assertIsNone(b.graphicsEffect(), f"Nested graphicsEffect must not attach to {label}")
+
+        # Verify +500 button remains visibly rendered (non-background pixels inside its rect)
+        b_p500 = btns["+500"]
+        pos = b_p500.mapTo(host, QPointF(0, 0).toPoint())
+        img = host.grab().toImage().copy(pos.x() + 2, pos.y() + 2, b_p500.width() - 4, b_p500.height() - 4)
+        visible_pixels = 0
+        for y in range(img.height()):
+            for x in range(img.width()):
+                c = img.pixelColor(x, y)
+                if abs(c.red() - 18) > 10 or abs(c.green() - 18) > 10 or abs(c.blue() - 18) > 10:
+                    visible_pixels += 1
+        self.assertGreater(
+            visible_pixels,
+            img.width() * img.height() * 0.6,
+            f"Hovered +500 button vanished inside ancestor graphicsEffect (visible={visible_pixels})",
+        )
+        host.close()
 
 
 if __name__ == "__main__":

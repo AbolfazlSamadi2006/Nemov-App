@@ -8,6 +8,7 @@ import config
 from nemov.views.components.sidebar import Sidebar
 from nemov.views.components.connectivity_bar import ConnectivityBar
 from nemov.views.components.subscription_header_bar import SubscriptionHeaderBar
+from nemov.views.components.update_notification_banner import UpdateNotificationBanner
 from nemov.views.dashboard_view import DashboardView
 from nemov.views.member_detail_view import MemberDetailView
 from nemov.views.member_form_dialog import MemberFormDialog
@@ -124,6 +125,11 @@ class MainWindow(QMainWindow):
         content_layout.addWidget(self.subscription_bar)
         self.refresh_license_status_ui()
 
+        self.update_banner = UpdateNotificationBanner(parent=content_host)
+        self.update_banner.open_update_requested.connect(self._open_update_page_from_notification)
+        self.update_banner.dismiss_requested.connect(self._dismiss_update_notification)
+        content_layout.addWidget(self.update_banner)
+
         self.stack = QStackedWidget()
         content_layout.addWidget(self.stack, 1)
         main_layout.addWidget(content_host, 1)
@@ -144,8 +150,13 @@ class MainWindow(QMainWindow):
         except Exception as e:
             print(f"Error starting AutoSaveManager: {e}")
 
-        # Start non-blocking background update check
-        QTimer.singleShot(3500, self._start_background_update_check)
+        # Start non-blocking background update check shortly after login
+        self._login_update_timer = QTimer(self)
+        self._login_update_timer.setSingleShot(True)
+        self._login_update_timer.setInterval(4000)
+        self._login_update_timer.timeout.connect(self._start_background_update_check)
+        self._login_update_timer.start()
+
         self._bg_update_timer = QTimer(self)
         self._bg_update_timer.setInterval(15 * 60 * 1000)  # 15 minutes
         self._bg_update_timer.timeout.connect(self._on_periodic_update_check)
@@ -237,6 +248,8 @@ class MainWindow(QMainWindow):
         return self._view_backup
 
     def _on_sidebar_notifications_marked_read(self):
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
         if self._view_backup is not None:
             try:
                 self._view_backup.load_notification_history()
@@ -279,6 +292,8 @@ class MainWindow(QMainWindow):
     def switch_page(self, page_id: str):
         if not self._check_page_access(page_id):
             return
+        if page_id == "developer" and hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
         self.sidebar.refresh_notifications()
         page_dict = {
             "dashboard": lambda: self.view_dashboard,
@@ -719,6 +734,12 @@ class MainWindow(QMainWindow):
         self._nav_history = []
         self._current_page_state = ("page", "dashboard")
 
+        try:
+            from nemov.services.update_service import UpdateService
+            UpdateService.reset_session_notification()
+        except Exception:
+            pass
+
         if hasattr(self, 'sidebar'):
             self.sidebar.refresh_branding()
             self.sidebar._apply_theme_style()
@@ -726,9 +747,14 @@ class MainWindow(QMainWindow):
             self.sidebar.refresh_notifications()
             self._sync_excluded_draft_ids()
 
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
+
         self.refresh_license_status_ui()
         self._trigger_license_heartbeat()
         self._trigger_startup_cloud_sync()
+        if hasattr(self, "_login_update_timer") and self._login_update_timer:
+            self._login_update_timer.start(4000)
 
         try:
             self.view_dashboard.refresh_dashboard()
@@ -869,6 +895,10 @@ class MainWindow(QMainWindow):
         if self._view_nutrition is not None:
             self._view_nutrition.reset_form(clear_draft=False)
             self._view_nutrition._draft_binder.new_draft_id()
+        if hasattr(self, "_login_update_timer") and self._login_update_timer:
+            self._login_update_timer.stop()
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
         CurrentUser.logout()
         self.logout_signal.emit()
         self.hide()
@@ -876,6 +906,10 @@ class MainWindow(QMainWindow):
     def on_account_deleted(self):
         from nemov.database.connection import reset_data_changed
         reset_data_changed()
+        if hasattr(self, "_login_update_timer") and self._login_update_timer:
+            self._login_update_timer.stop()
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
         CurrentUser.logout()
         self.logout_signal.emit()
         self.hide()
@@ -893,22 +927,60 @@ class MainWindow(QMainWindow):
 
     def _start_background_update_check(self):
         try:
+            if CurrentUser.get() is None:
+                return
+            worker = getattr(self, "_bg_update_worker", None)
+            if worker is not None and worker.isRunning():
+                return
             from nemov.services.update_service import UpdateCheckWorker
-            self._bg_update_worker = UpdateCheckWorker()
+            self._bg_update_worker = UpdateCheckWorker(parent=self)
             self._bg_update_worker.finished_signal.connect(self._on_bg_update_check_finished)
             self._bg_update_worker.start()
         except Exception:
             pass
 
     def _on_bg_update_check_finished(self, has_update: bool, info: dict, error_msg: str):
-        if not error_msg:
-            try:
-                from nemov.services.update_service import UpdateService
-                UpdateService.set_check_result(has_update, info)
-                if has_update and hasattr(self, "sidebar") and self.sidebar:
+        if error_msg:
+            return
+        try:
+            from nemov.services.update_service import UpdateService
+            UpdateService.set_check_result(has_update, info)
+            if has_update and UpdateService.is_notification_pending():
+                if hasattr(self, "sidebar") and self.sidebar:
                     self.sidebar.refresh_notifications()
-            except Exception:
-                pass
+                if (
+                    getattr(self, "_current_page_state", None) != ("page", "developer")
+                    and hasattr(self, "update_banner")
+                    and self.update_banner
+                ):
+                    self.update_banner.show_update(info)
+            if self._view_developer is not None and self.stack.currentWidget() is self._view_developer:
+                self._view_developer.load_data()
+        except Exception:
+            pass
+
+    def _open_update_page_from_notification(self):
+        try:
+            from nemov.services.update_service import UpdateService
+            UpdateService.mark_notification_seen()
+        except Exception:
+            pass
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
+        if hasattr(self, "sidebar") and self.sidebar:
+            self.sidebar.refresh_notifications()
+            self.sidebar.navigate("developer")
+
+    def _dismiss_update_notification(self):
+        try:
+            from nemov.services.update_service import UpdateService
+            UpdateService.mark_notification_seen()
+        except Exception:
+            pass
+        if hasattr(self, "update_banner") and self.update_banner:
+            self.update_banner.hide_banner()
+        if hasattr(self, "sidebar") and self.sidebar:
+            self.sidebar.refresh_notifications()
 
     def _on_periodic_update_check(self):
         try:

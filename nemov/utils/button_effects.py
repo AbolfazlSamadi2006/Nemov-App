@@ -27,6 +27,18 @@ def _is_inside_item_view(widget: QWidget) -> bool:
     return False
 
 
+def _has_ancestor_graphics_effect(widget: QWidget) -> bool:
+    """Returns True if any ancestor has a QGraphicsEffect (nested effects vanish in Qt6)."""
+    parent = widget.parentWidget()
+    depth = 0
+    while parent is not None and depth < 12:
+        if parent.graphicsEffect() is not None:
+            return True
+        parent = parent.parentWidget()
+        depth += 1
+    return False
+
+
 class AppButtonEffectsFilter(QObject):
     """Applies a subtle theme-colored halo on hover for key QPushButton actions."""
 
@@ -52,6 +64,11 @@ class AppButtonEffectsFilter(QObject):
         if btn.width() < 28 or btn.height() < 24:
             return False
         if _is_inside_item_view(btn):
+            return False
+        if _has_ancestor_graphics_effect(btn):
+            return False
+        app = QApplication.instance()
+        if app is not None and btn.layoutDirection() != app.layoutDirection():
             return False
         existing = btn.graphicsEffect()
         if existing is not None and not existing.property(_GLOW_PROP):

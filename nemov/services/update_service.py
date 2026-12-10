@@ -214,6 +214,11 @@ class UpdateService:
         cls._notification_seen = True
 
     @classmethod
+    def reset_session_notification(cls):
+        """Resets per-login seen state so a fresh login notifies once if an update is available."""
+        cls._notification_seen = False
+
+    @classmethod
     def set_downloaded_installer(cls, path: str):
         if path and os.path.exists(path):
             cls._downloaded_installer_path = str(path)

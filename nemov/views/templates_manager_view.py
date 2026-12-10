@@ -236,7 +236,7 @@ class TemplatesManagerView(QWidget):
         self.table_workouts.setColumnWidth(6, 84)   # تعداد حرکات
         self.table_workouts.setColumnWidth(7, 87)   # شاگردان
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
-        self.table_workouts.setColumnWidth(8, 286)  # عملیات
+        self.table_workouts.setColumnWidth(8, 304)  # عملیات
 
         self.table_workouts.verticalHeader().setVisible(False)
         self.table_workouts.verticalHeader().setDefaultSectionSize(52)
@@ -306,7 +306,7 @@ class TemplatesManagerView(QWidget):
         self.table_nutrition.setColumnWidth(6, 85)   # وعده‌ها
         self.table_nutrition.setColumnWidth(7, 87)   # شاگردان
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
-        self.table_nutrition.setColumnWidth(8, 286)  # عملیات
+        self.table_nutrition.setColumnWidth(8, 304)  # عملیات
 
         self.table_nutrition.verticalHeader().setVisible(False)
         self.table_nutrition.verticalHeader().setDefaultSectionSize(52)
@@ -413,7 +413,7 @@ class TemplatesManagerView(QWidget):
             btn_assign.setToolTip("تخصیص این الگو به یکی از شاگردان باشگاه")
             btn_assign.setFixedSize(78, 30)
             btn_assign.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_assign.setStyleSheet("background-color: #10B981; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
+            btn_assign.setStyleSheet("background-color: #10B981; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
             btn_assign.clicked.connect(lambda _, pid=p.id, ptitle=p.title: self.open_assign_dialog("workout", pid, ptitle))
 
             btn_edit = QPushButton("✏️ ویرایش")
@@ -440,14 +440,14 @@ class TemplatesManagerView(QWidget):
             btn_pdf.setToolTip("خروجی و چاپ فایل PDF این الگو")
             btn_pdf.setFixedSize(56, 30)
             btn_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_pdf.setStyleSheet("background-color: #3B82F6; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
+            btn_pdf.setStyleSheet("background-color: #3B82F6; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
             btn_pdf.clicked.connect(lambda _, plan=p: self.export_workout_pdf(plan))
 
             btn_del = QPushButton("🗑️")
             btn_del.setToolTip("حذف الگو از بانک")
             btn_del.setFixedSize(36, 30)
             btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_del.setStyleSheet("background-color: #DC2626; color: #FFFFFF; font-weight: bold; border-radius: 6px; font-size: 12px;")
+            btn_del.setStyleSheet("background-color: #DC2626; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; font-size: 12px;")
             btn_del.clicked.connect(lambda _, pid=p.id, ptitle=p.title: self.delete_workout_template(pid, ptitle))
 
             action_l.addWidget(btn_assign)
@@ -536,7 +536,7 @@ class TemplatesManagerView(QWidget):
             btn_assign.setToolTip("تخصیص این الگو به یکی از شاگردان باشگاه")
             btn_assign.setFixedSize(78, 30)
             btn_assign.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_assign.setStyleSheet("background-color: #10B981; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
+            btn_assign.setStyleSheet("background-color: #10B981; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
             btn_assign.clicked.connect(lambda _, pid=p.id, ptitle=p.title: self.open_assign_dialog("nutrition", pid, ptitle))
 
             btn_edit = QPushButton("✏️ ویرایش")
@@ -563,14 +563,14 @@ class TemplatesManagerView(QWidget):
             btn_pdf.setToolTip("خروجی و چاپ فایل PDF این الگو")
             btn_pdf.setFixedSize(56, 30)
             btn_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_pdf.setStyleSheet("background-color: #3B82F6; color: #FFFFFF; font-weight: bold; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
+            btn_pdf.setStyleSheet("background-color: #3B82F6; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; padding: 2px 4px; font-size: 11px;")
             btn_pdf.clicked.connect(lambda _, plan=p: self.export_nutrition_pdf(plan))
 
             btn_del = QPushButton("🗑️")
             btn_del.setToolTip("حذف الگو از بانک")
             btn_del.setFixedSize(36, 30)
             btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_del.setStyleSheet("background-color: #DC2626; color: #FFFFFF; font-weight: bold; border-radius: 6px; font-size: 12px;")
+            btn_del.setStyleSheet("background-color: #DC2626; color: #FFFFFF; font-weight: bold; border: none; border-radius: 6px; font-size: 12px;")
             btn_del.clicked.connect(lambda _, pid=p.id, ptitle=p.title: self.delete_nutrition_template(pid, ptitle))
 
             action_l.addWidget(btn_assign)

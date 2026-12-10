@@ -333,7 +333,7 @@ class AccountingView(QWidget):
         self.table.setColumnWidth(6, 115)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(8, 140)
+        self.table.setColumnWidth(8, 158)
 
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(50)
