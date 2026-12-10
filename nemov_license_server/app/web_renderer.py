@@ -1102,7 +1102,6 @@ def render_contact_page(settings: Settings) -> str:
         </p>
         <div style="display:flex;flex-direction:column;gap:14px;background:#171a24;padding:20px;border-radius:14px;font-size:0.96rem;">
           <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
-          <div><strong>محل فعالیت:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
           <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
           <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>

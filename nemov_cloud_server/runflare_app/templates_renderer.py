@@ -706,7 +706,6 @@ def render_legal_page(page_key: str) -> str:
             <p class="lead">برای مشاوره انتخاب پلن، راه‌اندازی باشگاه، انتقال دستگاه یا پشتیبانی فنی از راه‌های رسمی زیر با ما در ارتباط باشید:</p>
             <div class="contact-card-box">
                 <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
-                <div><strong>نشانی دفتر و باشگاه مرجع:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
                 <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone_compact)}" aria-label="کپی شماره تماس {escape_html(support_phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
                 <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
                 <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>

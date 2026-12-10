@@ -604,7 +604,16 @@ class TestUniversalDraftsAndNotificationConflict(unittest.TestCase):
                 mw.close()
         finally:
             try:
-                MemberService.delete_member(m_second.id)
+                from nemov.database.connection import get_session
+                from nemov.models.database_models import Member
+                session = get_session()
+                try:
+                    m_obj = session.get(Member, m_second.id)
+                    if m_obj is not None:
+                        session.delete(m_obj)
+                        session.commit()
+                finally:
+                    session.close()
             except Exception:
                 pass
 

@@ -177,10 +177,17 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
 
         self.assertNotIn("support@nemovapp.ir", home_html)
         self.assertNotIn("support@nemovapp.ir", contact_html)
+        self.assertNotIn("محل فعالیت", contact_html)
+        self.assertNotIn("نشانی دفتر و باشگاه مرجع", contact_html)
+        self.assertNotIn("خیابان کوچکسرا", contact_html)
+        self.assertNotIn("شقایق ۳", contact_html)
+        self.assertIn("مهندس ابوالفضل صمدی کوچکسرائی", contact_html)
         self.assertIn("a.samadi2006@gmail.com", contact_html)
         self.assertIn('data-copy-phone="+989336427711"', contact_html)
         self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", contact_html)
         self.assertIn("✓ کپی شد!", contact_html)
+        self.assertIn("t.me/AqaSamadi", contact_html)
+        self.assertIn("۹ تا ۲۱", contact_html)
 
         footer_match = re.search(r'<footer class="site-footer">(.*?)</footer>', home_html, re.DOTALL)
         self.assertIsNotNone(footer_match)
@@ -210,6 +217,11 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
 
             self.assertNotIn("support@nemovapp.ir", landing_html)
             self.assertNotIn("support@nemovapp.ir", contact_html)
+            self.assertNotIn("محل فعالیت", contact_html)
+            self.assertNotIn("نشانی دفتر و باشگاه مرجع", contact_html)
+            self.assertNotIn("خیابان کوچکسرا", contact_html)
+            self.assertNotIn("شقایق ۳", contact_html)
+            self.assertIn("مهندس ابوالفضل صمدی کوچکسرائی", contact_html)
             self.assertIn("a.samadi2006@gmail.com", landing_html)
             self.assertIn("a.samadi2006@gmail.com", contact_html)
             self.assertIn('data-copy-phone="+989336427711"', landing_html)
@@ -218,6 +230,8 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", contact_html)
             self.assertIn("setSelectionRange", landing_html)
             self.assertIn("setSelectionRange", contact_html)
+            self.assertIn("@AqaSamadi", contact_html)
+            self.assertIn("۹ الی ۲۱", contact_html)
 
             # Verify phone normalization helper across Persian/Arabic digits and prefixes
             tr_mod = sys.modules["templates_renderer"]
