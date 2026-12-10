@@ -74,8 +74,7 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
         self.assertIsNotNone(section_match)
         block_body = section_match.group(1)
         self.assertNotRegex(block_body, r"\bmargin\s*:\s*42px\s+0\s*;")
-        self.assertIn("margin-top: 42px;", block_body)
-        self.assertIn("margin-bottom: 42px;", block_body)
+        self.assertIn("margin: 42px auto;", block_body)
 
         table_wrap_match = re.search(r"\.table-wrap\s*\{([^}]*)\}", css, re.DOTALL)
         self.assertIsNotNone(table_wrap_match)
@@ -179,7 +178,8 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
         self.assertNotIn("support@nemovapp.ir", home_html)
         self.assertNotIn("support@nemovapp.ir", contact_html)
         self.assertIn("a.samadi2006@gmail.com", contact_html)
-        self.assertIn('data-copy-phone="09336427711"', contact_html)
+        self.assertIn('data-copy-phone="+989336427711"', contact_html)
+        self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", contact_html)
         self.assertIn("✓ کپی شد!", contact_html)
 
         footer_match = re.search(r'<footer class="site-footer">(.*?)</footer>', home_html, re.DOTALL)
@@ -212,10 +212,19 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             self.assertNotIn("support@nemovapp.ir", contact_html)
             self.assertIn("a.samadi2006@gmail.com", landing_html)
             self.assertIn("a.samadi2006@gmail.com", contact_html)
-            self.assertIn('data-copy-phone="09336427711"', landing_html)
-            self.assertIn('data-copy-phone="09336427711"', contact_html)
+            self.assertIn('data-copy-phone="+989336427711"', landing_html)
+            self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", landing_html)
+            self.assertIn('data-copy-phone="+989336427711"', contact_html)
+            self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", contact_html)
             self.assertIn("setSelectionRange", landing_html)
             self.assertIn("setSelectionRange", contact_html)
+
+            # Verify phone normalization helper across Persian/Arabic digits and prefixes
+            tr_mod = sys.modules["templates_renderer"]
+            self.assertEqual(tr_mod.format_support_phone_intl("09336427711"), (("+98", "933", "642", "7711"), "+989336427711"))
+            self.assertEqual(tr_mod.format_support_phone_intl("۰۹۳۳۶۴۲۷۷۱۱"), (("+98", "933", "642", "7711"), "+989336427711"))
+            self.assertEqual(tr_mod.format_support_phone_intl("00989336427711"), (("+98", "933", "642", "7711"), "+989336427711"))
+            self.assertEqual(tr_mod.format_support_phone_intl("+98 933 642 7711"), (("+98", "933", "642", "7711"), "+989336427711"))
 
             footer_match = re.search(r'<footer class="footer"[^>]*>(.*?)</footer>', landing_html, re.DOTALL)
             self.assertIsNotNone(footer_match)

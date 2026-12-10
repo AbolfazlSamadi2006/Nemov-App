@@ -121,7 +121,8 @@ class NemovWebsiteBranchSyncTest(unittest.TestCase):
             r_land = client.get("/", headers={"host": "nemovapp.ir"})
             self.assertEqual(r_land.status_code, 200)
             self.assertIn("a.samadi2006@gmail.com", r_land.text)
-            self.assertIn('data-copy-phone="09336427711"', r_land.text)
+            self.assertIn('data-copy-phone="+989336427711"', r_land.text)
+            self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", r_land.text)
             self.assertIn("footer-pre-cta", r_land.text)
             self.assertNotIn("support@nemovapp.ir", r_land.text)
 
