@@ -1,0 +1,108 @@
+name: Sync Nemov-Website Branch
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "nemov_cloud_server/runflare_app/**"
+      - "nemov_license_server/**"
+      - ".github/workflows/sync-nemov-website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-website-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assemble clean Nemov-Website stage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          stage = Path("/tmp/nemov_website_stage")
+          if stage.exists():
+              shutil.rmtree(stage)
+          stage.mkdir(parents=True, exist_ok=True)
+
+          ignore = shutil.ignore_patterns(
+              "__pycache__",
+              "*.pyc",
+              "*.pyo",
+              "*.db",
+              "*.sqlite",
+              "*.sqlite3",
+              ".dev_key",
+              ".env",
+          )
+
+          cloud_src = Path("nemov_cloud_server/runflare_app")
+          for item in cloud_src.iterdir():
+              if item.name in ("__pycache__", ".dev_key", ".env") or item.suffix in (".pyc", ".pyo", ".db", ".sqlite", ".sqlite3"):
+                  continue
+              dest = stage / item.name
+              if item.is_dir():
+                  shutil.copytree(item, dest, ignore=ignore)
+              else:
+                  shutil.copy2(item, dest)
+
+          lic_src = Path("nemov_license_server")
+          lic_dest = stage / "nemov_license_server"
+          lic_dest.mkdir(parents=True, exist_ok=True)
+          for fname in ("__init__.py", "main.py"):
+              fpath = lic_src / fname
+              if fpath.exists():
+                  shutil.copy2(fpath, lic_dest / fname)
+          if (lic_src / "app").exists():
+              shutil.copytree(lic_src / "app", lic_dest / "app", ignore=ignore)
+
+          (stage / ".gitignore").write_text(
+              "__pycache__/\n*.py[cod]\n*.db\n*.sqlite*\n.dev_key\n.env\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Sync stage to Nemov-Website branch and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if git ls-remote --exit-code --heads origin Nemov-Website >/dev/null 2>&1; then
+            git fetch origin Nemov-Website
+            git checkout -B Nemov-Website origin/Nemov-Website
+            git rm -rf . >/dev/null 2>&1 || true
+          else
+            git checkout --orphan Nemov-Website
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          stage = Path("/tmp/nemov_website_stage")
+          cwd = Path(".")
+          for item in stage.iterdir():
+              dest = cwd / item.name
+              if item.is_dir():
+                  shutil.copytree(item, dest, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(item, dest)
+          PY
+
+          git add -A
+          if [ -n "$(git status --porcelain)" ]; then
+            git commit -m "chore(deploy): sync Nemov-Website from main (${SHORT_SHA})"
+            git push origin Nemov-Website
+          else
+            echo "No changes to sync to Nemov-Website."
+          fi
