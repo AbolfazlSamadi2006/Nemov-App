@@ -1075,11 +1075,11 @@ class WorkoutEditorView(QWidget):
         trainer_notes = data.get("trainer_notes")
         is_custom = data.get("is_custom")
         if is_custom is None:
-            is_custom = bool(trainer_notes and trainer_notes.strip() and trainer_notes != bank_notes)
+            is_custom = bool(trainer_notes and str(trainer_notes).strip())
 
-        # Default trainer_notes to bank_notes if not provided
+        # Keep custom trainer notes empty unless manually added by the coach
         if trainer_notes is None:
-            trainer_notes = bank_notes
+            trainer_notes = ""
 
         btn_notes.setProperty("trainer_notes", trainer_notes or "")
         btn_notes.setProperty("default_bank_notes", bank_notes or "")
@@ -1170,10 +1170,6 @@ class WorkoutEditorView(QWidget):
                     bank_notes = ex.description or ""
                     break
         btn_notes.setProperty("default_bank_notes", bank_notes)
-        # If user hasn't explicitly customized notes for this row, inherit new exercise's bank description
-        if not btn_notes.property("is_custom"):
-            btn_notes.setProperty("trainer_notes", bank_notes)
-            self._update_btn_notes_display(btn_notes)
         self._snapshot_change()
 
     def open_exercise_notes_dialog(self, table: QTableWidget, btn_notes: QPushButton, combo_ex: SearchableComboBox, exercises_list: list):
@@ -1189,11 +1185,9 @@ class WorkoutEditorView(QWidget):
                         btn_notes.setProperty("default_bank_notes", default_bank_notes)
                         break
 
-        notes_to_edit = current_notes if current_notes else default_bank_notes
-
         dlg = ExerciseNotesDialog(
             exercise_name=ex_name,
-            current_notes=notes_to_edit,
+            current_notes=current_notes,
             default_bank_notes=default_bank_notes,
             parent=self
         )

@@ -245,15 +245,12 @@ class PDFGenerator:
         canvas_obj.drawCentredString(0, y_offset, watermark_text)
         canvas_obj.restoreState()
 
-        # 2. Draw top bar with active theme primary accent color
-        try:
-            from nemov.utils.theme_manager import ThemeManager
-            active_theme = ThemeManager.get_active_theme()
-            accent_hex = active_theme.primary if active_theme else getattr(config, 'COLOR_PRIMARY_ACCENT', '#8B0000')
-        except Exception:
-            accent_hex = getattr(config, 'COLOR_PRIMARY_ACCENT', '#8B0000')
+        # 2. Draw top bar flush to page top edge using active theme primary accent color
+        page_w, page_h = doc.pagesize
+        bar_h = 16
+        accent_hex, _header_text_hex, _title_hex = PDFGenerator._get_pdf_theme_colors()
         canvas_obj.setFillColor(colors.HexColor(accent_hex))
-        canvas_obj.rect(0, doc.height + doc.topMargin + 10, doc.width + doc.leftMargin + doc.rightMargin, 15, fill=1, stroke=0)
+        canvas_obj.rect(0, page_h - bar_h, page_w, bar_h, fill=1, stroke=0)
         
         # 3. Footer: Dividing line, Gym Address (Right) & Date (Left)
         canvas_obj.setStrokeColor(colors.HexColor("#E0E0E0"))
@@ -278,6 +275,56 @@ class PDFGenerator:
         canvas_obj.drawCentredString((doc.width + doc.leftMargin + doc.rightMargin) / 2.0, 7, reshape_text(official_sig))
 
         canvas_obj.restoreState()
+
+    @staticmethod
+    def _get_pdf_theme_colors() -> tuple[str, str, str]:
+        """Returns (accent_hex, header_text_hex, title_hex) synchronized with active theme."""
+        fallback = getattr(config, 'COLOR_PRIMARY_ACCENT', '#8B0000') or '#8B0000'
+        accent_hex = fallback
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            palette = ThemeManager.get_current_palette()
+            if palette and getattr(palette, "primary", None):
+                accent_hex = palette.primary
+        except Exception:
+            pass
+
+        def _parse_rgb(hex_str: str) -> tuple[int, int, int]:
+            s = str(hex_str or fallback).strip().lstrip("#")
+            if len(s) != 6:
+                s = "8B0000"
+            try:
+                return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+            except ValueError:
+                return 139, 0, 0
+
+        def _rel_lum(r: int, g: int, b: int) -> float:
+            def _lin(ch: int) -> float:
+                v = ch / 255.0
+                return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+            return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+        def _contrast_vs_lum(l1: float, l2: float) -> float:
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+        r, g, b = _parse_rgb(accent_hex)
+        accent_hex = f"#{r:02X}{g:02X}{b:02X}"
+        lum_acc = _rel_lum(r, g, b)
+        lum_dark = _rel_lum(15, 23, 42)
+        cr_dark = _contrast_vs_lum(lum_acc, lum_dark)
+        cr_white = _contrast_vs_lum(lum_acc, 1.0)
+        header_text_hex = "#0F172A" if cr_dark >= cr_white else "#FFFFFF"
+
+        # Ensure titles/headings remain crisp (>= 4.5:1) against white PDF paper
+        tr, tg, tb = r, g, b
+        factor = 1.0
+        while _contrast_vs_lum(_rel_lum(tr, tg, tb), 1.0) < 4.5 and factor > 0.15:
+            factor -= 0.06
+            tr = max(0, int(round(r * factor)))
+            tg = max(0, int(round(g * factor)))
+            tb = max(0, int(round(b * factor)))
+        title_hex = f"#{tr:02X}{tg:02X}{tb:02X}"
+        return accent_hex, header_text_hex, title_hex
 
     @staticmethod
     def _get_trainer_info(member):
@@ -365,6 +412,8 @@ class PDFGenerator:
         )
         elements = []
 
+        accent_hex, header_text_hex, title_hex = PDFGenerator._get_pdf_theme_colors()
+
         styles = getSampleStyleSheet()
         title_style = ParagraphStyle(
             'TitleStyle',
@@ -373,7 +422,7 @@ class PDFGenerator:
             fontSize=18,
             leading=22,
             alignment=1, # Center
-            textColor=colors.HexColor(config.COLOR_PRIMARY_ACCENT)
+            textColor=colors.HexColor(title_hex)
         )
         subtitle_style = ParagraphStyle(
             'SubTitleStyle',
@@ -399,7 +448,7 @@ class PDFGenerator:
             fontSize=8.5,
             leading=13,
             alignment=1, # Center
-            textColor=colors.white
+            textColor=colors.HexColor(header_text_hex)
         )
 
         # Title with Dynamic Club Logo
@@ -469,7 +518,7 @@ class PDFGenerator:
         for day in workout_plan.days:
             day_title = Paragraph(
                 reshape_title_text(f"◄ {day.day_title}"),
-                ParagraphStyle('DayTitle', fontName=TITLE_FONT_NAME, fontSize=12, leading=16, alignment=2, textColor=colors.HexColor(config.COLOR_PRIMARY_ACCENT))
+                ParagraphStyle('DayTitle', fontName=TITLE_FONT_NAME, fontSize=12, leading=16, alignment=2, textColor=colors.HexColor(title_hex))
             )
             elements.append(day_title)
             elements.append(Spacer(1, 5))
@@ -513,10 +562,8 @@ class PDFGenerator:
                 else:
                     name_display = Paragraph(ex_name_reshaped, cell_style)
 
-                # Prioritize custom trainer notes, fallback to exercise bank description if empty
-                raw_notes = we.trainer_notes if (we.trainer_notes and we.trainer_notes.strip()) else (
-                    we.exercise.description if (we.exercise and we.exercise.description and we.exercise.description.strip()) else "-"
-                )
+                # Show only manual trainer notes in PDF (never auto-fill exercise bank description)
+                raw_notes = we.trainer_notes.strip() if (we.trainer_notes and we.trainer_notes.strip()) else "-"
 
                 cell_center_style = ParagraphStyle(
                     'CellCenterStyle',
@@ -536,8 +583,8 @@ class PDFGenerator:
 
             t = Table(table_data, colWidths=[122, 56, 57, 50, 44, 30, 146, 30])
             t.setStyle(TableStyle([
-                ('BACKGROUND', (0,0), (-1,0), colors.HexColor(config.COLOR_PRIMARY_ACCENT)),
-                ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                ('BACKGROUND', (0,0), (-1,0), colors.HexColor(accent_hex)),
+                ('TEXTCOLOR', (0,0), (-1,0), colors.HexColor(header_text_hex)),
                 ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#CCCCCC")),
                 ('PADDING', (0,0), (-1,-1), 4),
                 ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
@@ -551,7 +598,7 @@ class PDFGenerator:
         raw_tip_desc = "ورزشکار گرامی، جهت مشاهده ویدیوی نحوه اجرای هر حرکت، کافی است در جدول بالا بر روی نام حرکت کلیک یا لمس فرمایید تا فیلم آموزشی آن به صورت آنلاین در مرورگر باز شود."
         footer_tip_desc = reshape_multiline_text(raw_tip_desc, max_width=500, font_name=FONT_NAME, font_size=8)
         tip_paragraph = Paragraph(
-            f"<font name='{TITLE_FONT_NAME}' color='#8B0000' size='9.5'>{footer_tip_title}</font><br/>"
+            f"<font name='{TITLE_FONT_NAME}' color='{title_hex}' size='9.5'>{footer_tip_title}</font><br/>"
             f"<font color='#444444' size='8'>{footer_tip_desc}</font>",
             ParagraphStyle('TipStyle', fontName=FONT_NAME, fontSize=8, leading=13, alignment=2)
         )
@@ -559,7 +606,7 @@ class PDFGenerator:
         tip_table.setStyle(TableStyle([
             ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F8F9FA")),
             ('BOX', (0,0), (-1,-1), 1, colors.HexColor("#E2E8F0")),
-            ('LINELEFT', (0,0), (-1,-1), 3, colors.HexColor(config.COLOR_PRIMARY_ACCENT)),
+            ('LINELEFT', (0,0), (-1,-1), 3, colors.HexColor(accent_hex)),
             ('PADDING', (0,0), (-1,-1), 7),
         ]))
         elements.append(Spacer(1, 6))
@@ -595,6 +642,8 @@ class PDFGenerator:
             bottomMargin=40
         )
         elements = []
+        accent_hex, header_text_hex, title_hex = PDFGenerator._get_pdf_theme_colors()
+
         styles = getSampleStyleSheet()
 
         title_style = ParagraphStyle(
@@ -604,7 +653,7 @@ class PDFGenerator:
             fontSize=18,
             leading=22,
             alignment=1,
-            textColor=colors.HexColor(config.COLOR_PRIMARY_ACCENT)
+            textColor=colors.HexColor(title_hex)
         )
         subtitle_style = ParagraphStyle(
             'SubTitleStyle',
@@ -615,7 +664,7 @@ class PDFGenerator:
             alignment=2
         )
         cell_style = ParagraphStyle('CellStyle', parent=styles['Normal'], fontName=FONT_NAME, fontSize=10, leading=14, alignment=2)
-        cell_header_style = ParagraphStyle('HeaderStyle', parent=styles['Normal'], fontName=TITLE_FONT_NAME, fontSize=10, leading=14, alignment=1, textColor=colors.white)
+        cell_header_style = ParagraphStyle('HeaderStyle', parent=styles['Normal'], fontName=TITLE_FONT_NAME, fontSize=10, leading=14, alignment=1, textColor=colors.HexColor(header_text_hex))
 
         from nemov.services.branding_service import BrandingService
         club_name = BrandingService.get_active_club_name()
@@ -709,7 +758,7 @@ class PDFGenerator:
 
             meal_header = Paragraph(
                 reshape_title_text(f"◄ وعده {formatted_meal_name}"),
-                ParagraphStyle('MealTitle', fontName=TITLE_FONT_NAME, fontSize=12, leading=16, alignment=2, textColor=colors.HexColor(config.COLOR_PRIMARY_ACCENT))
+                ParagraphStyle('MealTitle', fontName=TITLE_FONT_NAME, fontSize=12, leading=16, alignment=2, textColor=colors.HexColor(title_hex))
             )
             elements.append(meal_header)
             elements.append(Spacer(1, 5))
@@ -742,8 +791,8 @@ class PDFGenerator:
 
             t = Table(table_data, colWidths=[180, 120, 180, 40])
             t.setStyle(TableStyle([
-                ('BACKGROUND', (0,0), (-1,0), colors.HexColor(config.COLOR_PRIMARY_ACCENT)),
-                ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+                ('BACKGROUND', (0,0), (-1,0), colors.HexColor(accent_hex)),
+                ('TEXTCOLOR', (0,0), (-1,0), colors.HexColor(header_text_hex)),
                 ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#CCCCCC")),
                 ('PADDING', (0,0), (-1,-1), 6),
                 ('ALIGN', (0,0), (-1,-1), 'CENTER'),
@@ -783,6 +832,8 @@ class PDFGenerator:
             bottomMargin=35
         )
 
+        accent_hex, header_text_hex, title_hex = PDFGenerator._get_pdf_theme_colors()
+
         styles = getSampleStyleSheet()
         title_style = ParagraphStyle(
             'FinTitle',
@@ -790,7 +841,7 @@ class PDFGenerator:
             fontSize=16,
             leading=22,
             alignment=1,  # Center
-            textColor=colors.HexColor(config.COLOR_PRIMARY_ACCENT)
+            textColor=colors.HexColor(title_hex)
         )
         subtitle_style = ParagraphStyle(
             'FinSub',
@@ -806,7 +857,7 @@ class PDFGenerator:
             fontSize=9.5,
             leading=13,
             alignment=1,
-            textColor=colors.white
+            textColor=colors.HexColor(header_text_hex)
         )
         cell_style = ParagraphStyle(
             'FinCell',
@@ -960,8 +1011,8 @@ class PDFGenerator:
 
         tx_table = Table(table_data, colWidths=[155, 95, 95, 75, 105, 150, 80, 35])
         t_styles = [
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor(config.COLOR_PRIMARY_ACCENT)),
-            ('TEXTCOLOR', (0,0), (-1,0), colors.white),
+            ('BACKGROUND', (0,0), (-1,0), colors.HexColor(accent_hex)),
+            ('TEXTCOLOR', (0,0), (-1,0), colors.HexColor(header_text_hex)),
             ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#D1D5DB")),
             ('PADDING', (0,0), (-1,-1), 5),
             ('ALIGN', (0,0), (-1,-1), 'CENTER'),
