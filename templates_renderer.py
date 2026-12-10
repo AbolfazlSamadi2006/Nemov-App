@@ -14,6 +14,23 @@ EXERCISE_TITLE_MAP = json.loads((ASSETS_DIR / "exercise_titles.json").read_text(
 LANDING_HTML = (TEMPLATES_DIR / "landing.html").read_text(encoding="utf-8")
 
 
+def format_support_phone_intl(raw_phone: str) -> tuple[tuple[str, ...], str]:
+    """Formats Iranian mobile number into separated display segments (+98, 933, 642, 7711) and compact copy string (+989336427711)."""
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    digits = re.sub(r"\D", "", str(raw_phone or "").translate(trans))
+    if digits.startswith("0098") and len(digits) == 14:
+        digits = digits[4:]
+    elif digits.startswith("98") and len(digits) == 12:
+        digits = digits[2:]
+    elif digits.startswith("0") and len(digits) == 11:
+        digits = digits[1:]
+    if len(digits) == 10 and digits.startswith("9"):
+        return (("+98", digits[:3], digits[3:6], digits[6:10]), f"+98{digits}")
+    clean = str(raw_phone or "").translate(trans).strip()
+    compact = re.sub(r"\s+", "", clean)
+    return ((clean,), compact)
+
+
 def escape_html(s) -> str:
     return html.escape(str(s if s is not None else ""), quote=True)
 
@@ -635,7 +652,8 @@ def render_landing_page() -> str:
 def render_legal_page(page_key: str) -> str:
     """Renders eNAMAD-compliant legal/support pages (/terms, /privacy, /refund, /contact)."""
     support_phone = os.environ.get("SUPPORT_PHONE", "09336427711").strip() or "09336427711"
-    support_phone_fa = support_phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+    phone_parts, support_phone_compact = format_support_phone_intl(support_phone)
+    phone_parts_html = "".join(f"<span>{escape_html(part)}</span>" for part in phone_parts)
     support_email = os.environ.get("SUPPORT_EMAIL", "a.samadi2006@gmail.com").strip() or "a.samadi2006@gmail.com"
     support_tg = os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip() or "https://t.me/AqaSamadi"
 
@@ -689,7 +707,7 @@ def render_legal_page(page_key: str) -> str:
             <div class="contact-card-box">
                 <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
                 <div><strong>نشانی دفتر و باشگاه مرجع:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
-                <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone)}" aria-label="کپی شماره تماس {escape_html(support_phone)} در کلیپ‌بورد"><span dir="ltr">{escape_html(support_phone_fa)}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
+                <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone_compact)}" aria-label="کپی شماره تماس {escape_html(support_phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
                 <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
                 <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>
                 <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ الی ۲۱</div>

@@ -1070,9 +1070,27 @@ def render_privacy_page(settings: Settings) -> str:
     return render_layout("حریم خصوصی", body, settings, active_nav="privacy")
 
 
+def _format_support_phone_intl(raw_phone: str) -> tuple[tuple[str, ...], str]:
+    """Formats Iranian mobile number into separated display segments (+98, 933, 642, 7711) and compact copy string (+989336427711)."""
+    import re
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    digits = re.sub(r"\D", "", str(raw_phone or "").translate(trans))
+    if digits.startswith("0098") and len(digits) == 14:
+        digits = digits[4:]
+    elif digits.startswith("98") and len(digits) == 12:
+        digits = digits[2:]
+    elif digits.startswith("0") and len(digits) == 11:
+        digits = digits[1:]
+    if len(digits) == 10 and digits.startswith("9"):
+        return (("+98", digits[:3], digits[3:6], digits[6:10]), f"+98{digits}")
+    clean = str(raw_phone or "").translate(trans).strip()
+    return ((clean,), "".join(clean.split()))
+
+
 def render_contact_page(settings: Settings) -> str:
     """Renders Contact & Support page for eNAMAD compliance."""
-    phone_fa = to_persian_digits(settings.support_phone)
+    phone_parts, phone_compact = _format_support_phone_intl(settings.support_phone)
+    phone_parts_html = "".join(f"<span>{html.escape(part)}</span>" for part in phone_parts)
     email_esc = html.escape(settings.support_email)
     tg_esc = html.escape(settings.support_telegram)
     body = f"""
@@ -1085,7 +1103,7 @@ def render_contact_page(settings: Settings) -> str:
         <div style="display:flex;flex-direction:column;gap:14px;background:#171a24;padding:20px;border-radius:14px;font-size:0.96rem;">
           <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
           <div><strong>محل فعالیت:</strong> استان مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳</div>
-          <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(settings.support_phone)}" aria-label="کپی شماره تماس {html.escape(settings.support_phone)} در کلیپ‌بورد"><span dir="ltr">{phone_fa}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
+          <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
           <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
           <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
