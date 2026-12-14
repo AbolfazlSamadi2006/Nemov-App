@@ -117,7 +117,7 @@ def test_sms_view_offline_interactions(qtbot, main_window):
 
 
 @pytest.mark.e2e
-def test_settings_backup_appearance_branding_journey(qtbot, main_window, isolated_nemov_env, monkeypatch):
+def test_settings_backup_appearance_branding_journey(qtbot, main_window, isolated_nemov_env):
     from nemov.services.backup_service import BackupService
     from nemov.services.branding_service import BrandingService
     from nemov.utils.theme_manager import ThemeManager
@@ -146,9 +146,6 @@ def test_settings_backup_appearance_branding_journey(qtbot, main_window, isolate
     bv.tabs.setCurrentIndex(3)
     bv.txt_club_name.setText("باشگاه نمونه QA")
     bv.txt_club_phone.setText("02188776655")
-    # Pre-existing bug in nemov/views/backup_view.py:1635: QTimer.singleShot(3000, lambda ...) lacks QObject context
-    # and raises RuntimeError on deleted QLabel in later tests if BackupView closes before 3s.
-    monkeypatch.setattr("nemov.views.backup_view.QTimer.singleShot", lambda *a, **kw: None)
     bv.save_club_info_action()
     assert BrandingService.get_active_club_name() == "باشگاه نمونه QA"
 

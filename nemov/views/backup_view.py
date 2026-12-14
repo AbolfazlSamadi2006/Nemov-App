@@ -1632,7 +1632,13 @@ class BackupView(QWidget):
 
             BrandingService.save_club_info(name=name, phone=phone, address=address)
             self.lbl_club_save_status.setText("✓ مشخصات باشگاه با موفقیت ذخیره شد")
-            QTimer.singleShot(3000, lambda: self.lbl_club_save_status.setText("") if hasattr(self, "lbl_club_save_status") else None)
+            if not hasattr(self, "_club_save_status_timer") or self._club_save_status_timer is None:
+                self._club_save_status_timer = QTimer(self)
+                self._club_save_status_timer.setSingleShot(True)
+                self._club_save_status_timer.timeout.connect(
+                    lambda: self.lbl_club_save_status.setText("") if hasattr(self, "lbl_club_save_status") else None
+                )
+            self._club_save_status_timer.start(3000)
             self.branding_changed_signal.emit()
         except Exception as e:
             QMessageBox.critical(self, "خطا در ذخیره‌سازی", f"ذخیره مشخصات باشگاه با خطا مواجه شد:\n{e}")

@@ -83,7 +83,6 @@ def isolated_nemov_env(tmp_path, monkeypatch, qapp):
     monkeypatch.setattr(config, "BRANDING_DIR", branding_dir)
 
     orig_engine = db_conn.engine
-    orig_session_local = db_conn.SessionLocal
     orig_user = getattr(CurrentUser, "_user", None)
 
     test_engine = create_engine(
@@ -93,9 +92,10 @@ def isolated_nemov_env(tmp_path, monkeypatch, qapp):
     )
     Base.metadata.create_all(test_engine)
     db_conn.engine = test_engine
-    db_conn.SessionLocal = scoped_session(
-        sessionmaker(autocommit=False, autoflush=False, bind=test_engine, expire_on_commit=False)
-    )
+    db_conn.SessionLocal.remove()
+    db_conn.SessionLocal.configure(bind=test_engine)
+    import nemov.services.notification_service as notif_svc
+    monkeypatch.setattr(notif_svc, "engine", test_engine)
     db_conn.check_and_migrate_db()
 
     today = get_today_shamsi()
@@ -217,6 +217,7 @@ def isolated_nemov_env(tmp_path, monkeypatch, qapp):
 
     try:
         db_conn.SessionLocal.remove()
+        db_conn.SessionLocal.configure(bind=orig_engine)
         test_engine.dispose()
     except Exception:
         pass
@@ -229,7 +230,6 @@ def isolated_nemov_env(tmp_path, monkeypatch, qapp):
         pass
 
     db_conn.engine = orig_engine
-    db_conn.SessionLocal = orig_session_local
     CurrentUser._user = orig_user
 
 

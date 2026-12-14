@@ -1315,6 +1315,7 @@ class WorkoutLibraryView(QWidget):
         self.table.setRowCount(n)
 
         for row, ex in enumerate(exercises):
+            self.table.setRowHidden(row, False)
             # Safe Checkbox in column 0 (immune to C++ wrapper deletion)
             chk = None
             try:

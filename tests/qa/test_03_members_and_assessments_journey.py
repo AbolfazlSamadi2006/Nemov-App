@@ -43,7 +43,7 @@ def test_member_form_create_gender_avatar_and_duration_sync(qtbot, main_window, 
     main_window.switch_page("members")
     qtbot.wait(20)
     members_view = main_window.view_members
-    members_view.txt_search.setText("مرادی")
+    members_view.txt_search.setText("کیان مرادی")
     members_view._flush_search_load()
     qtbot.wait(15)
 
@@ -108,3 +108,54 @@ def test_member_detail_health_record_and_assessment_crud(qtbot, main_window, iso
     detail.tabs.setCurrentIndex(3)
     qtbot.wait(10)
     assert detail.table_nutrition is not None
+
+
+@pytest.mark.e2e
+def test_delete_single_assessment_keeps_other_assessments_visible(qtbot, main_window, isolated_nemov_env, monkeypatch):
+    from nemov.services.assessment_service import AssessmentService
+
+    member = isolated_nemov_env["members"][0]
+    a1 = AssessmentService.add_assessment(member.id, {"assessment_date_shamsi": "1405/01/10", "height_cm": 178.0, "weight_kg": 76.0})
+    a2 = AssessmentService.add_assessment(member.id, {"assessment_date_shamsi": "1405/02/10", "height_cm": 178.0, "weight_kg": 78.0})
+    a3 = AssessmentService.add_assessment(member.id, {"assessment_date_shamsi": "1405/03/10", "height_cm": 178.0, "weight_kg": 80.0})
+
+    main_window.open_member_detail(member.id)
+    qtbot.wait(30)
+    detail = main_window.stack.currentWidget()
+    detail.tabs.setCurrentIndex(1)
+    qtbot.wait(20)
+    assess = detail.view_assessment
+
+    assert assess.table.rowCount() == 3
+    for r in range(3):
+        assert assess.table.isRowHidden(r) is False
+
+    records = list(assess.records_list)
+    deleted_rec = records[0]
+    kept_ids = {r.id for r in records[1:]}
+    assert {a1.id, a2.id, a3.id} == {deleted_rec.id} | kept_ids
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+
+    # First test Undo restores visibility of all 3 rows and preserves DB records
+    assess.delete_assessment_confirm(deleted_rec)
+    assert assess.table.isRowHidden(0) is True
+    assert assess.table.isRowHidden(1) is False
+    assert assess.table.isRowHidden(2) is False
+    assess.undo_banner.trigger_undo()
+    qtbot.wait(20)
+    assert len(AssessmentService.get_member_assessments(member.id)) == 3
+    assert assess.table.rowCount() == 3
+    for r in range(3):
+        assert assess.table.isRowHidden(r) is False
+
+    # Now commit deletion of row 0 and confirm the remaining 2 stay in DB and remain visible
+    assess.delete_assessment_confirm(deleted_rec)
+    assess.undo_banner.commit_now()
+    qtbot.wait(20)
+
+    remaining = AssessmentService.get_member_assessments(member.id)
+    assert [x.id for x in remaining] and {x.id for x in remaining} == kept_ids
+    assert assess.table.rowCount() == 2
+    assert assess.table.isRowHidden(0) is False
+    assert assess.table.isRowHidden(1) is False

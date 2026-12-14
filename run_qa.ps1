@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("all", "smoke", "e2e", "property", "visual", "legacy")]
+    [ValidateSet("all", "smoke", "e2e", "property", "visual", "scale", "legacy")]
     [string]$Suite = "all"
 )
 

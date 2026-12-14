@@ -942,10 +942,12 @@ class AssessmentView(QWidget):
         act_level = getattr(member, "activity_level", None) or "moderately_active"
 
         records = AssessmentService.get_member_assessments(self.member_id)
+        self.table.setRowCount(0)
         self.table.setRowCount(len(records))
         self.records_list = records
 
         for row, rec in enumerate(records):
+            self.table.setRowHidden(row, False)
             rec_height = getattr(rec, 'height_cm', None) or fallback_height
             bmr_calc, tdee_calc, _, _, _ = calculate_bmr_tdee(rec_height or 175.0, rec.weight_kg, age, gender, act_level)
             rec_bmr = int(round(getattr(rec, 'bmr', None) or bmr_calc))

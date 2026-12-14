@@ -21,14 +21,19 @@ class MemberService:
 
 
             if search_query:
-                pattern = f"%{search_query.strip()}%"
-                query = query.filter(
-                    or_(
-                        Member.first_name.like(pattern),
-                        Member.last_name.like(pattern),
-                        Member.phone.like(pattern)
+                clean_q = " ".join(search_query.strip().split())
+                if clean_q:
+                    pattern = f"%{clean_q}%"
+                    phone_pattern = f"%{normalize_digits(clean_q)}%"
+                    query = query.filter(
+                        or_(
+                            Member.first_name.like(pattern),
+                            Member.last_name.like(pattern),
+                            (Member.first_name + " " + Member.last_name).like(pattern),
+                            Member.phone.like(pattern),
+                            Member.phone.like(phone_pattern),
+                        )
                     )
-                )
 
             members = query.order_by(Member.id.desc()).all()
             
