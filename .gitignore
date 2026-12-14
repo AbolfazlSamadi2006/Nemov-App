@@ -32,3 +32,8 @@ scratch/
 *.log
 /data/
 !resources/data/
+
+# Pytest & Hypothesis caches
+.pytest_cache/
+.hypothesis/
+
