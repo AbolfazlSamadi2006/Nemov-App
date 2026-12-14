@@ -633,6 +633,7 @@ class Sidebar(QFrame):
         draft_count = 0
         upcoming_count = 0
         exp_count = 0
+        update_count = 0
 
         try:
             from nemov.services.notification_service import NotificationService
@@ -831,7 +832,6 @@ class Sidebar(QFrame):
                     self.notif_items_layout.addWidget(btn)
 
             # --- 3. Update Available Notification ---
-            update_count = 0
             try:
                 from nemov.services.update_service import UpdateService
                 if UpdateService.is_notification_pending():

@@ -81,3 +81,15 @@ def test_sidebar_responsive_collapse_and_expand(qtbot, main_window):
     main_window.resize(1280, 800)
     qtbot.wait(50)
     assert main_window.sidebar.is_collapsed() is False
+
+
+@pytest.mark.smoke
+def test_sidebar_refresh_notifications_resilient_to_db_errors(main_window, monkeypatch):
+    from nemov.services.notification_service import NotificationService
+
+    def _raise_db_err():
+        raise RuntimeError("simulated missing/closed DB")
+
+    monkeypatch.setattr(NotificationService, "sync_and_get_unread_sidebar_notifications", staticmethod(_raise_db_err))
+    main_window.sidebar.refresh_notifications()
+    assert main_window.sidebar._total_notifs >= 0

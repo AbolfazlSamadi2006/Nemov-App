@@ -216,16 +216,16 @@ def isolated_nemov_env(tmp_path, monkeypatch, qapp):
         pass
 
     try:
-        db_conn.SessionLocal.remove()
-        db_conn.SessionLocal.configure(bind=orig_engine)
-        test_engine.dispose()
+        from nemov.utils.theme_manager import ThemeManager
+
+        ThemeManager.apply_theme("crimson_fury", animate=False)
     except Exception:
         pass
 
     try:
-        from nemov.utils.theme_manager import ThemeManager
-
-        ThemeManager.apply_theme("crimson_fury", animate=False)
+        db_conn.SessionLocal.remove()
+        db_conn.SessionLocal.configure(bind=orig_engine)
+        test_engine.dispose()
     except Exception:
         pass
 
