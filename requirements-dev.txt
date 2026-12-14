@@ -1,0 +1,6 @@
+# Developer-only E2E / GUI / Property-Based QA & Automation Dependencies
+# Strictly excluded from PyInstaller / NSIS coach installers (see Nemov.spec)
+pytest>=9.0.0
+pytest-qt>=4.5.0
+hypothesis>=6.170.0
+pywinauto>=0.6.9
