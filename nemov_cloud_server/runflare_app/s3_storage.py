@@ -13,7 +13,8 @@ class ArvanS3Storage:
 
     def __init__(self):
         self.endpoint = os.environ.get("S3_ENDPOINT", "https://s3.ir-central1.arvanstorage.ir").strip()
-        self.bucket = os.environ.get("S3_BUCKET", "nemov-storage").strip()
+        self.bucket = os.environ.get("S3_BUCKET", "nemov-storage").strip() or "nemov-storage"
+        self.backup_bucket = os.environ.get("S3_BACKUP_BUCKET", "").strip() or self.bucket
         self.access_key = os.environ.get("S3_ACCESS_KEY", "").strip()
         self.secret_key = os.environ.get("S3_SECRET_KEY", "").strip()
         self.local_fallback_dir = os.environ.get("S3_LOCAL_FALLBACK_DIR", "").strip()
@@ -36,6 +37,16 @@ class ArvanS3Storage:
     def is_configured(self) -> bool:
         return bool(self.access_key and self.secret_key and self.bucket)
 
+    def is_backup_bucket_separated(self) -> bool:
+        """Returns True when backups target a dedicated bucket distinct from public media."""
+        return bool(self.backup_bucket and self.backup_bucket != self.bucket)
+
+    def _backup_read_buckets(self) -> list[str]:
+        """Orders private backup bucket first, then legacy media bucket for backward compatibility."""
+        if self.backup_bucket and self.backup_bucket != self.bucket:
+            return [self.backup_bucket, self.bucket]
+        return [self.bucket]
+
     def _local_fallback_path(self, key: str) -> Path | None:
         if not self.local_fallback_dir:
             return None
@@ -52,11 +63,13 @@ class ArvanS3Storage:
                 p = self._local_fallback_path(key)
                 return bool(p and p.exists())
             return False
-        try:
-            self.client.head_object(Bucket=self.bucket, Key=key)
-            return True
-        except ClientError:
-            return False
+        for bucket_name in self._backup_read_buckets():
+            try:
+                self.client.head_object(Bucket=bucket_name, Key=key)
+                return True
+            except ClientError:
+                continue
+        return False
 
     def get_public_media_url(self, filename: str, is_image: bool = False) -> str:
         folder = "image" if is_image else "video"
@@ -74,7 +87,7 @@ class ArvanS3Storage:
                 return
             raise RuntimeError("S3 storage credentials are not configured.")
         self.client.put_object(
-            Bucket=self.bucket,
+            Bucket=self.backup_bucket,
             Key=key,
             Body=file_bytes,
             ContentType="application/octet-stream",
@@ -89,11 +102,13 @@ class ArvanS3Storage:
                 if p and p.exists():
                     return p.read_bytes()
             return None
-        try:
-            resp = self.client.get_object(Bucket=self.bucket, Key=key)
-            return resp["Body"].read()
-        except ClientError:
-            return None
+        for bucket_name in self._backup_read_buckets():
+            try:
+                resp = self.client.get_object(Bucket=bucket_name, Key=key)
+                return resp["Body"].read()
+            except ClientError:
+                continue
+        return None
 
     def delete_backup(self, phone: str):
         keys = (
@@ -110,11 +125,12 @@ class ArvanS3Storage:
                         except Exception:
                             pass
             return
-        for key in keys:
-            try:
-                self.client.delete_object(Bucket=self.bucket, Key=key)
-            except Exception:
-                pass
+        for bucket_name in self._backup_read_buckets():
+            for key in keys:
+                try:
+                    self.client.delete_object(Bucket=bucket_name, Key=key)
+                except Exception:
+                    pass
 
     def upload_backup_snapshot(self, phone: str, revision: int, file_bytes: bytes) -> str:
         """Uploads a versioned Gold snapshot (`backups/<phone>/history/rev_<N>.db`)."""
@@ -128,7 +144,7 @@ class ArvanS3Storage:
                 return key
             raise RuntimeError("S3 storage credentials are not configured.")
         self.client.put_object(
-            Bucket=self.bucket,
+            Bucket=self.backup_bucket,
             Key=key,
             Body=file_bytes,
             ContentType="application/octet-stream",
@@ -143,11 +159,13 @@ class ArvanS3Storage:
                 if p and p.exists():
                     return p.read_bytes()
             return None
-        try:
-            resp = self.client.get_object(Bucket=self.bucket, Key=s3_key)
-            return resp["Body"].read()
-        except ClientError:
-            return None
+        for bucket_name in self._backup_read_buckets():
+            try:
+                resp = self.client.get_object(Bucket=bucket_name, Key=s3_key)
+                return resp["Body"].read()
+            except ClientError:
+                continue
+        return None
 
     def delete_object_key(self, s3_key: str) -> None:
         if not s3_key:
@@ -161,10 +179,16 @@ class ArvanS3Storage:
                     except Exception:
                         pass
             return
-        try:
-            self.client.delete_object(Bucket=self.bucket, Key=s3_key)
-        except Exception:
-            pass
+        buckets = (
+            self._backup_read_buckets()
+            if s3_key.lstrip("/").startswith("backups/")
+            else [self.bucket]
+        )
+        for bucket_name in buckets:
+            try:
+                self.client.delete_object(Bucket=bucket_name, Key=s3_key)
+            except Exception:
+                pass
 
     def generate_presigned_upload_url(
         self,
