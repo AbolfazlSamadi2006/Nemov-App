@@ -70,6 +70,8 @@ Nemov-App/
 | `POST` | `/api/sms/send` | ارسال پیامک خدماتی و کسر آنی اعتبار | `PostgreSQL` + درگاه `SMS.ir` | `400`, `401`, `402`, `502` |
 | `GET` | `/api/sms/history` | دریافت تاریخچه پیامک‌های ارسالی | `PostgreSQL (sms_logs)` | — |
 
+> **گزارش تکمیلی زیرساخت عملیاتی:** جزئیات دقیق منابع سرور رانفلر (`nemov-server` و `nemov-db`)، باکت `nemov-storage` و تنظیمات CDN/DNS ابر آروان به‌همراه دلیل مهاجرت از کلادفلر در [گزارش معماری ابری ارائه دوم](../phase-8_presentation-2/INFRASTRUCTURE_AND_CLOUD_MIGRATION.md) مستند شده است.
+
 ---
 
 ## ۴. اولین یکپارچه‌سازی کامل UI تا API و دیتابیس (First UI-to-API Integration)
