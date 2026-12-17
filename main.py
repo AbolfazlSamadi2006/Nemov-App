@@ -52,6 +52,40 @@ async def lifespan(app_instance: FastAPI):
     yield
 
 
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"strict-transport-security", b"max-age=31536000; includeSubDomains"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """ASGI middleware injecting baseline HTTP security headers onto all HTTP responses."""
+
+    def __init__(self, app_asgi):
+        self.app = app_asgi
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_security_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in headers}
+                for h_key, h_val in _SECURITY_HEADERS:
+                    if h_key not in existing_keys:
+                        headers.append((h_key, h_val))
+                        existing_keys.add(h_key)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_security_headers)
+
+
 app = FastAPI(title="Nemov Cloud Server", version="3.4.4", lifespan=lifespan)
 
 app.add_middleware(
@@ -62,6 +96,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 def normalize_persian_digits(val) -> str:
@@ -142,6 +177,7 @@ def health():
         "db_error": db.last_error or None,
         "s3_configured": s3.is_configured(),
         "s3_bucket": s3.bucket,
+        "s3_backup_bucket_separated": s3.is_backup_bucket_separated(),
     }
 
 

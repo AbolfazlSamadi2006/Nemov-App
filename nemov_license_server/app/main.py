@@ -98,6 +98,40 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"strict-transport-security", b"max-age=31536000; includeSubDomains"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+)
+
+
+class _SecurityHeadersMiddleware:
+    """ASGI middleware injecting baseline HTTP security headers onto all HTTP responses."""
+
+    def __init__(self, app_asgi):
+        self.app = app_asgi
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_security_headers(message):
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in headers}
+                for h_key, h_val in _SECURITY_HEADERS:
+                    if h_key not in existing_keys:
+                        headers.append((h_key, h_val))
+                        existing_keys.add(h_key)
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_security_headers)
+
+
 def create_app(
     database_url: Optional[str] = None,
     key_manager: Optional[Ed25519KeyManager] = None,
@@ -132,6 +166,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+    app.add_middleware(_SecurityHeadersMiddleware)
     app.state.settings = cfg
     app.state.engine = engine
     app.state.session_factory = session_factory
