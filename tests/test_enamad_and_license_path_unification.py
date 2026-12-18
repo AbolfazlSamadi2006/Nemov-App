@@ -1,0 +1,169 @@
+"""Unit tests verifying eNAMAD pages, /license path unification, and address privacy."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+RUNFLARE_DIR = ROOT_DIR / "nemov_cloud_server" / "runflare_app"
+if str(RUNFLARE_DIR) not in sys.path:
+    sys.path.insert(0, str(RUNFLARE_DIR))
+
+import config as app_config  # noqa: E402
+import db as rf_db  # noqa: E402
+import main as rf_main  # noqa: E402
+from nemov_license_server.app.config import Settings  # noqa: E402
+from nemov_license_server.app.crypto import Ed25519KeyManager  # noqa: E402
+from nemov_license_server.app.main import create_app  # noqa: E402
+
+
+EXPECTED_ADDRESS = "مازندران، قائمشهر، خیابان بابل"
+EXPECTED_POSTAL_FA = "۴۷۶۵۹۳۵۱۵۸"
+FORBIDDEN_STREET = "تلار"
+
+
+class TestEnamadAndLicensePathUnification(unittest.TestCase):
+    """Covers unified /license routing, eNAMAD pages, version sync, and address privacy."""
+
+    def setUp(self):
+        self._td = Path(tempfile.mkdtemp(prefix="nemov_enamad_uni_"))
+        self._orig_sqlite = rf_db.LOCAL_SQLITE
+        rf_db.LOCAL_SQLITE = self._td / "cloud_enamad.db"
+        self._temp_db = rf_db.DatabaseManager()
+        self._temp_db.use_pg = False
+        self._temp_db.init_and_seed()
+        self._db_patch = patch.object(rf_main, "db", self._temp_db)
+        self._db_patch.start()
+
+        self.lic_settings = Settings(
+            database_url=f"sqlite:///{self._td / 'lic_enamad.db'}",
+            ed25519_private_key_b64="",
+            dev_key_path=self._td / ".dev_key",
+            session_secret_key="test_secret_key_for_enamad_unification",
+            sms_api_key="",
+            sms_otp_template_id=585804,
+            otp_dev_echo=True,
+            trial_days=5,
+            grace_days=1,
+            max_device_switches_per_month=5,
+            otp_expiry_seconds=300,
+            otp_cooldown_seconds=60,
+        )
+        self.license_app = create_app(
+            key_manager=Ed25519KeyManager.generate(),
+            settings=self.lic_settings,
+        )
+        self.client = TestClient(rf_main.app, follow_redirects=False)
+
+    def tearDown(self):
+        self._db_patch.stop()
+        rf_db.LOCAL_SQLITE = self._orig_sqlite
+        rf_main.app.reset_license_app()
+        try:
+            self.license_app.state.engine.dispose()
+        except Exception:
+            pass
+        shutil.rmtree(self._td, ignore_errors=True)
+
+    def test_main_site_pages_version_address_and_license_links(self):
+        r_home = self.client.get("/", headers={"host": "nemovapp.ir"})
+        self.assertEqual(r_home.status_code, 200)
+        self.assertIn("۳.۴.۷", r_home.text)
+        self.assertNotIn("۳.۴.۶", r_home.text)
+        self.assertIn(EXPECTED_ADDRESS, r_home.text)
+        self.assertIn(EXPECTED_POSTAL_FA, r_home.text)
+        self.assertIn("support@nemovapp.ir", r_home.text)
+        self.assertNotIn("a.samadi2006@gmail.com", r_home.text)
+        self.assertNotIn(FORBIDDEN_STREET, r_home.text)
+        self.assertIn('href="/license/checkout', r_home.text)
+        self.assertIn('href="/license/dashboard"', r_home.text)
+        self.assertIn('href="/about"', r_home.text)
+        self.assertNotIn("https://license.nemovapp.ir/checkout", r_home.text)
+
+        for path in ("/about", "/contact", "/terms", "/privacy", "/refund"):
+            resp = self.client.get(path, headers={"host": "nemovapp.ir"})
+            self.assertEqual(resp.status_code, 200, f"Failed {path}")
+            self.assertNotIn(FORBIDDEN_STREET, resp.text)
+            self.assertIn('href="/about"', resp.text)
+            self.assertIn('href="/license/checkout"', resp.text)
+            if path in ("/about", "/contact"):
+                self.assertIn(EXPECTED_ADDRESS, resp.text)
+                self.assertIn(EXPECTED_POSTAL_FA, resp.text)
+                self.assertIn("support@nemovapp.ir", resp.text)
+                self.assertNotIn("a.samadi2006@gmail.com", resp.text)
+
+        sitemap = self.client.get("/sitemap.xml", headers={"host": "nemovapp.ir"})
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertIn("https://nemovapp.ir/license", sitemap.text)
+        self.assertIn("https://nemovapp.ir/about", sitemap.text)
+
+    def test_unified_license_path_serves_all_pages_static_and_api(self):
+        with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
+            for path in (
+                "/license",
+                "/license/",
+                "/license/checkout",
+                "/license/dashboard",
+                "/license/faq",
+                "/license/terms",
+                "/license/privacy",
+                "/license/refund",
+                "/license/about",
+                "/license/contact",
+                "/license/health",
+                "/license/api/v1/plans",
+                "/license/static/store.css",
+            ):
+                resp = self.client.get(path, headers={"host": "nemovapp.ir"})
+                self.assertEqual(resp.status_code, 200, f"Failed {path}")
+
+            r_plans = self.client.get("/license", headers={"host": "nemovapp.ir"})
+            self.assertIn('href="/license/static/store.css', r_plans.text)
+            self.assertIn('href="/license/checkout', r_plans.text)
+            self.assertIn('href="/license/refund"', r_plans.text)
+            self.assertIn('href="/license/about"', r_plans.text)
+            self.assertIn(EXPECTED_ADDRESS, r_plans.text)
+            self.assertIn(EXPECTED_POSTAL_FA, r_plans.text)
+            self.assertNotIn(FORBIDDEN_STREET, r_plans.text)
+
+            for lic_info_path in ("/license/about", "/license/contact"):
+                r_lic_info = self.client.get(lic_info_path, headers={"host": "nemovapp.ir"})
+                self.assertIn("support@nemovapp.ir", r_lic_info.text)
+                self.assertNotIn("a.samadi2006@gmail.com", r_lic_info.text)
+
+            r_checkout = self.client.get("/license/checkout", headers={"host": "nemovapp.ir"})
+            self.assertIn('const BASE_PATH = "/license";', r_checkout.text)
+            self.assertIn("fetch(BASE_PATH + '/api/v1/auth/request-otp'", r_checkout.text)
+            self.assertIn("fetch(BASE_PATH + '/api/v1/payments/checkout'", r_checkout.text)
+
+            r_dash = self.client.get("/license/dashboard", headers={"host": "nemovapp.ir"})
+            self.assertIn('const BASE_PATH = "/license";', r_dash.text)
+            self.assertIn("fetch(BASE_PATH + '/api/v1/account/me'", r_dash.text)
+
+            r_terms = self.client.get("/license/terms", headers={"host": "nemovapp.ir"})
+            self.assertIn("nemovapp.ir/license", r_terms.text)
+
+            # Backward-compatible subdomain routing continues using root-based URLs
+            r_sub = self.client.get("/", headers={"host": "license.nemovapp.ir"})
+            self.assertEqual(r_sub.status_code, 200)
+            self.assertIn('href="/static/store.css', r_sub.text)
+            self.assertIn('const BASE_PATH = "";', r_sub.text)
+
+    def test_desktop_config_defaults_to_unified_license_url(self):
+        self.assertEqual(app_config.DEFAULT_LICENSE_SERVER_URL, "https://nemovapp.ir/license")
+        self.assertEqual(self.lic_settings.public_base_url, "https://nemovapp.ir/license")
+        self.assertEqual(self.lic_settings.support_address, EXPECTED_ADDRESS)
+        self.assertEqual(self.lic_settings.support_postal_code, "4765935158")
+        self.assertNotIn(FORBIDDEN_STREET, self.lic_settings.support_address)
+
+
+if __name__ == "__main__":
+    unittest.main()

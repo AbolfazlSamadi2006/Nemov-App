@@ -103,6 +103,22 @@ class HostDispatchASGI:
             return
 
         if scope_type in ("http", "websocket"):
+            path = scope.get("path") or ""
+            if path == "/license" or path.startswith("/license/"):
+                base_root = (scope.get("root_path") or "").rstrip("/")
+                sub_scope = {
+                    **scope,
+                    "path": "/license/" if path == "/license" else path,
+                    "root_path": f"{base_root}/license",
+                }
+                if "raw_path" in sub_scope and isinstance(sub_scope["raw_path"], (bytes, bytearray)):
+                    raw_p = bytes(sub_scope["raw_path"])
+                    if raw_p == b"/license":
+                        sub_scope["raw_path"] = b"/license/"
+                target = self.get_license_app()
+                await target(sub_scope, receive, send)
+                return
+
             hostname = _extract_request_host(scope)
             if self._is_license_host(hostname):
                 target = self.get_license_app()

@@ -208,7 +208,7 @@ DEFAULT_CLOUD_BACKUP_URL = os.environ.get("NEMOV_CLOUD_URL", "https://storage.ne
 CLOUD_BACKUP_SECRET_KEY = os.environ.get("NEMOV_CLOUD_SECRET", "nemov_cloud_security")
 
 # License & Subscription Server Settings
-DEFAULT_LICENSE_SERVER_URL = os.environ.get("NEMOV_LICENSE_URL", "https://license.nemovapp.ir").strip().rstrip("/")
+DEFAULT_LICENSE_SERVER_URL = os.environ.get("NEMOV_LICENSE_URL", "https://nemovapp.ir/license").strip().rstrip("/")
 LICENSE_PUBLIC_KEY_B64 = os.environ.get(
     "NEMOV_LICENSE_PUBLIC_KEY_B64",
     "3X3ks100cGgEQEJ5ppzVnIMxeOWH6LCN5a_V2ADZC8I",

@@ -104,10 +104,15 @@ def render_layout(
     settings: Settings,
     active_nav: str = "plans",
     extra_scripts: str = "",
+    base_path: str = "",
 ) -> str:
     """Wraps page content with consistent Nemov RTL header, nav, and eNAMAD-ready trust footer."""
+    bp = (base_path or "").rstrip("/")
+    home_href = bp or "/"
     safe_title = html.escape(title)
     main_site = html.escape(settings.main_site_url)
+    addr_esc = html.escape(settings.support_address)
+    postal_esc = html.escape(to_persian_digits(settings.support_postal_code))
     enamad_html = _render_enamad_seal(settings)
 
     def _cls(name: str) -> str:
@@ -119,25 +124,26 @@ def render_layout(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
-  <link rel="icon" type="image/png" href="/static/nemov_logo.png" />
-  <link rel="stylesheet" href="/static/store.css?v=20261210" />
+  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261210" />
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
-      <a href="/" class="brand">
-        <img src="/static/nemov_logo.png" alt="لوگوی نرم‌افزار نِمو" />
+      <a href="{home_href}" class="brand">
+        <img src="{bp}/static/nemov_logo.png" alt="لوگوی نرم‌افزار نِمو" />
         <div>
           <div class="brand-title">سامانه لایسنس و اشتراک نِمو</div>
           <div class="brand-sub">نرم‌افزار تخصصی مدیریت ورزشی و مربیگری</div>
         </div>
       </a>
       <nav class="nav-links" aria-label="منوی اصلی">
-        <a href="/" class="{_cls('plans')}">پلن‌ها و تعرفه‌ها</a>
-        <a href="/faq" class="{_cls('faq')}">سوالات متداول</a>
-        <a href="/dashboard" class="{_cls('dashboard')}">پنل اشتراک من</a>
-        <a href="/contact" class="{_cls('contact')}">تماس با ما</a>
-        <a href="{main_site}" class="nav-link nav-cta" target="_blank" rel="noopener">وب‌سایت اصلی نِمو</a>
+        <a href="{home_href}" class="{_cls('plans')}">پلن‌ها و تعرفه‌ها</a>
+        <a href="{bp}/faq" class="{_cls('faq')}">سوالات متداول</a>
+        <a href="{bp}/dashboard" class="{_cls('dashboard')}">پنل اشتراک من</a>
+        <a href="{bp}/about" class="{_cls('about')}">درباره ما</a>
+        <a href="{bp}/contact" class="{_cls('contact')}">تماس با ما</a>
+        <a href="{main_site}" class="nav-link nav-cta" rel="noopener">وب‌سایت اصلی نِمو</a>
       </nav>
     </div>
   </header>
@@ -152,15 +158,15 @@ def render_layout(
           <p>اشتراک خود را آنلاین تهیه کنید یا در پنل کاربری وضعیت دستگاه‌ها و فاکتورهای نِمو را مدیریت نمایید.</p>
         </div>
         <div class="footer-cta-actions">
-          <a href="/checkout" class="btn btn-primary">انتخاب و خرید اشتراک</a>
-          <a href="/dashboard" class="btn btn-secondary">پنل اشتراک من</a>
+          <a href="{bp}/checkout" class="btn btn-primary">انتخاب و خرید اشتراک</a>
+          <a href="{bp}/dashboard" class="btn btn-secondary">پنل اشتراک من</a>
         </div>
       </div>
 
       <div class="footer-grid">
         <div>
           <div class="brand" style="margin-bottom:12px;">
-            <img src="/static/nemov_logo.png" alt="نِمو" />
+            <img src="{bp}/static/nemov_logo.png" alt="نِمو" />
             <div>
               <div class="brand-title">نِمو • Nemov</div>
               <div class="brand-sub">توسعه‌یافته توسط مهندس ابوالفضل صمدی کوچکسرائی</div>
@@ -169,25 +175,30 @@ def render_layout(
           <p style="color:#94a3b8;font-size:0.86rem;line-height:1.8;">
             سامانه رسمی فروش و مدیریت اشتراک نرم‌افزار دسکتاپ نِمو. پرداخت‌ها از طریق درگاه امن زرین‌پال انجام شده و بلافاصله روی حساب کاربری مربی فعال می‌شوند.
           </p>
+          <p style="color:#94a3b8;font-size:0.8rem;line-height:1.7;margin-top:8px;">
+            📍 {addr_esc} • کد پستی: {postal_esc}
+          </p>
         </div>
 
         <div>
           <h3 class="footer-col-title">دسترسی سریع</h3>
           <ul class="footer-links">
-            <li><a href="/">مشاهده پلن‌ها و قیمت‌ها</a></li>
-            <li><a href="/checkout">خرید آنلاین اشتراک</a></li>
-            <li><a href="/dashboard">پنل اشتراک من</a></li>
-            <li><a href="{main_site}" target="_blank" rel="noopener">وب‌سایت اصلی نِمو</a></li>
+            <li><a href="{home_href}">مشاهده پلن‌ها و قیمت‌ها</a></li>
+            <li><a href="{bp}/checkout">خرید آنلاین اشتراک</a></li>
+            <li><a href="{bp}/dashboard">پنل اشتراک من</a></li>
+            <li><a href="{bp}/about">درباره ما</a></li>
+            <li><a href="{main_site}" rel="noopener">وب‌سایت اصلی نِمو</a></li>
           </ul>
         </div>
 
         <div>
           <h3 class="footer-col-title">پشتیبانی و قوانین</h3>
           <ul class="footer-links">
-            <li><a href="/faq">سوالات متداول (FAQ)</a></li>
-            <li><a href="/terms">قوانین و مقررات استفاده</a></li>
-            <li><a href="/privacy">سیاست حفظ حریم خصوصی</a></li>
-            <li><a href="/contact">تماس با پشتیبانی</a></li>
+            <li><a href="{bp}/faq">سوالات متداول (FAQ)</a></li>
+            <li><a href="{bp}/terms">قوانین و مقررات استفاده</a></li>
+            <li><a href="{bp}/privacy">سیاست حفظ حریم خصوصی</a></li>
+            <li><a href="{bp}/refund">سیاست بازگشت وجه</a></li>
+            <li><a href="{bp}/contact">تماس با پشتیبانی</a></li>
           </ul>
         </div>
 
@@ -293,7 +304,8 @@ def _render_faq_items_html() -> str:
     return "\n".join(parts)
 
 
-def render_plans_page(plans: list[dict[str, Any]], settings: Settings) -> str:
+def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path: str = "") -> str:
+    bp = (base_path or "").rstrip("/")
     """Renders the main plans & pricing storefront with Bronze/Silver/Gold SVG stars."""
     plans_json = json.dumps(plans, ensure_ascii=False).replace("</", "<\\/")
 
@@ -351,7 +363,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings) -> str:
                 </div>
                 <ul class="feature-list">{''.join(feat_items)}</ul>
               </div>
-              <a href="/checkout?plan={code}&amp;period=monthly" id="buy-btn-{code}" class="{btn_cls}">
+              <a href="{bp}/checkout?plan={code}&amp;period=monthly" id="buy-btn-{code}" class="{btn_cls}">
                 انتخاب و خرید پلن {title}
               </a>
             </article>
@@ -420,6 +432,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings) -> str:
 
     scripts = f"""
     <script>
+      const BASE_PATH = {json.dumps(bp)};
       const NEMOV_PLANS = {plans_json};
       let currentPeriod = 'monthly';
       function applyPeriod(period) {{
@@ -452,7 +465,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings) -> str:
             subEl.textContent = 'دوره ' + pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز) • معادل ماهی ' + formatTomanFa(perMonth) + ' تومان';
           }}
           if (buyEl) {{
-            buyEl.href = '/checkout?plan=' + encodeURIComponent(plan.code) + '&period=' + encodeURIComponent(pr.period_code);
+            buyEl.href = BASE_PATH + '/checkout?plan=' + encodeURIComponent(plan.code) + '&period=' + encodeURIComponent(pr.period_code);
           }}
         }});
       }}
@@ -462,7 +475,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings) -> str:
       applyPeriod('monthly');
     </script>
     """
-    return render_layout("پلن‌ها و تعرفه‌ها", body, settings, active_nav="plans", extra_scripts=scripts)
+    return render_layout("پلن‌ها و تعرفه‌ها", body, settings, active_nav="plans", extra_scripts=scripts, base_path=bp)
 
 
 def render_checkout_page(
@@ -470,8 +483,10 @@ def render_checkout_page(
     selected_plan: str,
     selected_period: str,
     settings: Settings,
+    base_path: str = "",
 ) -> str:
     """Renders the OTP/Password login + order summary + Zarinpal checkout page."""
+    bp = (base_path or "").rstrip("/")
     valid_plans = {p["code"] for p in plans}
     safe_plan = selected_plan if selected_plan in valid_plans else "silver"
     valid_periods = {"monthly", "quarterly", "semiannual", "annual"}
@@ -587,6 +602,7 @@ def render_checkout_page(
 
     scripts = f"""
     <script>
+      const BASE_PATH = {json.dumps(bp)};
       const PLANS = {plans_json};
       const TOKEN_KEY = 'nemov_license_session_token';
       const STARS = {{
@@ -631,7 +647,7 @@ def render_checkout_page(
           payHint.classList.remove('hidden');
           return;
         }}
-        const res = await fetch('/api/v1/account/me', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }});
+        const res = await fetch(BASE_PATH + '/api/v1/account/me', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }});
         if (!res.ok) {{
           localStorage.removeItem(TOKEN_KEY);
           outBox.classList.remove('hidden');
@@ -651,7 +667,7 @@ def render_checkout_page(
 
       document.getElementById('send-otp-btn').onclick = async () => {{
         const phone = document.getElementById('co-phone').value;
-        const res = await fetch('/api/v1/auth/request-otp', {{
+        const res = await fetch(BASE_PATH + '/api/v1/auth/request-otp', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify({{ phone, purpose: 'checkout' }})
@@ -666,7 +682,7 @@ def render_checkout_page(
         const phone = document.getElementById('co-phone').value;
         const code = document.getElementById('co-otp').value;
         const full_name = document.getElementById('co-name').value;
-        const res = await fetch('/api/v1/auth/verify-otp', {{
+        const res = await fetch(BASE_PATH + '/api/v1/auth/verify-otp', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify({{ phone, code, full_name }})
@@ -689,7 +705,7 @@ def render_checkout_page(
         const btn = document.getElementById('pay-btn');
         btn.disabled = true;
         btn.textContent = 'در حال اتصال به درگاه زرین‌پال...';
-        const res = await fetch('/api/v1/payments/checkout', {{
+        const res = await fetch(BASE_PATH + '/api/v1/payments/checkout', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok }},
           body: JSON.stringify({{ plan_code: planSel.value, period_code: periodSel.value }})
@@ -709,19 +725,20 @@ def render_checkout_page(
       refreshAccountState();
     </script>
     """
-    return render_layout("خرید و پرداخت اشتراک", body, settings, active_nav="plans", extra_scripts=scripts)
+    return render_layout("خرید و پرداخت اشتراک", body, settings, active_nav="plans", extra_scripts=scripts, base_path=bp)
 
 
-def render_dashboard_page(settings: Settings) -> str:
+def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
     """Renders the Coach Subscription, Active Devices & Invoice Portal."""
-    body = """
+    bp = (base_path or "").rstrip("/")
+    body = f"""
     <section class="container" style="padding:36px 20px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:24px;">
         <div>
           <h1 style="font-size:1.65rem;margin-bottom:4px;">پنل کاربری اشتراک و دستگاه‌های من</h1>
           <p style="color:#94a3b8;font-size:0.92rem;">مشاهده وضعیت اشتراک، آزادسازی دستگاه‌ها و لیست فاکتورهای پرداخت</p>
         </div>
-        <a href="/checkout" class="btn btn-primary">تمدید یا ارتقای اشتراک</a>
+        <a href="{bp}/checkout" class="btn btn-primary">تمدید یا ارتقای اشتراک</a>
       </div>
 
       <div id="dash-alert" class="alert hidden"></div>
@@ -785,6 +802,7 @@ def render_dashboard_page(settings: Settings) -> str:
 
     scripts = f"""
     <script>
+      const BASE_PATH = {json.dumps(bp)};
       const TOKEN_KEY = 'nemov_license_session_token';
       const STARS = {{
         bronze: `{star_svg('bronze', 26)}`,
@@ -811,8 +829,8 @@ def render_dashboard_page(settings: Settings) -> str:
         }}
 
         const [meRes, payRes] = await Promise.all([
-          fetch('/api/v1/account/me', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }}),
-          fetch('/api/v1/payments/history', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }})
+          fetch(BASE_PATH + '/api/v1/account/me', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }}),
+          fetch(BASE_PATH + '/api/v1/payments/history', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }})
         ]);
         if (!meRes.ok) {{
           localStorage.removeItem(TOKEN_KEY);
@@ -871,7 +889,7 @@ def render_dashboard_page(settings: Settings) -> str:
 
       window.deactivateDevice = async (devId) => {{
         const tok = localStorage.getItem(TOKEN_KEY);
-        const res = await fetch('/api/v1/devices/' + devId + '/deactivate', {{
+        const res = await fetch(BASE_PATH + '/api/v1/devices/' + devId + '/deactivate', {{
           method: 'POST',
           headers: {{ 'Authorization': 'Bearer ' + tok }}
         }});
@@ -883,7 +901,7 @@ def render_dashboard_page(settings: Settings) -> str:
 
       document.getElementById('dl-send-otp').onclick = async () => {{
         const phone = document.getElementById('dl-phone').value;
-        const res = await fetch('/api/v1/auth/request-otp', {{
+        const res = await fetch(BASE_PATH + '/api/v1/auth/request-otp', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify({{ phone, purpose: 'login' }})
@@ -897,7 +915,7 @@ def render_dashboard_page(settings: Settings) -> str:
       document.getElementById('dl-verify-otp').onclick = async () => {{
         const phone = document.getElementById('dl-phone').value;
         const code = document.getElementById('dl-otp').value;
-        const res = await fetch('/api/v1/auth/verify-otp', {{
+        const res = await fetch(BASE_PATH + '/api/v1/auth/verify-otp', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify({{ phone, code }})
@@ -917,10 +935,12 @@ def render_dashboard_page(settings: Settings) -> str:
       loadDashboard();
     </script>
     """
-    return render_layout("پنل اشتراک من", body, settings, active_nav="dashboard", extra_scripts=scripts)
+    return render_layout("پنل اشتراک من", body, settings, active_nav="dashboard", extra_scripts=scripts, base_path=bp)
 
 
-def render_payment_result_page(result: dict[str, Any], settings: Settings) -> str:
+def render_payment_result_page(result: dict[str, Any], settings: Settings, base_path: str = "") -> str:
+    bp = (base_path or "").rstrip("/")
+    home_href = bp or "/"
     """Renders the Zarinpal payment callback receipt or clean error/retry card."""
     pay = result.get("payment") or {}
     ok = bool(result.get("ok"))
@@ -972,13 +992,13 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings) -> st
             </div>
 
             <div class="no-print" style="display:flex;gap:12px;flex-wrap:wrap;">
-              <a href="/dashboard" class="btn btn-primary" style="flex:1;">مشاهده در پنل اشتراک من</a>
+              <a href="{bp}/dashboard" class="btn btn-primary" style="flex:1;">مشاهده در پنل اشتراک من</a>
               <button type="button" onclick="window.print()" class="btn btn-secondary">چاپ فاکتور</button>
             </div>
           </div>
         </section>
         """
-        return render_layout("رسید پرداخت موفق", body, settings, active_nav="dashboard")
+        return render_layout("رسید پرداخت موفق", body, settings, active_nav="dashboard", base_path=bp)
 
     body = f"""
     <section class="container" style="padding:48px 20px;">
@@ -987,17 +1007,18 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings) -> st
         <h1 style="font-size:1.45rem;color:#fca5a5;margin-bottom:10px;">تراکنش تکمیل نشد</h1>
         <p style="color:#cbd5e1;font-size:0.95rem;margin-bottom:22px;">{msg}</p>
         <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
-          <a href="/checkout" class="btn btn-primary">تلاش مجدد برای پرداخت</a>
-          <a href="/" class="btn btn-secondary">بازگشت به صفحه پلن‌ها</a>
+          <a href="{bp}/checkout" class="btn btn-primary">تلاش مجدد برای پرداخت</a>
+          <a href="{home_href}" class="btn btn-secondary">بازگشت به صفحه پلن‌ها</a>
         </div>
       </div>
     </section>
     """
-    return render_layout("نتیجه تراکنش", body, settings, active_nav="plans")
+    return render_layout("نتیجه تراکنش", body, settings, active_nav="plans", base_path=bp)
 
 
-def render_faq_page(settings: Settings) -> str:
+def render_faq_page(settings: Settings, base_path: str = "") -> str:
     """Renders searchable FAQ page."""
+    bp = (base_path or "").rstrip("/")
     body = f"""
     <section class="container" style="padding:42px 20px;">
       <h1 class="section-title">سوالات متداول اشتراک و لایسنس نِمو</h1>
@@ -1021,17 +1042,18 @@ def render_faq_page(settings: Settings) -> str:
       }
     </script>
     """
-    return render_layout("سوالات متداول", body, settings, active_nav="faq", extra_scripts=scripts)
+    return render_layout("سوالات متداول", body, settings, active_nav="faq", extra_scripts=scripts, base_path=bp)
 
 
-def render_terms_page(settings: Settings) -> str:
+def render_terms_page(settings: Settings, base_path: str = "") -> str:
     """Renders Terms & Conditions page aligned with Iranian eNAMAD checklist."""
+    bp = (base_path or "").rstrip("/")
     body = """
     <section class="container" style="padding:42px 20px;">
       <div class="card" style="max-width:900px;margin:0 auto;">
         <h1 style="font-size:1.55rem;margin-bottom:18px;">قوانین و مقررات استفاده از نرم‌افزار و اشتراک نِمو</h1>
         <p style="color:#cbd5e1;margin-bottom:16px;">
-          استفاده از نرم‌افزار مدیریت ورزشی نِمو (Nemov) و خرید اشتراک در سامانه رسمی <strong>license.nemovapp.ir</strong> تابع قوانین جمهوری اسلامی ایران و شرایط زیر است:
+          استفاده از نرم‌افزار مدیریت ورزشی نِمو (Nemov) و خرید اشتراک در سامانه رسمی <strong>nemovapp.ir/license</strong> تابع قوانین جمهوری اسلامی ایران و شرایط زیر است:
         </p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۱. دوره تست رایگان پیش از خرید</h2>
         <p style="color:#94a3b8;">برای اطمینان کامل مربیان، ۵ روز اشتراک رایگان سطح طلایی پیش از خرید ارائه می‌شود تا تمامی قابلیت‌های نرم‌افزار در محیط واقعی بررسی گردد.</p>
@@ -1046,11 +1068,12 @@ def render_terms_page(settings: Settings) -> str:
       </div>
     </section>
     """
-    return render_layout("قوانین و مقررات", body, settings, active_nav="terms")
+    return render_layout("قوانین و مقررات", body, settings, active_nav="terms", base_path=bp)
 
 
-def render_privacy_page(settings: Settings) -> str:
+def render_privacy_page(settings: Settings, base_path: str = "") -> str:
     """Renders Privacy Policy page aligned with eNAMAD checklist."""
+    bp = (base_path or "").rstrip("/")
     body = """
     <section class="container" style="padding:42px 20px;">
       <div class="card" style="max-width:900px;margin:0 auto;">
@@ -1067,7 +1090,29 @@ def render_privacy_page(settings: Settings) -> str:
       </div>
     </section>
     """
-    return render_layout("حریم خصوصی", body, settings, active_nav="privacy")
+    return render_layout("حریم خصوصی", body, settings, active_nav="privacy", base_path=bp)
+
+
+def render_refund_page(settings: Settings, base_path: str = "") -> str:
+    """Renders Refund & Cancellation Policy page aligned with eNAMAD checklist."""
+    bp = (base_path or "").rstrip("/")
+    body = """
+    <section class="container" style="padding:42px 20px;">
+      <div class="card" style="max-width:900px;margin:0 auto;">
+        <h1 style="font-size:1.55rem;margin-bottom:18px;">سیاست بازگشت وجه و لغو اشتراک نِمو</h1>
+        <p style="color:#cbd5e1;margin-bottom:16px;">
+          نِمو متعهد به شفافیت کامل مالی در درگاه پرداخت شاپرک و رضایت مربیان و مدیران باشگاه‌ها است.
+        </p>
+        <h2 style="font-size:1.1rem;margin:18px 0 8px;">۱. ۵ روز تست رایگان پیش از هرگونه پرداخت</h2>
+        <p style="color:#94a3b8;">پیش از پرداخت هیچ وجهی، هر مربی به مدت ۵ روز کامل به سطح طلایی دسترسی رایگان دارد تا کیفیت، سرعت و تطابق نرم‌افزار با نیاز باشگاه خود را ارزیابی کند.</p>
+        <h2 style="font-size:1.1rem;margin:18px 0 8px;">۲. کسر وجه ناموفق در درگاه بانکی</h2>
+        <p style="color:#94a3b8;">در صورت بروز اختلال بانکی و کسر وجه بدون تایید نهایی و فعال شدن اشتراک، مبلغ طبق چرخه خودکار شبکه شاپرک (حداکثر تا ۷۲ ساعت کاری) به حساب مبدا عودت داده می‌شود.</p>
+        <h2 style="font-size:1.1rem;margin:18px 0 8px;">۳. خطای فنی حل‌نشده و بررسی استرداد تا ۷ روز</h2>
+        <p style="color:#94a3b8;">اگر در ۷ روز نخست پس از خرید اشتراک، خطای فنی تاییدشده‌ای مانع از بهره‌برداری نرم‌افزار بر روی سیستم استاندارد ویندوز شود و تیم پشتیبانی نتواند آن را برطرف نماید، امکان بررسی و استرداد وجه با هماهنگی پشتیبانی رسمی وجود دارد.</p>
+      </div>
+    </section>
+    """
+    return render_layout("سیاست بازگشت وجه", body, settings, active_nav="refund", base_path=bp)
 
 
 def _format_support_phone_intl(raw_phone: str) -> tuple[tuple[str, ...], str]:
@@ -1087,12 +1132,47 @@ def _format_support_phone_intl(raw_phone: str) -> tuple[tuple[str, ...], str]:
     return ((clean,), "".join(clean.split()))
 
 
-def render_contact_page(settings: Settings) -> str:
-    """Renders Contact & Support page for eNAMAD compliance."""
+def render_about_page(settings: Settings, base_path: str = "") -> str:
+    """Renders About Us page with full business identity, address, postal code, and contact details."""
+    bp = (base_path or "").rstrip("/")
     phone_parts, phone_compact = _format_support_phone_intl(settings.support_phone)
     phone_parts_html = "".join(f"<span>{html.escape(part)}</span>" for part in phone_parts)
     email_esc = html.escape(settings.support_email)
     tg_esc = html.escape(settings.support_telegram)
+    addr_esc = html.escape(settings.support_address)
+    postal_esc = html.escape(to_persian_digits(settings.support_postal_code))
+    body = f"""
+    <section class="container" style="padding:42px 20px;">
+      <div class="card" style="max-width:860px;margin:0 auto;">
+        <h1 style="font-size:1.55rem;margin-bottom:14px;">درباره نرم‌افزار مدیریت ورزشی نِمو (Nemov)</h1>
+        <p style="color:#cbd5e1;margin-bottom:16px;">
+          نِمو یک نرم‌افزار تخصصی دسکتاپ برای مدیریت باشگاه‌های بدنسازی، مربیان حرفه‌ای، طراحی هوشمند برنامه تمرینی و رژیم غذایی، ارزیابی فیزیک و BMR، حسابداری شهریه و سامانه پیامکی است که با معماری ۱۰۰٪ آفلاین و همگام‌سازی ابری امن در ایران توسعه یافته است.
+        </p>
+        <h2 style="font-size:1.1rem;margin:18px 0 10px;">اطلاعات هویتی و راه‌های ارتباطی رسمی</h2>
+        <div style="display:flex;flex-direction:column;gap:14px;background:#171a24;padding:20px;border-radius:14px;font-size:0.96rem;">
+          <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
+          <div><strong>آدرس:</strong> {addr_esc}</div>
+          <div><strong>کد پستی:</strong> {postal_esc}</div>
+          <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
+          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
+          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
+          <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
+        </div>
+      </div>
+    </section>
+    """
+    return render_layout("درباره ما", body, settings, active_nav="about", base_path=bp)
+
+
+def render_contact_page(settings: Settings, base_path: str = "") -> str:
+    """Renders Contact & Support page for eNAMAD compliance."""
+    bp = (base_path or "").rstrip("/")
+    phone_parts, phone_compact = _format_support_phone_intl(settings.support_phone)
+    phone_parts_html = "".join(f"<span>{html.escape(part)}</span>" for part in phone_parts)
+    email_esc = html.escape(settings.support_email)
+    tg_esc = html.escape(settings.support_telegram)
+    addr_esc = html.escape(settings.support_address)
+    postal_esc = html.escape(to_persian_digits(settings.support_postal_code))
     body = f"""
     <section class="container" style="padding:42px 20px;">
       <div class="card" style="max-width:760px;margin:0 auto;">
@@ -1102,6 +1182,8 @@ def render_contact_page(settings: Settings) -> str:
         </p>
         <div style="display:flex;flex-direction:column;gap:14px;background:#171a24;padding:20px;border-radius:14px;font-size:0.96rem;">
           <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
+          <div><strong>آدرس:</strong> {addr_esc}</div>
+          <div><strong>کد پستی:</strong> {postal_esc}</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
           <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
           <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
@@ -1110,4 +1192,4 @@ def render_contact_page(settings: Settings) -> str:
       </div>
     </section>
     """
-    return render_layout("تماس با ما", body, settings, active_nav="contact")
+    return render_layout("تماس با ما", body, settings, active_nav="contact", base_path=bp)
