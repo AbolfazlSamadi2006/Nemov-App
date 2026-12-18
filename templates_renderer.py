@@ -650,14 +650,37 @@ def render_landing_page() -> str:
 
 
 def render_legal_page(page_key: str) -> str:
-    """Renders eNAMAD-compliant legal/support pages (/terms, /privacy, /refund, /contact)."""
+    """Renders eNAMAD-compliant legal/support pages (/about, /terms, /privacy, /refund, /contact)."""
     support_phone = os.environ.get("SUPPORT_PHONE", "09336427711").strip() or "09336427711"
     phone_parts, support_phone_compact = format_support_phone_intl(support_phone)
     phone_parts_html = "".join(f"<span>{escape_html(part)}</span>" for part in phone_parts)
-    support_email = os.environ.get("SUPPORT_EMAIL", "a.samadi2006@gmail.com").strip() or "a.samadi2006@gmail.com"
+    support_email = os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip() or "support@nemovapp.ir"
     support_tg = os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip() or "https://t.me/AqaSamadi"
+    support_address = (
+        os.environ.get("SUPPORT_ADDRESS", "مازندران، قائمشهر، خیابان بابل").strip()
+        or "مازندران، قائمشهر، خیابان بابل"
+    )
+    raw_postal = os.environ.get("SUPPORT_POSTAL_CODE", "4765935158").strip() or "4765935158"
+    support_postal = raw_postal.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
     pages: dict[str, tuple[str, str]] = {
+        "about": (
+            "درباره ما و اطلاعات رسمی نِمو",
+            f"""
+            <h1>درباره نرم‌افزار مدیریت ورزشی نِمو (Nemov)</h1>
+            <p class="lead">نِمو یک نرم‌افزار تخصصی دسکتاپ برای مدیریت باشگاه‌های بدنسازی، مربیان حرفه‌ای، طراحی هوشمند برنامه تمرینی و رژیم غذایی، ارزیابی فیزیک و BMR، حسابداری شهریه و سامانه پیامکی است که با معماری ۱۰۰٪ آفلاین و همگام‌سازی ابری امن در ایران توسعه یافته است.</p>
+            <h2>اطلاعات هویتی و راه‌های ارتباطی رسمی</h2>
+            <div class="contact-card-box">
+                <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
+                <div><strong>آدرس:</strong> {escape_html(support_address)}</div>
+                <div><strong>کد پستی:</strong> {escape_html(support_postal)}</div>
+                <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone_compact)}" aria-label="کپی شماره تماس {escape_html(support_phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
+                <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
+                <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>
+                <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ الی ۲۱</div>
+            </div>
+            """,
+        ),
         "terms": (
             "قوانین و مقررات استفاده از نِمو",
             """
@@ -706,6 +729,8 @@ def render_legal_page(page_key: str) -> str:
             <p class="lead">برای مشاوره انتخاب پلن، راه‌اندازی باشگاه، انتقال دستگاه یا پشتیبانی فنی از راه‌های رسمی زیر با ما در ارتباط باشید:</p>
             <div class="contact-card-box">
                 <div><strong>صاحب امتیاز و توسعه‌دهنده:</strong> مهندس ابوالفضل صمدی کوچکسرائی</div>
+                <div><strong>آدرس:</strong> {escape_html(support_address)}</div>
+                <div><strong>کد پستی:</strong> {escape_html(support_postal)}</div>
                 <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-inline-btn" data-copy-phone="{escape_html(support_phone_compact)}" aria-label="کپی شماره تماس {escape_html(support_phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-badge">کپی شماره</span></button></div>
                 <div><strong>پست الکترونیک رسمی:</strong> <a href="mailto:{escape_html(support_email)}" dir="ltr">{escape_html(support_email)}</a></div>
                 <div><strong>پشتیبانی تلگرام:</strong> <a href="{escape_html(support_tg)}" target="_blank" rel="noopener noreferrer" dir="ltr">@AqaSamadi</a></div>
@@ -903,12 +928,13 @@ def render_legal_page(page_key: str) -> str:
             </a>
             <div class="nav-actions">
                 <a href="/" class="btn-back">بازگشت به صفحه اصلی</a>
-                <a href="https://license.nemovapp.ir/checkout" class="btn-buy">خرید اشتراک نِمو</a>
+                <a href="/license/checkout" class="btn-buy">خرید اشتراک نِمو</a>
             </div>
         </div>
     </header>
     <main class="legal-main">
         <nav class="legal-tabs" aria-label="صفحات حقوقی و پشتیبانی">
+            <a href="/about" class="{_nav_cls('about')}">درباره ما</a>
             <a href="/terms" class="{_nav_cls('terms')}">قوانین و مقررات</a>
             <a href="/privacy" class="{_nav_cls('privacy')}">حریم خصوصی</a>
             <a href="/refund" class="{_nav_cls('refund')}">سیاست بازگشت وجه</a>

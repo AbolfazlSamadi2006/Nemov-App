@@ -246,15 +246,17 @@ class Settings:
     otp_max_attempts: int = 5
     session_ttl_seconds: int = 30 * 86400
     offline_token_ttl_days: int = 366
-    public_base_url: str = "https://license.nemovapp.ir"
+    public_base_url: str = "https://nemovapp.ir/license"
     main_site_url: str = "https://nemovapp.ir"
     zarinpal_merchant_id: str = "00000000-0000-0000-0000-000000000000"
     zarinpal_sandbox: bool = True
     enamad_id: str = ""
     enamad_code: str = ""
     support_phone: str = "09336427711"
-    support_email: str = "a.samadi2006@gmail.com"
+    support_email: str = "support@nemovapp.ir"
     support_telegram: str = "https://t.me/AqaSamadi"
+    support_address: str = "مازندران، قائمشهر، خیابان بابل"
+    support_postal_code: str = "4765935158"
     admin_secret_path: str = DEFAULT_ADMIN_SECRET_PATH
     admin_username: str = "abolfazl"
     admin_password: str = "NemovOwnerDev!2026"
@@ -285,7 +287,7 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         max_device_switches_per_month=int(os.environ.get("MAX_DEVICE_SWITCHES_PER_MONTH", "5")),
         otp_expiry_seconds=int(os.environ.get("OTP_EXPIRY_SECONDS", "300")),
         otp_cooldown_seconds=int(os.environ.get("OTP_COOLDOWN_SECONDS", "60")),
-        public_base_url=(os.environ.get("PUBLIC_BASE_URL", "https://license.nemovapp.ir").strip().rstrip("/")),
+        public_base_url=(os.environ.get("PUBLIC_BASE_URL", "https://nemovapp.ir/license").strip().rstrip("/")),
         main_site_url=(os.environ.get("MAIN_SITE_URL", "https://nemovapp.ir").strip().rstrip("/")),
         zarinpal_merchant_id=(
             os.environ.get("ZARINPAL_MERCHANT_ID", "").strip()
@@ -295,8 +297,16 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         enamad_id=os.environ.get("ENAMAD_ID", "").strip(),
         enamad_code=os.environ.get("ENAMAD_CODE", "").strip(),
         support_phone=os.environ.get("SUPPORT_PHONE", "09336427711").strip(),
-        support_email=os.environ.get("SUPPORT_EMAIL", "a.samadi2006@gmail.com").strip(),
+        support_email=os.environ.get("SUPPORT_EMAIL", "support@nemovapp.ir").strip(),
         support_telegram=os.environ.get("SUPPORT_TELEGRAM", "https://t.me/AqaSamadi").strip(),
+        support_address=(
+            os.environ.get("SUPPORT_ADDRESS", "مازندران، قائمشهر، خیابان بابل").strip()
+            or "مازندران، قائمشهر، خیابان بابل"
+        ),
+        support_postal_code=(
+            os.environ.get("SUPPORT_POSTAL_CODE", "4765935158").strip()
+            or "4765935158"
+        ),
         admin_secret_path=normalize_admin_path(os.environ.get("ADMIN_SECRET_PATH", "")),
         admin_username=(os.environ.get("ADMIN_USERNAME", "abolfazl").strip() or "abolfazl"),
         admin_password=os.environ.get("ADMIN_PASSWORD", "NemovOwnerDev!2026"),

@@ -11,9 +11,11 @@ def render_admin_login_page(
     admin_prefix: str,
     settings: Settings,
     error_msg: str = "",
+    base_path: str = "",
 ) -> str:
     """Renders hidden owner login page with password + Google Authenticator TOTP input."""
-    prefix_esc = html.escape(admin_prefix)
+    bp = (base_path or "").rstrip("/")
+    prefix_esc = html.escape(f"{bp}{admin_prefix}")
     err_html = (
         f'<div class="alert alert-error">{html.escape(error_msg)}</div>'
         if error_msg
@@ -32,13 +34,13 @@ def render_admin_login_page(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>کنسول اختصاصی مدیریت نِمو</title>
-  <link rel="icon" type="image/png" href="/static/nemov_logo.png" />
-  <link rel="stylesheet" href="/static/store.css" />
+  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="stylesheet" href="{bp}/static/store.css" />
 </head>
 <body style="display:flex;align-items:center;justify-content:center;padding:24px;">
   <div class="card" style="width:100%;max-width:440px;border-color:rgba(220,38,38,0.35);">
     <div style="text-align:center;margin-bottom:22px;">
-      <img src="/static/nemov_logo.png" alt="Nemov" style="width:56px;height:56px;margin-bottom:10px;" />
+      <img src="{bp}/static/nemov_logo.png" alt="Nemov" style="width:56px;height:56px;margin-bottom:10px;" />
       <h1 style="font-size:1.35rem;margin-bottom:4px;">کنسول محرمانه مالک سامانه نِمو</h1>
       <p style="font-size:0.84rem;color:#94a3b8;">دسترسی فقط برای ابوالفضل صمدی</p>
     </div>
@@ -70,9 +72,12 @@ def render_admin_dashboard_page(
     admin_prefix: str,
     csrf_token: str,
     summary: dict[str, Any],
+    base_path: str = "",
 ) -> str:
     """Renders complete Owner Operations Dashboard (KPIs, Coach Management, Live Prices, Payments, Audits)."""
-    prefix_esc = html.escape(admin_prefix)
+    bp = (base_path or "").rstrip("/")
+    home_href = bp or "/"
+    prefix_esc = html.escape(f"{bp}{admin_prefix}")
     csrf_esc = html.escape(csrf_token)
     kpis = summary["kpis"]
     summary_json = json.dumps(summary, ensure_ascii=False).replace("</", "<\\/")
@@ -84,8 +89,8 @@ def render_admin_dashboard_page(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>کنسول مدیریت مالک | نِمو</title>
-  <link rel="icon" type="image/png" href="/static/nemov_logo.png" />
-  <link rel="stylesheet" href="/static/store.css" />
+  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="stylesheet" href="{bp}/static/store.css" />
   <style>
     .kpi-grid {{
       display: grid;
@@ -127,14 +132,14 @@ def render_admin_dashboard_page(
   <header class="site-header">
     <div class="container header-inner">
       <div class="brand">
-        <img src="/static/nemov_logo.png" alt="Nemov" />
+        <img src="{bp}/static/nemov_logo.png" alt="Nemov" />
         <div>
           <div class="brand-title">کنسول مخفی مدیریت لایسنس نِمو</div>
           <div class="brand-sub">کنترل زنده تعرفه‌ها، اشتراک‌ها، دستگاه‌ها و تراکنش‌ها</div>
         </div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;">
-        <a href="/" class="nav-link" target="_blank">مشاهده سایت فروش</a>
+        <a href="{home_href}" class="nav-link" target="_blank">مشاهده سایت فروش</a>
         <form method="POST" action="{prefix_esc}/logout" style="margin:0;">
           <input type="hidden" name="csrf_token" value="{csrf_esc}" />
           <button type="submit" class="small-btn danger">خروج امن</button>

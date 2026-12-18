@@ -350,22 +350,26 @@ def create_app(
     ):
         return {"payment": service.get_payment_by_invoice(db, account, invoice_no)}
 
+    def _bp(request: Request) -> str:
+        return (request.scope.get("root_path") or "").rstrip("/")
+
     @app.get("/", response_class=HTMLResponse)
-    def page_home(db: Session = Depends(get_db)):
+    def page_home(request: Request, db: Session = Depends(get_db)):
         plans = service.get_plans_catalog(db)
-        return HTMLResponse(web_renderer.render_plans_page(plans, cfg))
+        return HTMLResponse(web_renderer.render_plans_page(plans, cfg, base_path=_bp(request)))
 
     @app.get("/checkout", response_class=HTMLResponse)
-    def page_checkout(plan: str = "silver", period: str = "monthly", db: Session = Depends(get_db)):
+    def page_checkout(request: Request, plan: str = "silver", period: str = "monthly", db: Session = Depends(get_db)):
         plans = service.get_plans_catalog(db)
-        return HTMLResponse(web_renderer.render_checkout_page(plans, plan, period, cfg))
+        return HTMLResponse(web_renderer.render_checkout_page(plans, plan, period, cfg, base_path=_bp(request)))
 
     @app.get("/dashboard", response_class=HTMLResponse)
-    def page_dashboard():
-        return HTMLResponse(web_renderer.render_dashboard_page(cfg))
+    def page_dashboard(request: Request):
+        return HTMLResponse(web_renderer.render_dashboard_page(cfg, base_path=_bp(request)))
 
     @app.get("/payment/callback", response_class=HTMLResponse)
     def page_payment_callback(
+        request: Request,
         Authority: str = "",
         Status: str = "",
         db: Session = Depends(get_db),
@@ -377,23 +381,31 @@ def create_app(
             settings=cfg,
             gateway=gateway,
         )
-        return HTMLResponse(web_renderer.render_payment_result_page(result, cfg))
+        return HTMLResponse(web_renderer.render_payment_result_page(result, cfg, base_path=_bp(request)))
 
     @app.get("/faq", response_class=HTMLResponse)
-    def page_faq():
-        return HTMLResponse(web_renderer.render_faq_page(cfg))
+    def page_faq(request: Request):
+        return HTMLResponse(web_renderer.render_faq_page(cfg, base_path=_bp(request)))
 
     @app.get("/terms", response_class=HTMLResponse)
-    def page_terms():
-        return HTMLResponse(web_renderer.render_terms_page(cfg))
+    def page_terms(request: Request):
+        return HTMLResponse(web_renderer.render_terms_page(cfg, base_path=_bp(request)))
 
     @app.get("/privacy", response_class=HTMLResponse)
-    def page_privacy():
-        return HTMLResponse(web_renderer.render_privacy_page(cfg))
+    def page_privacy(request: Request):
+        return HTMLResponse(web_renderer.render_privacy_page(cfg, base_path=_bp(request)))
+
+    @app.get("/refund", response_class=HTMLResponse)
+    def page_refund(request: Request):
+        return HTMLResponse(web_renderer.render_refund_page(cfg, base_path=_bp(request)))
+
+    @app.get("/about", response_class=HTMLResponse)
+    def page_about(request: Request):
+        return HTMLResponse(web_renderer.render_about_page(cfg, base_path=_bp(request)))
 
     @app.get("/contact", response_class=HTMLResponse)
-    def page_contact():
-        return HTMLResponse(web_renderer.render_contact_page(cfg))
+    def page_contact(request: Request):
+        return HTMLResponse(web_renderer.render_contact_page(cfg, base_path=_bp(request)))
 
     @app.get("/robots.txt", response_class=PlainTextResponse)
     def robots_txt():
@@ -435,25 +447,29 @@ def create_app(
 
     @app.get(admin_prefix, response_class=HTMLResponse)
     def admin_root(request: Request, db: Session = Depends(get_db)):
+        bp = _bp(request)
         claims = _get_admin_claims(request)
         if claims is None:
-            return _no_cache(RedirectResponse(url=f"{admin_prefix}/login", status_code=302))
+            return _no_cache(RedirectResponse(url=f"{bp}{admin_prefix}/login", status_code=302))
         summary = admin_service.get_admin_dashboard_summary(db, cfg)
         html_doc = admin_renderer.render_admin_dashboard_page(
             admin_prefix=admin_prefix,
             csrf_token=str(claims.get("csrf") or ""),
             summary=summary,
+            base_path=bp,
         )
         return _no_cache(HTMLResponse(html_doc))
 
     @app.get(f"{admin_prefix}/login", response_class=HTMLResponse)
     def admin_login_get(request: Request):
+        bp = _bp(request)
         if _get_admin_claims(request) is not None:
-            return _no_cache(RedirectResponse(url=admin_prefix, status_code=302))
-        return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg)))
+            return _no_cache(RedirectResponse(url=f"{bp}{admin_prefix}", status_code=302))
+        return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, base_path=bp)))
 
     @app.post(f"{admin_prefix}/login")
     async def admin_login_post(request: Request, db: Session = Depends(get_db)):
+        bp = _bp(request)
         ip = _client_ip(request)
         ok_rl, retry = service.check_rate_limit(db, f"rl:admin_login:{ip}", limit=5, window_seconds=900)
         if not ok_rl:
@@ -461,7 +477,7 @@ def create_app(
             accept = request.headers.get("accept", "")
             if "application/json" in request.headers.get("content-type", "") or "application/json" in accept:
                 return _no_cache(JSONResponse(status_code=429, content={"success": False, "code": "ADMIN_RATE_LIMITED", "detail": err_msg}))
-            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, err_msg), status_code=429))
+            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, err_msg, base_path=bp), status_code=429))
 
         ctype = request.headers.get("content-type", "").lower()
         is_json = "application/json" in ctype
@@ -486,7 +502,7 @@ def create_app(
             db.commit()
             if is_json:
                 return _no_cache(JSONResponse(status_code=401, content={"success": False, "code": "INVALID_ADMIN_CREDENTIALS", "detail": msg_cred}))
-            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, msg_cred), status_code=401))
+            return _no_cache(HTMLResponse(admin_renderer.render_admin_login_page(admin_prefix, cfg, msg_cred, base_path=bp), status_code=401))
 
         sess_tok, csrf_tok = admin_auth.create_admin_session_token(
             username=cfg.admin_username,
@@ -502,7 +518,7 @@ def create_app(
         resp = (
             JSONResponse({"success": True, "csrf_token": csrf_tok})
             if is_json
-            else RedirectResponse(url=admin_prefix, status_code=302)
+            else RedirectResponse(url=f"{bp}{admin_prefix}", status_code=302)
         )
         is_https = cfg.public_base_url.startswith("https://") and request.url.scheme == "https"
         resp.set_cookie(
@@ -518,6 +534,7 @@ def create_app(
 
     @app.post(f"{admin_prefix}/logout")
     async def admin_logout(request: Request):
+        bp = _bp(request)
         claims = _get_admin_claims(request)
         if claims is not None:
             raw_body = (await request.body()).decode("utf-8", errors="ignore")
@@ -526,7 +543,7 @@ def create_app(
             expected_csrf = str(claims.get("csrf") or "")
             if not sent_csrf or not hmac.compare_digest(sent_csrf, expected_csrf):
                 raise service.ServiceError(403, "INVALID_CSRF", "توکن امنیتی CSRF نامعتبر است.")
-        resp = RedirectResponse(url=f"{admin_prefix}/login", status_code=302)
+        resp = RedirectResponse(url=f"{bp}{admin_prefix}/login", status_code=302)
         resp.delete_cookie(admin_auth.ADMIN_COOKIE_NAME, path="/")
         return _no_cache(resp)
 

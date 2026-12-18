@@ -243,6 +243,18 @@ def sitemap():
     <priority>1.0</priority>
   </url>
   <url>
+    <loc>https://nemovapp.ir/license</loc>
+    <lastmod>2026-12-19</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://nemovapp.ir/about</loc>
+    <lastmod>2026-12-19</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
     <loc>https://nemovapp.ir/terms</loc>
     <lastmod>2026-12-07</lastmod>
     <changefreq>monthly</changefreq>
@@ -276,6 +288,11 @@ def sitemap():
 @app.get("/landing", response_class=HTMLResponse)
 def landing_page():
     return HTMLResponse(content=render_landing_page())
+
+
+@app.get("/about", response_class=HTMLResponse)
+def legal_about_page():
+    return HTMLResponse(content=render_legal_page("about"))
 
 
 @app.get("/terms", response_class=HTMLResponse)
