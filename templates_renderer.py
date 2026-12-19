@@ -753,7 +753,7 @@ def render_legal_page(page_key: str) -> str:
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{safe_title} | نرم‌افزار مدیریت ورزشی نِمُو</title>
-    <link rel="icon" type="image/png" href="/images/nemov_logo.png">
+    <link rel="icon" type="image/webp" href="/images/nemov_logo.webp">
     <style>
         {SHARED_FONT_CSS}
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -923,12 +923,12 @@ def render_legal_page(page_key: str) -> str:
     <header class="legal-nav">
         <div class="legal-nav-inner">
             <a href="/" class="brand-link">
-                <img src="/images/nemov_logo.png" alt="نِمو">
+                <img src="/images/nemov_logo.webp" alt="نِمو">
                 <span>نرم‌افزار مدیریت ورزشی نِمُو</span>
             </a>
             <div class="nav-actions">
                 <a href="/" class="btn-back">بازگشت به صفحه اصلی</a>
-                <a href="/license/checkout" class="btn-buy">خرید اشتراک نِمو</a>
+                <a href="/license" class="btn-buy">خرید اشتراک نِمو</a>
             </div>
         </div>
     </header>
