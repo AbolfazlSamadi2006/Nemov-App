@@ -1261,11 +1261,213 @@
             text-align: center;
         }
 
+        @media (max-width: 1320px) and (min-width: 1101px) {
+            .navbar { padding: 10px 16px; }
+            .nav-link { font-size: 13px; padding: 7px 10px; }
+            .nav-cta { font-size: 13px; padding: 8px 14px; }
+            .brand-title { font-size: 16px; }
+        }
+
+        .mobile-menu-btn {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            width: 44px;
+            height: 44px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #FFFFFF;
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: background 0.2s ease, border-color 0.2s ease;
+        }
+        .mobile-menu-btn:hover { background: rgba(220, 38, 38, 0.18); border-color: rgba(220, 38, 38, 0.45); }
+
+        .mobile-nav-drawer {
+            display: none;
+            flex-direction: column;
+            gap: 6px;
+            padding: 12px 4px 8px;
+            margin-top: 10px;
+            border-top: 1px solid var(--border-subtle);
+            max-width: 1240px;
+            margin-left: auto;
+            margin-right: auto;
+        }
+        .mobile-nav-drawer.is-open { display: flex; }
+        .mobile-nav-drawer a {
+            display: flex;
+            align-items: center;
+            min-height: 44px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            color: #E2E8F0;
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .mobile-nav-drawer a:hover { background: rgba(220, 38, 38, 0.15); border-color: rgba(220, 38, 38, 0.4); }
+        .mobile-nav-drawer a.drawer-cta {
+            background: linear-gradient(135deg, var(--crimson), var(--crimson-dark));
+            border-color: transparent;
+            color: #FFFFFF;
+            justify-content: center;
+        }
+
+        /* Interactive Product Showcase & Counters */
+        .showcase-section { position: relative; z-index: 2; padding: 36px 20px 24px; max-width: 1180px; margin: 0 auto; }
+        .showcase-counters {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 14px;
+            margin-bottom: 36px;
+        }
+        .counter-card {
+            background: linear-gradient(145deg, rgba(22, 26, 38, 0.9), rgba(14, 17, 26, 0.95));
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 18px 14px;
+            text-align: center;
+        }
+        .counter-val { font-size: 26px; font-weight: 800; color: #FFFFFF; line-height: 1.2; margin-bottom: 4px; }
+        .counter-val.accent { color: #F87171; }
+        .counter-label { font-size: 12.5px; color: #94A3B8; font-weight: 600; }
+
+        .showcase-tabs {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+            margin-bottom: 20px;
+        }
+        .showcase-tab {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-height: 44px;
+            padding: 9px 18px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.04);
+            color: #CBD5E1;
+            font-family: inherit;
+            font-size: 13.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.2s ease;
+        }
+        .showcase-tab:hover { border-color: rgba(220, 38, 38, 0.5); color: #FFFFFF; }
+        .showcase-tab.active {
+            background: linear-gradient(135deg, #DC2626, #991B1B);
+            border-color: rgba(248, 113, 113, 0.6);
+            color: #FFFFFF;
+            box-shadow: 0 8px 22px rgba(220, 38, 38, 0.3);
+        }
+        .showcase-stage {
+            background: #0F121A;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 20px;
+            padding: 16px;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+        }
+        .showcase-frame {
+            position: relative;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #121212;
+            cursor: zoom-in;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+        }
+        .showcase-frame img {
+            width: 100%;
+            height: auto;
+            display: block;
+            transition: opacity 0.28s ease, transform 0.35s ease;
+        }
+        .showcase-frame img.is-switching { opacity: 0.15; transform: scale(0.992); }
+        .showcase-caption {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+            padding: 14px 6px 2px;
+        }
+        .showcase-caption h3 { font-size: 16px; font-weight: 800; color: #FFFFFF; margin-bottom: 2px; }
+        .showcase-caption p { font-size: 13px; color: #94A3B8; margin: 0; }
+        .showcase-zoom-hint {
+            font-size: 12px;
+            color: #FCA5A5;
+            background: rgba(220, 38, 38, 0.12);
+            border: 1px solid rgba(220, 38, 38, 0.3);
+            padding: 6px 12px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }
+        .showcase-lightbox {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 999;
+            background: rgba(4, 6, 10, 0.92);
+            backdrop-filter: blur(8px);
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .showcase-lightbox.is-open { display: flex; }
+        .showcase-lightbox img {
+            max-width: 96vw;
+            max-height: 90vh;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 30px 90px rgba(0, 0, 0, 0.85);
+        }
+        .lightbox-close {
+            position: fixed;
+            top: 18px;
+            left: 18px;
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            background: rgba(15, 23, 42, 0.9);
+            color: #FFFFFF;
+            font-size: 20px;
+            cursor: pointer;
+        }
+
+        .download-meta-line {
+            margin-top: 10px;
+            font-size: 12px;
+            color: #94A3B8;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .download-meta-line code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px;
+            color: #CBD5E1;
+            background: rgba(255, 255, 255, 0.06);
+            padding: 2px 7px;
+            border-radius: 6px;
+        }
+        .hero-widgets-grid { display: contents; }
+
         /* Responsive Breakpoints */
         @media (max-width: 1100px) {
             .nav-links { display: none; }
+            .nav-cta { display: none; }
+            .mobile-menu-btn { display: inline-flex; }
             .features-grid { grid-template-columns: repeat(2, 1fr); }
             .partner-gyms-grid { grid-template-columns: 1fr; }
+            .showcase-counters { grid-template-columns: repeat(2, 1fr); }
         }
 
         @media (max-width: 768px) {
@@ -1291,7 +1493,9 @@
             .brand-text-box { min-width: 0; }
             .brand-title { font-size: 12px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             .brand-subtitle { display: none; }
-            .nav-cta { padding: 6px 9px; font-size: 11px; gap: 3px; border-radius: 8px; flex-shrink: 0; }
+            .nav-cta { padding: 8px 12px; font-size: 12px; min-height: 40px; gap: 4px; border-radius: 8px; flex-shrink: 0; }
+            .billing-btn { min-height: 44px; padding: 8px 12px; }
+            .footer-links-list a { display: inline-flex; align-items: center; min-height: 40px; }
             .hero { padding: 35px 10px 24px; }
             .hero-logo-3d-wrapper { width: 95px; height: 95px; margin: 0 auto 14px auto; }
             .hero-logo-3d { width: 88px; height: 88px; }
@@ -1762,33 +1966,33 @@
             100% { transform: translateZ(40px) translateY(-7px); }
         }
 
-        /* Responsive Breakpoint for Medium Screens (769px to 1340px):
-           Dock 2 above the window frame and 2 below the window frame (100% outside) */
-        @media (max-width: 1340px) and (min-width: 769px) {
-            .widget-bmr {
-                bottom: calc(100% + 14px);
-                right: 20px;
-                top: auto;
-                left: auto;
+        /* Responsive Breakpoint for Laptops & Tablets (<= 1379px):
+           Dock all 4 feature widgets cleanly into a non-overlapping grid BELOW the mockup frame */
+        @media (max-width: 1379px) {
+            .hero-widgets-grid {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 10px;
+                margin-top: 16px;
+                width: 100%;
+                transform: none !important;
             }
-            .widget-cloud {
-                bottom: calc(100% + 14px);
-                left: 20px;
-                top: auto;
-                right: auto;
+            .floating-glass-widget {
+                position: static !important;
+                transform: none !important;
+                animation: none !important;
+                width: 100%;
+                min-width: 0;
+                padding: 10px 12px;
+                white-space: normal;
+                box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+                pointer-events: auto;
             }
-            .widget-sms {
-                top: calc(100% + 14px);
-                right: 20px;
-                bottom: auto;
-                left: auto;
-            }
-            .widget-pdf {
-                top: calc(100% + 14px);
-                left: 20px;
-                bottom: auto;
-                right: auto;
-            }
+            .widget-headline { font-size: 12px; }
+            .widget-subline { font-size: 10.5px; }
+        }
+        @media (max-width: 900px) {
+            .hero-widgets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         }
 
         /* Infinite Moving Marquee with Frosted Glass Cards (کادرهای با پس‌زمینه تار) */
@@ -1958,7 +2162,6 @@
         @media (max-width: 768px) {
             .window-content-grid { grid-template-columns: 1fr; }
             .mock-sidebar { display: none; }
-            .floating-glass-widget { display: none; }
             .mockup-perspective-wrapper {
                 transform: rotateX(2deg) rotateY(0deg) !important;
                 animation: none;
@@ -1971,12 +2174,14 @@
             .hero-title-gradient { display: inline !important; }
             .hero-tagline { font-size: 13px; line-height: 1.5; }
             .hero-desc { font-size: 11.5px; line-height: 1.7; }
-            .hero-mockup-container { margin: 24px auto 30px; padding: 0; width: 100%; max-width: 100%; overflow: hidden; box-sizing: border-box; }
+            .hero-mockup-container { margin: 24px auto 22px; padding: 0; width: 100%; max-width: 100%; overflow: hidden; box-sizing: border-box; }
             .mockup-perspective-wrapper { transform: none !important; width: 100%; max-width: 100%; box-sizing: border-box; }
             .app-window-frame { width: 100%; max-width: 100%; box-sizing: border-box; border-radius: 12px; }
-            .window-titlebar { padding: 8px 10px; flex-wrap: wrap; gap: 8px; }
-            .window-title-text { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 245px; }
-            .window-status-pill { padding: 2px 8px; font-size: 10px; }
+            .window-titlebar { padding: 8px 10px; flex-wrap: nowrap; gap: 6px; }
+            .window-title-text { font-size: 11px; min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .window-status-pill { padding: 2px 7px; font-size: 9.5px; flex-shrink: 0; }
+            .showcase-counters { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+            .showcase-tab { padding: 8px 12px; font-size: 12px; }
             .mock-workspace { padding: 12px 10px; width: 100%; box-sizing: border-box; }
             .mock-stats-row { grid-template-columns: 1fr; gap: 8px; }
             .mock-data-row { flex-wrap: wrap; gap: 6px; padding: 8px 10px; font-size: 11px; }
@@ -2831,14 +3036,27 @@
             </a>
             <nav role="navigation" aria-label="ناوبری اصلی">
                 <ul class="nav-links">
+                    <li><a href="#showcase" class="nav-link">محیط برنامه</a></li>
                     <li><a href="#pricing" class="nav-link">تعرفه‌ها و پلن‌ها</a></li>
-                    <li><a href="#features" class="nav-link">ماژول‌ها و امکانات</a></li>
+                    <li><a href="#features" class="nav-link">امکانات</a></li>
                     <li><a href="#faq" class="nav-link">سوالات متداول</a></li>
-                    <li><a href="#partner-gyms" class="nav-link">باشگاه‌های عضو</a></li>
                     <li><a href="#contact" class="nav-link">تماس با ما</a></li>
                 </ul>
             </nav>
-            <a href="#pricing" class="nav-cta" aria-label="شروع ۵ روز تست رایگان و مشاهده تعرفه‌ها">شروع ۵ روز رایگان ★</a>
+            <a href="/download/latest" class="nav-cta" aria-label="دانلود رایگان نسخه ویندوز و شروع ۵ روز تست طلایی">دانلود تست رایگان ↓</a>
+            <button type="button" id="mobile-nav-toggle" class="mobile-menu-btn" aria-label="باز کردن منو" aria-expanded="false" aria-controls="mobile-nav-drawer">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+        </div>
+        <div id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="منوی موبایل">
+            <a href="#showcase">محیط واقعی نرم‌افزار</a>
+            <a href="#pricing">تعرفه‌ها و پلن‌ها</a>
+            <a href="#features">ماژول‌ها و امکانات</a>
+            <a href="#faq">سوالات متداول</a>
+            <a href="/license">فروشگاه و خرید اشتراک</a>
+            <a href="/about">درباره ما</a>
+            <a href="/contact">تماس با ما</a>
+            <a href="/download/latest" class="drawer-cta">دانلود نسخه ویندوز ۳.۴.۷ (۵ روز تست رایگان)</a>
         </div>
     </header>
 
@@ -2863,8 +3081,11 @@
                 طراحی‌شده بر پایه کارکرد ۱۰۰٪ مستقل و آفلاین روی ویندوز همراه با امنیت و همگام‌سازی ابری؛ مجهز به پرونده الکترونیک سلامت، بانک جامع ویدیوهای تمرینی، طراحی هوشمند رژیم غذایی و کالری‌شماری، حسابداری و صندوق، و صدور فوری شناسنامه چاپی بدون نیاز به اینترنت.
             </p>
             <div class="hero-buttons">
-                <a href="#pricing" class="btn-primary" aria-label="شروع ۵ روز تست کامل طلایی رایگان">شروع ۵ روز تست کامل طلایی (رایگان) ←</a>
-                <a href="#features" class="btn-secondary" aria-label="مشاهده امکانات و ماژول‌ها">مشاهده امکانات و ماژول‌ها</a>
+                <a href="/download/latest" class="btn-primary" aria-label="دانلود رایگان نسخه ویندوز نِمو و شروع ۵ روز تست طلایی">دانلود رایگان نسخه ویندوز (۵ روز تست طلایی) ↓</a>
+                <a href="#showcase" class="btn-secondary" aria-label="مشاهده محیط واقعی نرم‌افزار">مشاهده محیط واقعی برنامه</a>
+            </div>
+            <div class="download-meta-line" dir="rtl">
+                <span>نسخه ۳.۴.۷</span><span>•</span><span>۱۰۹ مگابایت</span><span>•</span><span dir="ltr">Windows 10/11 64-bit</span><span>•</span><span dir="ltr">SHA-256: <code>ed33dfe4…629e0</code></span>
             </div>
             <div class="hero-trust-strip" aria-label="مزایای شروع سریع">
                 <span class="hero-trust-item"><span class="t-check">✓</span><span>بدون نیاز به کارت بانکی</span></span>
@@ -2872,46 +3093,9 @@
                 <span class="hero-trust-item"><span class="t-check">✓</span><span>۱۰۰٪ آفلاین + ذخیره ابری در تمام پلن‌ها</span></span>
             </div>
 
-            <!-- 3D Perspective App Mockup with Floating Sports Widgets -->
+            <!-- 3D Perspective App Mockup with Responsive Non-Overlapping Glass Widgets -->
             <div class="hero-mockup-container">
                 <div class="mockup-perspective-wrapper">
-                    <!-- 4 Floating Glass Widgets (Strictly Outside Window Frame) -->
-                    <!-- Widget 1: Top-Right Outer (BMR Calculation) -->
-                    <div class="floating-glass-widget widget-bmr" aria-hidden="true">
-                        <div class="widget-icon-glow">🟢</div>
-                        <div class="widget-text">
-                            <span class="widget-headline">محاسبه خودکار BMR</span>
-                            <span class="widget-subline">ارزیابی ترکیب بدنی و کالری</span>
-                        </div>
-                    </div>
-
-                    <!-- Widget 2: Bottom-Right Outer (SMS Notification System) -->
-                    <div class="floating-glass-widget widget-sms" aria-hidden="true">
-                        <div class="widget-icon-glow">📩</div>
-                        <div class="widget-text">
-                            <span class="widget-headline">سامانه پیامکی هوشمند</span>
-                            <span class="widget-subline">تحویل آنی بدون بلک‌لیست</span>
-                        </div>
-                    </div>
-
-                    <!-- Widget 3: Top-Left Outer (Cloud Sync & Backup) -->
-                    <div class="floating-glass-widget widget-cloud" aria-hidden="true">
-                        <div class="widget-icon-glow">☁️</div>
-                        <div class="widget-text">
-                            <span class="widget-headline">همگام‌سازی ابری</span>
-                            <span class="widget-subline">پشتیبان خودکار در سرور</span>
-                        </div>
-                    </div>
-
-                    <!-- Widget 4: Bottom-Left Outer (Instant Offline PDF Print) -->
-                    <div class="floating-glass-widget widget-pdf" aria-hidden="true">
-                        <div class="widget-icon-glow">⚡</div>
-                        <div class="widget-text">
-                            <span class="widget-headline">صدور فوری PDF چاپی</span>
-                            <span class="widget-subline">سربرگ اختصاصی بدون اینترنت</span>
-                        </div>
-                    </div>
-
                     <!-- Main 3D App Window Frame -->
                     <div class="app-window-frame">
                         <!-- Window Titlebar -->
@@ -2923,11 +3107,11 @@
                             </div>
                             <div class="window-title-text">
                                 <img src="/images/nemov_logo.webp" alt="" class="win-logo-mini" width="18" height="18">
-                                <span>نرم‌افزار مدیریت ورزشی نِمُو - نسخه ۳.۴.۷ [پایگاه داده آفلاین فعال]</span>
+                                <span>نرم‌افزار نِمو ۳.۴.۷ • آفلاین</span>
                             </div>
                             <div class="window-status-pill">
                                 <span class="live-dot"></span>
-                                <span>۱۰۰٪ آماده و آفلاین</span>
+                                <span>آماده و آفلاین</span>
                             </div>
                         </div>
 
@@ -2987,6 +3171,37 @@
                             </div>
                         </div>
                     </div>
+                    <!-- 4 Glass Widgets: floating outside mockup on wide screens (>=1380px), clean grid below on <=1379px -->
+                    <div class="hero-widgets-grid">
+                        <div class="floating-glass-widget widget-bmr" aria-hidden="true">
+                            <div class="widget-icon-glow">🟢</div>
+                            <div class="widget-text">
+                                <span class="widget-headline">محاسبه خودکار BMR</span>
+                                <span class="widget-subline">ارزیابی ترکیب بدنی و کالری</span>
+                            </div>
+                        </div>
+                        <div class="floating-glass-widget widget-sms" aria-hidden="true">
+                            <div class="widget-icon-glow">📩</div>
+                            <div class="widget-text">
+                                <span class="widget-headline">سامانه پیامکی هوشمند</span>
+                                <span class="widget-subline">تحویل آنی بدون بلک‌لیست</span>
+                            </div>
+                        </div>
+                        <div class="floating-glass-widget widget-cloud" aria-hidden="true">
+                            <div class="widget-icon-glow">☁️</div>
+                            <div class="widget-text">
+                                <span class="widget-headline">همگام‌سازی ابری</span>
+                                <span class="widget-subline">پشتیبان خودکار در سرور</span>
+                            </div>
+                        </div>
+                        <div class="floating-glass-widget widget-pdf" aria-hidden="true">
+                            <div class="widget-icon-glow">⚡</div>
+                            <div class="widget-text">
+                                <span class="widget-headline">صدور فوری PDF چاپی</span>
+                                <span class="widget-subline">سربرگ اختصاصی بدون اینترنت</span>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -3024,6 +3239,48 @@
                         <p>کنترل دوره‌ها، صندوق، تراز مالی و یادآوری هوشمند سررسید اعضا</p>
                     </div>
                 </div>
+            </div>
+        </section>
+
+        <!-- Visual-First Interactive Product Showcase -->
+        <section id="showcase" class="showcase-section" role="region" aria-labelledby="showcase-heading">
+            <div class="showcase-counters reveal-on-scroll">
+                <div class="counter-card"><div class="counter-val accent">+۱۰۰۰</div><div class="counter-label">حرکت تمرینی ویدیویی و دسته‌بندی‌شده</div></div>
+                <div class="counter-card"><div class="counter-val">۱۰۰٪</div><div class="counter-label">کارکرد مستقل و آفلاین در سالن</div></div>
+                <div class="counter-card"><div class="counter-val accent">۱۷</div><div class="counter-label">تم حرفه‌ای روشن و تاریک</div></div>
+                <div class="counter-card"><div class="counter-val">۵ روز</div><div class="counter-label">تست رایگان کامل سطح طلایی</div></div>
+            </div>
+
+            <div class="section-header" style="margin-bottom:20px;">
+                <div class="section-pill">تصاویر واقعی از محیط نرم‌افزار</div>
+                <h2 id="showcase-heading" class="section-title">نگاهی به داخل نِمو بیندازید</h2>
+                <p class="section-subtitle">به‌جای خواندن توضیحات طولانی، مستقیماً محیط واقعی بخش‌های اصلی نِمو را ببینید</p>
+            </div>
+
+            <div class="showcase-tabs" role="tablist" aria-label="پیش‌نمایش صفحات نرم‌افزار نِمو">
+                <button type="button" class="showcase-tab active" role="tab" aria-selected="true" data-showcase="dashboard">📊 داشبورد</button>
+                <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase="workout">🏋️ برنامه تمرینی</button>
+                <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase="nutrition">🥗 رژیم و کالری</button>
+                <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase="members">👥 اعضا و پرونده</button>
+                <button type="button" class="showcase-tab" role="tab" aria-selected="false" data-showcase="finance">💰 حسابداری و صندوق</button>
+            </div>
+
+            <div class="showcase-stage reveal-on-scroll">
+                <div class="showcase-frame" id="showcase-frame" role="button" tabindex="0" aria-label="بزرگ‌نمایی تصویر صفحه نرم‌افزار">
+                    <img id="showcase-img" src="/images/showcase/dashboard.webp" alt="نمای واقعی داشبورد مدیریتی نرم‌افزار نِمو" width="1200" height="706" loading="lazy" />
+                </div>
+                <div class="showcase-caption">
+                    <div>
+                        <h3 id="showcase-title">داشبورد مدیریتی باشگاه</h3>
+                        <p id="showcase-desc">مشاهده لحظه‌ای وضعیت اشتراک اعضا، دکمه‌های دسترسی سریع و هشدار انقضای شهریه در یک نگاه.</p>
+                    </div>
+                    <span class="showcase-zoom-hint">برای بزرگ‌نمایی کلیک کنید ⤢</span>
+                </div>
+            </div>
+
+            <div class="showcase-lightbox" id="showcase-lightbox" role="dialog" aria-modal="true" aria-label="پیش‌نمایش بزرگ تصویر">
+                <button type="button" class="lightbox-close" id="lightbox-close" aria-label="بستن">✕</button>
+                <img id="lightbox-img" src="/images/showcase/dashboard.webp" alt="" />
             </div>
         </section>
 
@@ -3354,14 +3611,15 @@
             <!-- Risk-Reversal Free Trial Banner -->
             <div class="trial-banner reveal-on-scroll">
                 <div class="trial-banner-text">
-                    <h3>★ ۵ روز تست رایگان سطح طلایی + ۱ روز مهلت ارفاقی پس از پایان اشتراک</h3>
+                    <h3>★ ۵ روز تست رایگان سطح طلایی • +۱ روز ارفاقی در پلن‌های خریداری‌شده</h3>
                     <p>
-                        پس از نصب نرم‌افزار نِمو، بدون نیاز به پرداخت و با شماره موبایل خود ۵ روز کامل سطح طلایی را امتحان کنید. حتی پس از پایان اشتراک نیز هیچ‌یک از اطلاعات شما حذف نمی‌شود و در حالت فقط‌خواندنی باقی می‌ماند.
+                        فایل نصبی کامل را دانلود کنید و ۵ روز بدون هیچ قفل و محدودیتی سطح طلایی را امتحان نمایید. پس از پایان تست، اطلاعات شما بدون حذف شدن قفل (فقط‌خواندنی) می‌شود تا هر زمان خواستید اشتراک بگیرید؛ و در تمام پلن‌های خریداری‌شده، علاوه بر مدت پلن، ۱ روز کامل مهلت ارفاقی رایگان دارید.
                     </p>
                 </div>
-                <a href="/license" class="btn-primary" aria-label="ورود به فروشگاه و خرید اشتراک نِمو">
-                    ورود به فروشگاه و خرید آنلاین ←
-                </a>
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                    <a href="/download/latest" class="btn-primary" aria-label="دانلود رایگان نسخه ویندوز نِمو">دانلود تست رایگان ↓</a>
+                    <a href="/license" class="btn-secondary" aria-label="ورود به فروشگاه و خرید اشتراک نِمو">ورود به فروشگاه ←</a>
+                </div>
             </div>
 
             <!-- Trust & Guarantee Micro-Strip -->
@@ -3661,7 +3919,7 @@
                 </details>
                 <details class="faq-item">
                     <summary><span>پس از اتمام مدت اشتراک آیا اطلاعات شاگردان و حسابداری پاک می‌شود؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
-                    <div class="faq-answer-wrap"><div class="faq-answer">خیر، به هیچ وجه! پس از اتمام دوره ابتدا ۱ روز (۲۴ ساعت) مهلت ارفاقی رایگان با تمام امکانات پلن قبلی دارید و پس از آن برنامه در حالت «فقط خواندنی» قرار می‌گیرد تا سوابق شاگردان و مالی شما قابل مشاهده بماند و با تمدید اشتراک دوباره کامل باز شود.</div></div>
+                    <div class="faq-answer-wrap"><div class="faq-answer">خیر، به هیچ وجه! در دوره تست ۵ روزه، پس از اتمام روز پنجم برنامه بدون حذف هیچ‌کدام از اطلاعات وارد حالت فقط‌خواندنی می‌شود تا با خرید اشتراک ادامه دهید. پس از خرید هر پلن اشتراکی، علاوه بر مدت پلن، ۱ روز (۲۴ ساعت) مهلت ارفاقی رایگان با تمام امکانات نیز به شما تعلق می‌گیرد.</div></div>
                 </details>
                 <details class="faq-item">
                     <summary><span>پس از پرداخت در درگاه زرین‌پال، چطور اشتراک روی برنامه فعال می‌شود؟</span><span class="faq-chevron" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></span></summary>
@@ -3888,9 +4146,11 @@
                 var summary = item.querySelector('summary');
                 var wrap = item.querySelector('.faq-answer-wrap');
                 if (!summary || !wrap) return;
+                summary.setAttribute('aria-expanded', item.open ? 'true' : 'false');
 
                 summary.addEventListener('click', function(ev) {
                     if (prefersReducedFaqMotion || typeof wrap.animate !== 'function') {
+                        setTimeout(function() { summary.setAttribute('aria-expanded', item.open ? 'true' : 'false'); }, 0);
                         return;
                     }
                     ev.preventDefault();
@@ -3916,6 +4176,7 @@
                         item.classList.remove('is-closing');
                         item.open = true;
                         item.classList.add('is-open');
+                        summary.setAttribute('aria-expanded', 'true');
                         wrap.style.overflow = 'hidden';
                         wrap.style.height = 'auto';
                         var endHeight = wrap.scrollHeight;
@@ -3945,6 +4206,7 @@
                     } else {
                         item.classList.remove('is-open');
                         item.classList.add('is-closing');
+                        summary.setAttribute('aria-expanded', 'false');
                         var startHeight = currentHeight > 0 ? currentHeight : wrap.scrollHeight;
                         wrap.style.overflow = 'hidden';
 
@@ -4130,6 +4392,95 @@
                     if (fallbackCopyText(phone)) markPhoneCopied(btn, phone);
                 }
             });
+
+            // 5. Mobile Hamburger Drawer
+            var mobBtn = document.getElementById('mobile-nav-toggle');
+            var mobDrawer = document.getElementById('mobile-nav-drawer');
+            if (mobBtn && mobDrawer) {
+                mobBtn.addEventListener('click', function() {
+                    var open = mobDrawer.classList.toggle('is-open');
+                    mobBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+                });
+                mobDrawer.querySelectorAll('a').forEach(function(link) {
+                    link.addEventListener('click', function() {
+                        mobDrawer.classList.remove('is-open');
+                        mobBtn.setAttribute('aria-expanded', 'false');
+                    });
+                });
+            }
+
+            // 6. Interactive Product Showcase Tabs & Lightbox
+            var SHOWCASE_DATA = {
+                dashboard: {
+                    src: '/images/showcase/dashboard.webp',
+                    title: 'داشبورد مدیریتی باشگاه',
+                    desc: 'مشاهده لحظه‌ای وضعیت اشتراک اعضا، دکمه‌های دسترسی سریع و هشدار انقضای شهریه در یک نگاه.'
+                },
+                workout: {
+                    src: '/images/showcase/workout.webp',
+                    title: 'طراحی هوشمند برنامه تمرینی',
+                    desc: 'چیدمان سریع روزهای تمرینی، ست/تکرار/استراحت/تمپو، قبلی/بعدی و ذخیره الگو در بانک شخصی.'
+                },
+                nutrition: {
+                    src: '/images/showcase/nutrition.webp',
+                    title: 'برنامه‌ریزی تغذیه و کالری‌شماری',
+                    desc: 'محاسبه خودکار پروتئین، کربوهیدرات، چربی، TDEE و نمایش کسری یا مازاد کالری برای هر وعده.'
+                },
+                members: {
+                    src: '/images/showcase/members.webp',
+                    title: 'مدیریت اعضای باشگاه و پرونده',
+                    desc: 'جست‌وجوی آنی، آواتار تفکیک‌شده خانم/آقا، فیلتر وضعیت شهریه و دسترسی یک‌کلیکه به پرونده و مالی.'
+                },
+                finance: {
+                    src: '/images/showcase/finance.webp',
+                    title: 'امور مالی، شهریه و حسابداری',
+                    desc: 'گزارش لحظه‌ای کل دریافتی‌ها، مخارج و سود خالص باشگاه با فیلتر بازه زمانی و خروجی PDF و اکسل.'
+                }
+            };
+            var scImg = document.getElementById('showcase-img');
+            var scTitle = document.getElementById('showcase-title');
+            var scDesc = document.getElementById('showcase-desc');
+            var scFrame = document.getElementById('showcase-frame');
+            var lb = document.getElementById('showcase-lightbox');
+            var lbImg = document.getElementById('lightbox-img');
+            var lbClose = document.getElementById('lightbox-close');
+            document.querySelectorAll('.showcase-tab').forEach(function(tab) {
+                tab.addEventListener('click', function() {
+                    var key = tab.getAttribute('data-showcase');
+                    var item = SHOWCASE_DATA[key];
+                    if (!item || !scImg) return;
+                    document.querySelectorAll('.showcase-tab').forEach(function(t) {
+                        var active = (t === tab);
+                        t.classList.toggle('active', active);
+                        t.setAttribute('aria-selected', active ? 'true' : 'false');
+                    });
+                    scImg.classList.add('is-switching');
+                    setTimeout(function() {
+                        scImg.src = item.src;
+                        scImg.alt = 'نمای واقعی ' + item.title + ' در نرم‌افزار نِمو';
+                        if (scTitle) scTitle.textContent = item.title;
+                        if (scDesc) scDesc.textContent = item.desc;
+                        scImg.classList.remove('is-switching');
+                    }, 120);
+                });
+            });
+            function openLightbox() {
+                if (!lb || !lbImg || !scImg) return;
+                lbImg.src = scImg.src;
+                lbImg.alt = scImg.alt;
+                lb.classList.add('is-open');
+            }
+            if (scFrame) {
+                scFrame.addEventListener('click', openLightbox);
+                scFrame.addEventListener('keydown', function(e) {
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openLightbox(); }
+                });
+            }
+            if (lb && lbClose) {
+                lbClose.addEventListener('click', function() { lb.classList.remove('is-open'); });
+                lb.addEventListener('click', function(e) { if (e.target === lb) lb.classList.remove('is-open'); });
+                document.addEventListener('keydown', function(e) { if (e.key === 'Escape') lb.classList.remove('is-open'); });
+            }
         })();
     </script>
 </body>
