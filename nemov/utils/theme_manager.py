@@ -1276,6 +1276,7 @@ class ThemeManager:
         input_border = palette.input_border
         input_focus_border = palette.input_focus_border
         table_bg = palette.table_bg
+        table_alt_bg = palette.bg_surface if palette.is_dark else "#F8FAFC"
         table_grid = palette.table_grid
         scrollbar_bg = palette.scrollbar_bg
         scrollbar_handle = palette.scrollbar_handle
@@ -1794,6 +1795,7 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
 /* Tables & Table Views */
 QTableWidget, QTableView {{
     background-color: {table_bg};
+    alternate-background-color: {table_alt_bg};
     color: {palette.text_primary};
     gridline-color: {table_grid};
     border: 1px solid {palette.border};
@@ -1806,6 +1808,11 @@ QTableWidget, QTableView {{
 QTableWidget::item, QTableView::item {{
     padding: 6px 8px;
     font-size: 13px;
+    color: {palette.text_primary};
+}}
+
+QTableWidget::item:alternate, QTableView::item:alternate {{
+    background-color: {table_alt_bg};
     color: {palette.text_primary};
 }}
 
