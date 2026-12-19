@@ -548,7 +548,7 @@
             justify-content: center;
             gap: 14px;
             flex-wrap: wrap;
-            margin-bottom: 48px;
+            margin-bottom: 14px;
         }
 
         .btn-primary {
@@ -1411,7 +1411,7 @@
             display: none;
             position: fixed;
             inset: 0;
-            z-index: 999;
+            z-index: 10050;
             background: rgba(4, 6, 10, 0.92);
             backdrop-filter: blur(8px);
             align-items: center;
@@ -1430,6 +1430,7 @@
             position: fixed;
             top: 18px;
             left: 18px;
+            z-index: 10051;
             width: 44px;
             height: 44px;
             border-radius: 50%;
@@ -1441,7 +1442,7 @@
         }
 
         .download-meta-line {
-            margin-top: 10px;
+            margin: 0 auto 16px;
             font-size: 12px;
             color: #94A3B8;
             display: flex;
@@ -1503,7 +1504,7 @@
             .hero-title { font-size: 23px; line-height: 1.35; }
             .hero-tagline { font-size: 13.5px; margin-bottom: 12px; }
             .hero-desc { font-size: 12px; margin-bottom: 22px; }
-            .hero-buttons { flex-direction: column; width: 100%; gap: 10px; margin-bottom: 30px; }
+            .hero-buttons { flex-direction: column; width: 100%; gap: 10px; margin-bottom: 12px; }
             .btn-primary, .btn-secondary { width: 100%; justify-content: center; padding: 11px 16px; font-size: 13.5px; }
             .section { padding: 35px 10px; }
             .section-title { font-size: 20px; }
@@ -2220,7 +2221,7 @@
             justify-content: center;
             flex-wrap: wrap;
             gap: 10px 20px;
-            margin: -24px auto 34px;
+            margin: 0 auto 34px;
             font-size: 13px;
             color: var(--text-sub);
         }
@@ -3277,11 +3278,6 @@
                     <span class="showcase-zoom-hint">برای بزرگ‌نمایی کلیک کنید ⤢</span>
                 </div>
             </div>
-
-            <div class="showcase-lightbox" id="showcase-lightbox" role="dialog" aria-modal="true" aria-label="پیش‌نمایش بزرگ تصویر">
-                <button type="button" class="lightbox-close" id="lightbox-close" aria-label="بستن">✕</button>
-                <img id="lightbox-img" src="/images/showcase/dashboard.webp" alt="" />
-            </div>
         </section>
 
         <!-- Infinite Moving Marquee with Frosted Glass Cards (کادرهای با پس‌زمینه تار) -->
@@ -4040,6 +4036,10 @@
             </div>
         </div>
     </footer>
+    <div class="showcase-lightbox" id="showcase-lightbox" role="dialog" aria-modal="true" aria-label="پیش‌نمایش بزرگ تصویر">
+        <button type="button" class="lightbox-close" id="lightbox-close" aria-label="بستن">✕</button>
+        <img id="lightbox-img" src="/images/showcase/dashboard.webp" alt="" />
+    </div>
     <!-- Interactive Enhancements: Billing Switcher, Scroll Reveal, 3D Tilt & Progress -->
     <script>
         (function() {
