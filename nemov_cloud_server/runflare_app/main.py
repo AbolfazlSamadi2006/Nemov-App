@@ -213,6 +213,41 @@ def serve_nemov_logo_webp():
     )
 
 
+_SHOWCASE_ALLOWLIST = frozenset({
+    "dashboard.webp",
+    "workout.webp",
+    "nutrition.webp",
+    "members.webp",
+    "finance.webp",
+})
+DEFAULT_INSTALLER_DOWNLOAD_URL = (
+    "https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.7/Nemov_Setup_v3.4.7.exe"
+)
+
+
+@app.get("/images/showcase/{filename}")
+def serve_showcase_image(filename: str):
+    if filename not in _SHOWCASE_ALLOWLIST:
+        return HTMLResponse(content=render_not_found_page(), status_code=404)
+    target = ASSETS_DIR / "showcase" / filename
+    if not target.is_file():
+        return HTMLResponse(content=render_not_found_page(), status_code=404)
+    return FileResponse(
+        target,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.get("/download/latest")
+def download_latest_installer():
+    target_url = (
+        os.environ.get("DOWNLOAD_INSTALLER_URL", "").strip()
+        or DEFAULT_INSTALLER_DOWNLOAD_URL
+    )
+    return RedirectResponse(url=target_url, status_code=302)
+
+
 @app.get("/images/yalda_logo.jpg")
 @app.get("/yalda_logo.jpg")
 @app.get("/logo.jpg")

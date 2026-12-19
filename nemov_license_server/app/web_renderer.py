@@ -91,8 +91,8 @@ def _render_enamad_seal(settings: Settings) -> str:
     return (
         '<div class="enamad-box" id="enamad-seal-placeholder">'
         "<div>"
-        '<div style="font-weight:700;color:#e2e8f0;margin-bottom:4px;">جایگاه نماد اعتماد (اینماد)</div>'
-        '<div style="font-size:0.76rem;color:#94a3b8;">درگاه رسمی زرین‌پال • Nemov</div>'
+        '<div style="font-weight:700;color:#86efac;margin-bottom:4px;">🛡️ ضمانت اصالت و امنیت نِمو</div>'
+        '<div style="font-size:0.76rem;color:#cbd5e1;line-height:1.6;">اتصال امن SSL • ضمانت فنی ۷ روزه<br>پشتیبانی پاسخ‌گو همه‌روزه ۹ تا ۲۱</div>'
         "</div>"
         "</div>"
     )
@@ -137,7 +137,10 @@ def render_layout(
           <div class="brand-sub">نرم‌افزار تخصصی مدیریت ورزشی و مربیگری</div>
         </div>
       </a>
-      <nav class="nav-links" aria-label="منوی اصلی">
+      <button type="button" id="store-nav-toggle" class="store-menu-btn" aria-label="باز کردن منو" aria-expanded="false" aria-controls="store-nav-links">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <nav id="store-nav-links" class="nav-links" aria-label="منوی اصلی">
         <a href="{home_href}" class="{_cls('plans')}">پلن‌ها و تعرفه‌ها</a>
         <a href="{bp}/faq" class="{_cls('faq')}">سوالات متداول</a>
         <a href="{bp}/dashboard" class="{_cls('dashboard')}">پنل اشتراک من</a>
@@ -259,6 +262,15 @@ def render_layout(
       }}, 2400);
     }}
     document.addEventListener('click', (ev) => {{
+      const navToggle = ev.target.closest('#store-nav-toggle');
+      if (navToggle) {{
+        const nav = document.getElementById('store-nav-links');
+        if (nav) {{
+          const open = nav.classList.toggle('is-open');
+          navToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }}
+        return;
+      }}
       const btn = ev.target.closest('.faq-q');
       if (btn) {{
         const item = btn.closest('.faq-item');
@@ -390,6 +402,9 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
         <p>
           بر اساس نیاز باشگاه یا فعالیت مربیگری خود پلن مناسب را انتخاب کنید. پرداخت آنلاین از طریق درگاه زرین‌پال انجام شده و لایسنس بلافاصله روی حساب کاربری نِمو فعال می‌شود.
         </p>
+        <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:14px 0 22px;">
+          <a href="/download/latest" class="btn btn-secondary" style="min-height:44px;display:inline-flex;align-items:center;">دانلود نسخه ویندوز ۳.۴.۷ (۵ روز تست رایگان) ↓</a>
+        </div>
 
         <div class="period-switcher" role="tablist" aria-label="دوره اشتراک">
           <button type="button" class="period-btn active" data-period="monthly">ماهانه</button>
@@ -1062,7 +1077,7 @@ def render_terms_page(settings: Settings, base_path: str = "") -> str:
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۳. مالکیت حساب و تعداد دستگاه مجاز</h2>
         <p style="color:#94a3b8;">هر اشتراک متعلق به یک مربی یا باشگاه بوده و طبق سطح انتخاب‌شده (برنزی ۱، نقره‌ای ۲، طلایی ۳ دستگاه) قابل فعال‌سازی هم‌زمان است. انتقال و جابه‌جایی دستگاه از داخل پنل کاربری به‌صورت خودکار انجام می‌شود.</p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۴. انقضا و حفظ اطلاعات</h2>
-        <p style="color:#94a3b8;">پس از اتمام اشتراک، ۱ روز مهلت ارفاقی با همان امکانات فعال است و پس از آن داده‌های مربی دست‌نخورده باقی مانده و برنامه جهت بررسی سوابق گذشته در حالت فقط خواندنی قرار می‌گیرد.</p>
+        <p style="color:#94a3b8;">دوره تست رایگان ۵ روزه بدون مهلت ارفاقی اضافی است و پس از روز پنجم تا خرید اشتراک وارد حالت فقط‌خواندنی می‌شود. اما پس از اتمام هر اشتراک خریداری‌شده، ۱ روز مهلت ارفاقی رایگان با همان امکانات فعال است و پس از آن داده‌های مربی دست‌نخورده باقی مانده و برنامه در حالت فقط‌خواندنی قرار می‌گیرد.</p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۵. شرایط بازگشت وجه</h2>
         <p style="color:#94a3b8;">با توجه به ارائه ۵ روز تست رایگان پیش از پرداخت، پس از فعال‌سازی سرویس دیجیتال امکان عودت سلیقه‌ای وجود ندارد؛ اما در صورت بروز هرگونه خطای فنی حل‌نشده از سمت نرم‌افزار یا کسر وجه ناموفق از درگاه، مبلغ مطابق ضوابط شاپرک به‌طور کامل بازگردانده می‌شود.</p>
       </div>
@@ -1155,7 +1170,7 @@ def render_about_page(settings: Settings, base_path: str = "") -> str:
           <div><strong>کد پستی:</strong> {postal_esc}</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
           <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
-          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
+          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;" dir="ltr">@AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
         </div>
       </div>
@@ -1186,7 +1201,7 @@ def render_contact_page(settings: Settings, base_path: str = "") -> str:
           <div><strong>کد پستی:</strong> {postal_esc}</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
           <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
-          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;">t.me/AqaSamadi</a></div>
+          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;" dir="ltr">@AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
         </div>
       </div>

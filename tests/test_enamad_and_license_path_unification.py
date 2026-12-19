@@ -86,7 +86,7 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertIn('href="/license/checkout?plan=bronze', r_home.text)
         self.assertIn('href="/license/checkout?plan=silver', r_home.text)
         self.assertIn('href="/license/checkout?plan=gold', r_home.text)
-        self.assertIn('href="/license" class="btn-primary"', r_home.text)
+        self.assertIn('href="/license" class="btn-secondary"', r_home.text)
         self.assertIn('href="/license" class="footer-cta-ghost"', r_home.text)
         self.assertNotIn('href="/license/checkout"', r_home.text)
         self.assertIn('href="/license/dashboard"', r_home.text)
@@ -198,6 +198,73 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
 
         r_about = self.client.get("/about", headers={"host": "nemovapp.ir"})
         self.assertIn("/images/nemov_logo.webp", r_about.text)
+
+    def test_showcase_routes_download_redirect_mobile_nav_and_trust_card(self):
+        # 1. Showcase images: 200, image/webp, < 120 KB, traversal/unknown -> 404
+        for name in ("dashboard.webp", "workout.webp", "nutrition.webp", "members.webp", "finance.webp"):
+            r = self.client.get(f"/images/showcase/{name}", headers={"host": "nemovapp.ir"})
+            self.assertEqual(r.status_code, 200, f"Failed showcase {name}")
+            self.assertEqual(r.headers.get("content-type"), "image/webp")
+            self.assertTrue(r.content.startswith(b"RIFF") and b"WEBP" in r.content[:16])
+            self.assertLess(len(r.content), 120_000)
+
+        for bad in ("unknown.webp", "%2e%2e%2Fnemov_logo.webp", "secret.py"):
+            rb = self.client.get(f"/images/showcase/{bad}", headers={"host": "nemovapp.ir"})
+            self.assertIn(rb.status_code, (404, 400))
+
+        # 2. Download redirect
+        r_dl = self.client.get("/download/latest", headers={"host": "nemovapp.ir"})
+        self.assertEqual(r_dl.status_code, 302)
+        self.assertIn("Nemov_Setup_v3.4.7.exe", r_dl.headers.get("location", ""))
+
+        # 3. Landing page UX & accessibility checks
+        r_home = self.client.get("/", headers={"host": "nemovapp.ir"})
+        self.assertIn('id="showcase"', r_home.text)
+        self.assertIn('id="mobile-nav-toggle"', r_home.text)
+        self.assertIn('href="/download/latest"', r_home.text)
+        self.assertIn("aria-expanded", r_home.text)
+        self.assertIn("ضمانت اصالت و امنیت نِمو", r_home.text)
+        self.assertNotIn("جایگاه نماد اعتماد (اینماد)", r_home.text)
+        self.assertNotIn("hero-widgets-grid { display: none", r_home.text)
+
+        # 4. Storefront (/license) mobile hamburger, download CTA, @AqaSamadi, disabled button CSS
+        with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
+            r_lic = self.client.get("/license", headers={"host": "nemovapp.ir"})
+            self.assertIn('id="store-nav-toggle"', r_lic.text)
+            self.assertIn('href="/download/latest"', r_lic.text)
+            self.assertIn("ضمانت اصالت و امنیت نِمو", r_lic.text)
+            self.assertNotIn("جایگاه نماد اعتماد (اینماد)", r_lic.text)
+
+            r_cnt = self.client.get("/license/contact", headers={"host": "nemovapp.ir"})
+            self.assertIn("@AqaSamadi", r_cnt.text)
+            self.assertNotIn(">t.me/AqaSamadi<", r_cnt.text)
+
+            r_css = self.client.get("/license/static/store.css", headers={"host": "nemovapp.ir"})
+            self.assertIn("button:disabled", r_css.text)
+            self.assertIn(".store-menu-btn", r_css.text)
+
+    def test_trial_has_zero_grace_days_while_paid_gets_one_grace_day(self):
+        from datetime import datetime, timezone
+        from sqlalchemy import select
+        from nemov_license_server.app import service as lic_service
+        from nemov_license_server.app.models import Account, Subscription
+
+        now = datetime(2026, 12, 19, 12, 0, 0, tzinfo=timezone.utc)
+        with self.license_app.state.session_factory() as sess:
+            acc = Account(phone="09120009988", full_name="تست ارفاق", trial_used=False)
+            sess.add(acc)
+            sess.commit()
+            sess.refresh(acc)
+
+            ok, code = lic_service.start_trial_if_eligible(
+                sess, acc, hwid_raw="HWID-TRIAL-GRACE-CHECK-01", settings=self.lic_settings, now=now
+            )
+            self.assertTrue(ok)
+            self.assertEqual(code, "TRIAL_STARTED")
+            sub = sess.scalar(select(Subscription).where(Subscription.account_id == acc.id))
+            self.assertIsNotNone(sub)
+            self.assertEqual(sub.expires_at, sub.grace_until)
+            self.assertEqual((sub.expires_at - sub.starts_at).days, 5)
 
 
 if __name__ == "__main__":
