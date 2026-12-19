@@ -508,7 +508,7 @@ def render_checkout_page(
     safe_period = selected_period if selected_period in valid_periods else "monthly"
     plans_json = json.dumps(plans, ensure_ascii=False).replace("</", "<\\/")
 
-    body = """
+    body = f"""
     <section class="container" style="padding:36px 20px;">
       <div style="margin-bottom:24px;">
         <h1 style="font-size:1.65rem;margin-bottom:6px;">تکمیل خرید و فعال‌سازی اشتراک نِمو</h1>
@@ -604,6 +604,16 @@ def render_checkout_page(
             </div>
           </div>
 
+          <label for="co-accept-terms" style="display:flex;align-items:flex-start;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);cursor:pointer;font-size:0.84rem;color:#cbd5e1;line-height:1.65;">
+            <input type="checkbox" id="co-accept-terms" style="margin-top:4px;width:18px;height:18px;accent-color:#e11d48;flex-shrink:0;cursor:pointer;" />
+            <span>
+              <a href="{bp}/terms" target="_blank" rel="noopener noreferrer" style="color:#fca5a5;text-decoration:underline;">قوانین و مقررات استفاده</a>
+              و
+              <a href="{bp}/refund" target="_blank" rel="noopener noreferrer" style="color:#fca5a5;text-decoration:underline;">سیاست بازگشت وجه</a>
+              نِمو را مطالعه کرده و می‌پذیرم.
+            </span>
+          </label>
+
           <button type="button" id="pay-btn" class="btn btn-primary btn-block" disabled>
             پرداخت آنلاین و فعال‌سازی آنی اشتراک
           </button>
@@ -628,8 +638,26 @@ def render_checkout_page(
 
       const planSel = document.getElementById('co-plan');
       const periodSel = document.getElementById('co-period');
+      const termsCb = document.getElementById('co-accept-terms');
+      let isAccountAuthed = false;
       planSel.value = {json.dumps(safe_plan)};
       periodSel.value = {json.dumps(safe_period)};
+
+      function syncPayButtonState() {{
+        const payBtn = document.getElementById('pay-btn');
+        const payHint = document.getElementById('pay-hint');
+        const termsOk = !!(termsCb && termsCb.checked);
+        payBtn.disabled = !(isAccountAuthed && termsOk);
+        if (!isAccountAuthed) {{
+          payHint.textContent = 'ابتدا با شماره موبایل خود وارد شوید تا دکمه پرداخت فعال شود.';
+          payHint.classList.remove('hidden');
+        }} else if (!termsOk) {{
+          payHint.textContent = 'برای فعال شدن دکمه پرداخت، تیک پذیرش قوانین و مقررات را بزنید.';
+          payHint.classList.remove('hidden');
+        }} else {{
+          payHint.classList.add('hidden');
+        }}
+      }}
 
       function showAlert(msg, type='info') {{
         const el = document.getElementById('checkout-alert');
@@ -653,31 +681,29 @@ def render_checkout_page(
         const tok = localStorage.getItem(TOKEN_KEY);
         const outBox = document.getElementById('auth-logged-out');
         const inBox = document.getElementById('auth-logged-in');
-        const payBtn = document.getElementById('pay-btn');
-        const payHint = document.getElementById('pay-hint');
         if (!tok) {{
+          isAccountAuthed = false;
           outBox.classList.remove('hidden');
           inBox.classList.add('hidden');
-          payBtn.disabled = true;
-          payHint.classList.remove('hidden');
+          syncPayButtonState();
           return;
         }}
         const res = await fetch(BASE_PATH + '/api/v1/account/me', {{ headers: {{ 'Authorization': 'Bearer ' + tok }} }});
         if (!res.ok) {{
           localStorage.removeItem(TOKEN_KEY);
+          isAccountAuthed = false;
           outBox.classList.remove('hidden');
           inBox.classList.add('hidden');
-          payBtn.disabled = true;
-          payHint.classList.remove('hidden');
+          syncPayButtonState();
           return;
         }}
         const data = await res.json();
         document.getElementById('logged-phone').textContent = toFaDigits(data.account.phone);
         document.getElementById('logged-sub-summary').textContent = 'وضعیت فعلی: ' + data.subscription.plan_title_fa + ' (' + toFaDigits(data.subscription.days_remaining) + ' روز باقیمانده)';
+        isAccountAuthed = true;
         outBox.classList.add('hidden');
         inBox.classList.remove('hidden');
-        payBtn.disabled = false;
-        payHint.classList.add('hidden');
+        syncPayButtonState();
       }}
 
       document.getElementById('send-otp-btn').onclick = async () => {{
@@ -717,6 +743,9 @@ def render_checkout_page(
       document.getElementById('pay-btn').onclick = async () => {{
         const tok = localStorage.getItem(TOKEN_KEY);
         if (!tok) return;
+        if (!(termsCb && termsCb.checked)) {{
+          return showAlert('لطفاً ابتدا تیک پذیرش قوانین و مقررات را بزنید.', 'error');
+        }}
         const btn = document.getElementById('pay-btn');
         btn.disabled = true;
         btn.textContent = 'در حال اتصال به درگاه زرین‌پال...';
@@ -727,13 +756,14 @@ def render_checkout_page(
         }});
         const data = await res.json();
         if (!res.ok) {{
-          btn.disabled = false;
           btn.textContent = 'پرداخت آنلاین و فعال‌سازی آنی اشتراک';
+          syncPayButtonState();
           return showAlert(data.detail || 'خطا در ایجاد تراکنش', 'error');
         }}
         window.location.href = data.payment_url;
       }};
 
+      if (termsCb) termsCb.onchange = syncPayButtonState;
       planSel.onchange = updateSummary;
       periodSel.onchange = updateSummary;
       updateSummary();

@@ -246,6 +246,13 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
             self.assertIn("button:disabled", r_css.text)
             self.assertIn(".store-menu-btn", r_css.text)
 
+            r_co = self.client.get("/license/checkout", headers={"host": "nemovapp.ir"})
+            self.assertEqual(r_co.status_code, 200)
+            self.assertIn('id="co-accept-terms"', r_co.text)
+            self.assertIn('href="/license/terms"', r_co.text)
+            self.assertIn('href="/license/refund"', r_co.text)
+            self.assertIn("syncPayButtonState", r_co.text)
+
     def test_trial_has_zero_grace_days_while_paid_gets_one_grace_day(self):
         from datetime import datetime, timezone
         from sqlalchemy import select
