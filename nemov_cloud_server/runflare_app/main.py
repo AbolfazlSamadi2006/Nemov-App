@@ -327,6 +327,11 @@ def sitemap():
     return Response(content=body, media_type="application/xml")
 
 
+@app.get("/74354285.txt")
+def enamad_verification_file():
+    return Response(content="", media_type="text/plain", status_code=200)
+
+
 # ------------------------------------------------------------------
 # Authentication & Landing / Dashboard Pages
 # ------------------------------------------------------------------

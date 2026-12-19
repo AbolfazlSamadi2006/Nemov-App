@@ -110,6 +110,10 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertEqual(sitemap.status_code, 200)
         self.assertIn("https://nemovapp.ir/license", sitemap.text)
         self.assertIn("https://nemovapp.ir/about", sitemap.text)
+        self.assertIn('<meta name="enamad" content="74354285" />', r_home.text)
+
+        r_enamad_txt = self.client.get("/74354285.txt", headers={"host": "nemovapp.ir"})
+        self.assertEqual(r_enamad_txt.status_code, 200)
 
     def test_unified_license_path_serves_all_pages_static_and_api(self):
         with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
