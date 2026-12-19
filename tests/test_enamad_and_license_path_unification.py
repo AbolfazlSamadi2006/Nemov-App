@@ -226,10 +226,13 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertIn("ضمانت اصالت و امنیت نِمو", r_home.text)
         self.assertNotIn("جایگاه نماد اعتماد (اینماد)", r_home.text)
         self.assertNotIn("hero-widgets-grid { display: none", r_home.text)
+        self.assertNotIn("margin: -24px auto 34px;", r_home.text)
+        self.assertIn("z-index: 10050;", r_home.text)
 
         # 4. Storefront (/license) mobile hamburger, download CTA, @AqaSamadi, disabled button CSS
         with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
             r_lic = self.client.get("/license", headers={"host": "nemovapp.ir"})
+            self.assertIn('store.css?v=20261219-ux2', r_lic.text)
             self.assertIn('id="store-nav-toggle"', r_lic.text)
             self.assertIn('href="/download/latest"', r_lic.text)
             self.assertIn("ضمانت اصالت و امنیت نِمو", r_lic.text)

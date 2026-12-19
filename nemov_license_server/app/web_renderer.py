@@ -125,7 +125,7 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
-  <link rel="stylesheet" href="{bp}/static/store.css?v=20261210" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261219-ux2" />
 </head>
 <body>
   <header class="site-header">
