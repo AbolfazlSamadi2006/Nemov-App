@@ -34,13 +34,13 @@ def render_admin_login_page(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>کنسول اختصاصی مدیریت نِمو</title>
-  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
   <link rel="stylesheet" href="{bp}/static/store.css" />
 </head>
 <body style="display:flex;align-items:center;justify-content:center;padding:24px;">
   <div class="card" style="width:100%;max-width:440px;border-color:rgba(220,38,38,0.35);">
     <div style="text-align:center;margin-bottom:22px;">
-      <img src="{bp}/static/nemov_logo.png" alt="Nemov" style="width:56px;height:56px;margin-bottom:10px;" />
+      <img src="{bp}/static/nemov_logo.webp" alt="Nemov" style="width:56px;height:56px;margin-bottom:10px;" />
       <h1 style="font-size:1.35rem;margin-bottom:4px;">کنسول محرمانه مالک سامانه نِمو</h1>
       <p style="font-size:0.84rem;color:#94a3b8;">دسترسی فقط برای ابوالفضل صمدی</p>
     </div>
@@ -89,7 +89,7 @@ def render_admin_dashboard_page(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>کنسول مدیریت مالک | نِمو</title>
-  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
   <link rel="stylesheet" href="{bp}/static/store.css" />
   <style>
     .kpi-grid {{
@@ -132,7 +132,7 @@ def render_admin_dashboard_page(
   <header class="site-header">
     <div class="container header-inner">
       <div class="brand">
-        <img src="{bp}/static/nemov_logo.png" alt="Nemov" />
+        <img src="{bp}/static/nemov_logo.webp" alt="Nemov" />
         <div>
           <div class="brand-title">کنسول مخفی مدیریت لایسنس نِمو</div>
           <div class="brand-sub">کنترل زنده تعرفه‌ها، اشتراک‌ها، دستگاه‌ها و تراکنش‌ها</div>

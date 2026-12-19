@@ -124,14 +124,14 @@ def render_layout(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
-  <link rel="icon" type="image/png" href="{bp}/static/nemov_logo.png" />
+  <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
   <link rel="stylesheet" href="{bp}/static/store.css?v=20261210" />
 </head>
 <body>
   <header class="site-header">
     <div class="container header-inner">
       <a href="{home_href}" class="brand">
-        <img src="{bp}/static/nemov_logo.png" alt="لوگوی نرم‌افزار نِمو" />
+        <img src="{bp}/static/nemov_logo.webp" alt="لوگوی نرم‌افزار نِمو" />
         <div>
           <div class="brand-title">سامانه لایسنس و اشتراک نِمو</div>
           <div class="brand-sub">نرم‌افزار تخصصی مدیریت ورزشی و مربیگری</div>
@@ -166,7 +166,7 @@ def render_layout(
       <div class="footer-grid">
         <div>
           <div class="brand" style="margin-bottom:12px;">
-            <img src="{bp}/static/nemov_logo.png" alt="نِمو" />
+            <img src="{bp}/static/nemov_logo.webp" alt="نِمو" />
             <div>
               <div class="brand-title">نِمو • Nemov</div>
               <div class="brand-sub">توسعه‌یافته توسط مهندس ابوالفضل صمدی کوچکسرائی</div>

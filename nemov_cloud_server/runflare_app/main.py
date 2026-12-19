@@ -203,6 +203,16 @@ def serve_nemov_logo():
     )
 
 
+@app.get("/images/nemov_logo.webp")
+@app.get("/nemov_logo.webp")
+def serve_nemov_logo_webp():
+    return FileResponse(
+        ASSETS_DIR / "nemov_logo.webp",
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 @app.get("/images/yalda_logo.jpg")
 @app.get("/yalda_logo.jpg")
 @app.get("/logo.jpg")

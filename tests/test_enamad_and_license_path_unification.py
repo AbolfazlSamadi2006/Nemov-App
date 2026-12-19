@@ -83,7 +83,12 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertIn("support@nemovapp.ir", r_home.text)
         self.assertNotIn("a.samadi2006@gmail.com", r_home.text)
         self.assertNotIn(FORBIDDEN_STREET, r_home.text)
-        self.assertIn('href="/license/checkout', r_home.text)
+        self.assertIn('href="/license/checkout?plan=bronze', r_home.text)
+        self.assertIn('href="/license/checkout?plan=silver', r_home.text)
+        self.assertIn('href="/license/checkout?plan=gold', r_home.text)
+        self.assertIn('href="/license" class="btn-primary"', r_home.text)
+        self.assertIn('href="/license" class="footer-cta-ghost"', r_home.text)
+        self.assertNotIn('href="/license/checkout"', r_home.text)
         self.assertIn('href="/license/dashboard"', r_home.text)
         self.assertIn('href="/about"', r_home.text)
         self.assertNotIn("https://license.nemovapp.ir/checkout", r_home.text)
@@ -93,7 +98,8 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
             self.assertEqual(resp.status_code, 200, f"Failed {path}")
             self.assertNotIn(FORBIDDEN_STREET, resp.text)
             self.assertIn('href="/about"', resp.text)
-            self.assertIn('href="/license/checkout"', resp.text)
+            self.assertIn('href="/license"', resp.text)
+            self.assertNotIn('href="/license/checkout"', resp.text)
             if path in ("/about", "/contact"):
                 self.assertIn(EXPECTED_ADDRESS, resp.text)
                 self.assertIn(EXPECTED_POSTAL_FA, resp.text)
@@ -121,9 +127,16 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
                 "/license/health",
                 "/license/api/v1/plans",
                 "/license/static/store.css",
+                "/license/static/Vazirmatn-Regular.ttf",
+                "/license/static/Vazirmatn-Bold.ttf",
             ):
                 resp = self.client.get(path, headers={"host": "nemovapp.ir"})
                 self.assertEqual(resp.status_code, 200, f"Failed {path}")
+
+            r_css = self.client.get("/license/static/store.css", headers={"host": "nemovapp.ir"})
+            self.assertIn("./Vazirmatn-Regular.ttf", r_css.text)
+            self.assertIn("./Vazirmatn-Bold.ttf", r_css.text)
+            self.assertNotIn("/static/Vazirmatn-", r_css.text)
 
             r_plans = self.client.get("/license", headers={"host": "nemovapp.ir"})
             self.assertIn('href="/license/static/store.css', r_plans.text)
@@ -163,6 +176,28 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertEqual(self.lic_settings.support_address, EXPECTED_ADDRESS)
         self.assertEqual(self.lic_settings.support_postal_code, "4765935158")
         self.assertNotIn(FORBIDDEN_STREET, self.lic_settings.support_address)
+
+    def test_webp_logo_routes_sizes_and_html_references(self):
+        r_webp = self.client.get("/images/nemov_logo.webp", headers={"host": "nemovapp.ir"})
+        self.assertEqual(r_webp.status_code, 200)
+        self.assertEqual(r_webp.headers.get("content-type"), "image/webp")
+        self.assertTrue(r_webp.content.startswith(b"RIFF") and b"WEBP" in r_webp.content[:16])
+        self.assertLess(len(r_webp.content), 60_000)
+
+        with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
+            r_lic_webp = self.client.get("/license/static/nemov_logo.webp", headers={"host": "nemovapp.ir"})
+            self.assertEqual(r_lic_webp.status_code, 200)
+            self.assertEqual(r_lic_webp.headers.get("content-type"), "image/webp")
+            r_lic_html = self.client.get("/license", headers={"host": "nemovapp.ir"})
+            self.assertIn("/license/static/nemov_logo.webp", r_lic_html.text)
+
+        r_home = self.client.get("/", headers={"host": "nemovapp.ir"})
+        self.assertIn('href="/images/nemov_logo.webp"', r_home.text)
+        self.assertIn('src="/images/nemov_logo.webp"', r_home.text)
+        self.assertIn('content="https://nemovapp.ir/images/nemov_logo.png"', r_home.text)
+
+        r_about = self.client.get("/about", headers={"host": "nemovapp.ir"})
+        self.assertIn("/images/nemov_logo.webp", r_about.text)
 
 
 if __name__ == "__main__":
