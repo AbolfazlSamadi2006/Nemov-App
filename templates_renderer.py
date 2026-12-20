@@ -628,12 +628,12 @@ def _render_enamad_seal_html() -> str:
         eid = escape_html(enamad_id)
         ecode = escape_html(enamad_code)
         return (
-            f'<a referrerpolicy="origin" target="_blank" rel="noopener noreferrer" '
+            f'<a referrerpolicy="origin" target="_blank" '
             f'href="https://trustseal.enamad.ir/?id={eid}&amp;Code={ecode}" '
             f'class="enamad-seal-card" title="نماد اعتماد الکترونیکی">'
             f'<img referrerpolicy="origin" loading="lazy" decoding="async" '
             f'src="https://trustseal.enamad.ir/logo.aspx?id={eid}&amp;Code={ecode}" '
-            f'alt="نماد اعتماد الکترونیکی اینماد" id="{ecode}" />'
+            f'alt="نماد اعتماد الکترونیکی اینماد" style="cursor:pointer" code="{ecode}" />'
             f"</a>"
         )
     return (
