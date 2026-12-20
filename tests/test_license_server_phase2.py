@@ -157,6 +157,8 @@ class LicenseServerPhase2Test(unittest.TestCase):
             self.assertIn("https://trustseal.enamad.ir/?id=654321&amp;Code=NEMOVSEAL", html_body)
             self.assertIn('referrerpolicy="origin"', html_body)
             self.assertIn('loading="lazy" decoding="async"', html_body)
+            self.assertIn('code="NEMOVSEAL"', html_body)
+            self.assertNotIn('rel="noopener noreferrer" href="https://trustseal.enamad.ir', html_body)
         finally:
             app2.state.engine.dispose()
 

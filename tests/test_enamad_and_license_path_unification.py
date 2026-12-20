@@ -115,6 +115,26 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         r_enamad_txt = self.client.get("/74354285.txt", headers={"host": "nemovapp.ir"})
         self.assertEqual(r_enamad_txt.status_code, 200)
 
+        with patch.dict(
+            os.environ,
+            {
+                "ENAMAD_ID": "8993287",
+                "ENAMAD_CODE": "sPdCfAINNbRU0P2yhJDYGW0az6I8OW03",
+            },
+        ):
+            r_seal = self.client.get("/", headers={"host": "nemovapp.ir"})
+            self.assertEqual(r_seal.status_code, 200)
+            self.assertIn(
+                "https://trustseal.enamad.ir/?id=8993287&amp;Code=sPdCfAINNbRU0P2yhJDYGW0az6I8OW03",
+                r_seal.text,
+            )
+            self.assertIn('code="sPdCfAINNbRU0P2yhJDYGW0az6I8OW03"', r_seal.text)
+            self.assertIn('referrerpolicy="origin"', r_seal.text)
+            self.assertNotIn(
+                'rel="noopener noreferrer" href="https://trustseal.enamad.ir',
+                r_seal.text,
+            )
+
     def test_unified_license_path_serves_all_pages_static_and_api(self):
         with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
             for path in (
