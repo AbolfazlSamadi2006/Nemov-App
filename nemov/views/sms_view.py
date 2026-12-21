@@ -38,11 +38,12 @@ class SmsSendBatchThread(QThread):
     progress_signal = pyqtSignal(int, int, str) # current, total, member_name
     finished_signal = pyqtSignal(int, int, int) # success_count, fail_count, final_balance
 
-    def __init__(self, recipients, template_id, parameters_builder, message_text, message_type):
+    def __init__(self, recipients, template_id, parameters_builder, message_text, message_type, message_builder=None):
         super().__init__()
-        self.recipients = recipients # list of dict: { phone, name }
+        self.recipients = recipients # list of dict: { phone, name, expire_shamsi }
         self.template_id = template_id
         self.parameters_builder = parameters_builder
+        self.message_builder = message_builder
         self.message_text = message_text
         self.message_type = message_type
 
@@ -55,14 +56,19 @@ class SmsSendBatchThread(QThread):
         for idx, rec in enumerate(self.recipients):
             p_phone = rec.get("phone", "")
             p_name = rec.get("name", "ورزشکار")
-            params = self.parameters_builder(p_name) if self.parameters_builder else []
+            params = self.parameters_builder(rec) if callable(self.parameters_builder) else []
+            msg_body = (
+                self.message_builder(rec)
+                if callable(self.message_builder)
+                else self.message_text.replace("#NAME#", p_name)
+            )
 
             self.progress_signal.emit(idx + 1, total, p_name)
             ok, msg, rem = SmsService.send_single_sms(
                 recipient_phone=p_phone,
                 template_id=self.template_id,
                 parameters=params,
-                message_text=self.message_text.replace("#NAME#", p_name),
+                message_text=msg_body,
                 member_name=p_name,
                 message_type=self.message_type
             )
@@ -440,14 +446,16 @@ class SmsView(QWidget):
         for cb in getattr(self, "_chip_buttons", []):
             cb.setStyleSheet(chip_btn_qss)
 
-        for attr in ("lbl_dyn_date", "lbl_dyn_reason", "lbl_h_days", "lbl_h_note"):
+        for attr in ("lbl_dyn_date", "lbl_dyn_reason", "lbl_h_days", "lbl_h_note", "lbl_tui_date"):
             lbl = getattr(self, attr, None)
             if lbl is not None:
                 lbl.setStyleSheet(f"font-size: 11px; font-weight: bold; color: {pal.text_secondary}; background: transparent;")
-        for attr in ("lbl_hol_chips", "lbl_hc"):
+        for attr in ("lbl_hol_chips", "lbl_hc", "lbl_tui_hint"):
             lbl = getattr(self, attr, None)
             if lbl is not None:
                 lbl.setStyleSheet(f"font-size: 11px; color: {pal.text_muted}; background: transparent;")
+        if hasattr(self, "lbl_personal_info"):
+            self.lbl_personal_info.setStyleSheet(f"font-size: 12px; color: {pal.text_secondary}; line-height: 1.5; background: transparent;")
         if hasattr(self, "lbl_h_women"):
             w_col = "#F472B6" if pal.is_dark else "#BE185D"
             self.lbl_h_women.setStyleSheet(f"font-size: 11px; font-weight: bold; color: {w_col}; background: transparent;")
@@ -649,6 +657,7 @@ class SmsView(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.refresh_branding()
         QTimer.singleShot(0, self._adjust_responsive_phone_size)
 
     def resizeEvent(self, event):
@@ -768,6 +777,7 @@ class SmsView(QWidget):
         self.setup_broadcast_tab()
         self.setup_automated_tab()
         self.setup_history_tab()
+        self.refresh_branding()
 
         self.tabs.addTab(self.tab_broadcast, "🚀  ارسال پیامک جدید و تعطیلی باشگاه")
         self.tabs.addTab(self.tab_automated, "⚙️  تنظیمات ارسال خودکار (خوش‌آمدگویی، تولد و شهریه)")
@@ -796,6 +806,9 @@ class SmsView(QWidget):
         self.combo_templates = QComboBox()
         self.combo_templates.addItem("🏖️  اعلام تعطیلی باشگاه (الگوی تاییدشده ۱۴۶۸۷۷)", "holiday")
         self.combo_templates.addItem("⏰  تغییر ساعت و سانس‌های باشگاه (الگوی تاییدشده ۳۸۵۰۰۳)", "hours")
+        self.combo_templates.addItem("🚨  یادآوری سررسید دوره عضویت / شهریه (الگوی تاییدشده ۱۸۳۳۴۴)", "tuition")
+        self.combo_templates.addItem("🤝  خوش‌آمدگویی و تایید ثبت‌نام (الگوی تاییدشده ۶۷۶۷۰۰)", "welcome")
+        self.combo_templates.addItem("🎂  تبریک سالروز تولد ورزشکار (الگوی تاییدشده ۸۷۵۱۷۲)", "birthday")
         self.combo_templates.currentIndexChanged.connect(self.on_template_changed)
         tpl_row.addWidget(self.lbl_tpl)
         tpl_row.addWidget(self.combo_templates, 1)
@@ -990,6 +1003,41 @@ class SmsView(QWidget):
         l_hours.addLayout(hours_chips_row)
         self.dyn_layout.addWidget(self.panel_hours)
 
+        # ---------------------------------------------------------------------
+        # Panel 3: Tuition Reminder (Template ID: 183344)
+        # ---------------------------------------------------------------------
+        self.panel_tuition = QWidget()
+        self.panel_tuition.setObjectName("sms_panel_tuition")
+        self.panel_tuition.setStyleSheet("QWidget#sms_panel_tuition { background: transparent; }")
+        l_tui = QVBoxLayout(self.panel_tuition)
+        l_tui.setContentsMargins(0, 0, 0, 0)
+        l_tui.setSpacing(6)
+
+        self.lbl_tui_date = QLabel("📅 تاریخ سررسید دوره (اختیاری):")
+        self.input_tuition_date = QLineEdit()
+        self.input_tuition_date.setPlaceholderText("خالی بگذارید تا تاریخ انقضای واقعی هر ورزشکار خودکار درج شود (مثلاً ۱۴۰۵/۱۰/۲۰)")
+        self.input_tuition_date.textChanged.connect(self.update_preview)
+        self.lbl_tui_hint = QLabel("نام هر ورزشکار و تاریخ انقضای ثبت‌شده او همراه با نام باشگاه شما (از بخش برندینگ) به‌صورت خودکار در پیامک قرار می‌گیرد.")
+        self.lbl_tui_hint.setWordWrap(True)
+        l_tui.addWidget(self.lbl_tui_date)
+        l_tui.addWidget(self.input_tuition_date)
+        l_tui.addWidget(self.lbl_tui_hint)
+        self.dyn_layout.addWidget(self.panel_tuition)
+
+        # ---------------------------------------------------------------------
+        # Panel 4: Welcome & Birthday Personal Templates (676700 / 875172)
+        # ---------------------------------------------------------------------
+        self.panel_personal_info = QWidget()
+        self.panel_personal_info.setObjectName("sms_panel_personal")
+        self.panel_personal_info.setStyleSheet("QWidget#sms_panel_personal { background: transparent; }")
+        l_pers = QVBoxLayout(self.panel_personal_info)
+        l_pers.setContentsMargins(0, 0, 0, 0)
+        l_pers.setSpacing(4)
+        self.lbl_personal_info = QLabel("")
+        self.lbl_personal_info.setWordWrap(True)
+        l_pers.addWidget(self.lbl_personal_info)
+        self.dyn_layout.addWidget(self.panel_personal_info)
+
         right_panel.addWidget(self.dynamic_frame)
 
         # 3. Recipients Selector
@@ -1079,7 +1127,7 @@ class SmsView(QWidget):
         mock_layout.addWidget(self.phone_notch, alignment=Qt.AlignmentFlag.AlignCenter)
 
         # Phone Header
-        self.phone_hdr = QLabel(f"پیامک از: {config.APP_NAME}")
+        self.phone_hdr = QLabel(f"پیامک از: {SmsService.get_gym_name()}")
         self.phone_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mock_layout.addWidget(self.phone_hdr)
 
@@ -1179,10 +1227,10 @@ class SmsView(QWidget):
         lbl_tag_w = QLabel("📋 متن الگوی خدماتی ثبت‌شده در سامانه (شناسه ۶۷۶۷۰۰):")
         self._auto_tag_labels.append(lbl_tag_w)
         l_tpl_w.addWidget(lbl_tag_w)
-        lbl_wel_tpl = QLabel(f"ورزشکار گرامی #NAME#، ثبت‌نام شما در باشگاه {config.APP_NAME} با موفقیت انجام شد. از همراهی شما سپاسگزاریم")
-        lbl_wel_tpl.setWordWrap(True)
-        self._auto_tpl_labels.append(lbl_wel_tpl)
-        l_tpl_w.addWidget(lbl_wel_tpl)
+        self.lbl_wel_tpl = QLabel(f"ورزشکار گرامی #NAME#، ثبت‌نام شما در باشگاه {SmsService.get_gym_name()} با موفقیت انجام شد. از همراهی شما سپاسگزاریم")
+        self.lbl_wel_tpl.setWordWrap(True)
+        self._auto_tpl_labels.append(self.lbl_wel_tpl)
+        l_tpl_w.addWidget(self.lbl_wel_tpl)
         l_wel.addWidget(tpl_box_wel)
         layout.addWidget(card_welcome)
 
@@ -1209,10 +1257,10 @@ class SmsView(QWidget):
         lbl_tag_b = QLabel("📋 متن الگوی خدماتی ثبت‌شده در سامانه (شناسه ۸۷۵۱۷۲):")
         self._auto_tag_labels.append(lbl_tag_b)
         l_tpl_b.addWidget(lbl_tag_b)
-        lbl_bday_tpl = QLabel(f"ورزشکار گرامی #NAME#، زادروزتان خجسته باد! با آرزوی تندرستی، باشگاه ورزشی {config.APP_NAME}")
-        lbl_bday_tpl.setWordWrap(True)
-        self._auto_tpl_labels.append(lbl_bday_tpl)
-        l_tpl_b.addWidget(lbl_bday_tpl)
+        self.lbl_bday_tpl = QLabel(f"ورزشکار گرامی #NAME#، زادروزتان خجسته باد! با آرزوی تندرستی، باشگاه ورزشی {SmsService.get_gym_name()}")
+        self.lbl_bday_tpl.setWordWrap(True)
+        self._auto_tpl_labels.append(self.lbl_bday_tpl)
+        l_tpl_b.addWidget(self.lbl_bday_tpl)
         l_bday.addWidget(tpl_box_bday)
         layout.addWidget(card_bday)
 
@@ -1256,10 +1304,10 @@ class SmsView(QWidget):
         lbl_tag_t = QLabel("📋 متن الگوی خدماتی ثبت‌شده در سامانه (شناسه ۱۸۳۳۴۴):")
         self._auto_tag_labels.append(lbl_tag_t)
         l_tpl_t.addWidget(lbl_tag_t)
-        lbl_tui_tpl = QLabel(f"ورزشکار گرامی #NAME#، اعتبار دوره عضویت شما در تاریخ #DATE# به پایان می‌رسد. جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه {config.APP_NAME}")
-        lbl_tui_tpl.setWordWrap(True)
-        self._auto_tpl_labels.append(lbl_tui_tpl)
-        l_tpl_t.addWidget(lbl_tui_tpl)
+        self.lbl_tui_tpl = QLabel(f"ورزشکار گرامی #NAME#، اعتبار دوره عضویت شما در تاریخ #DATE# به پایان می‌رسد. جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه {SmsService.get_gym_name()}")
+        self.lbl_tui_tpl.setWordWrap(True)
+        self._auto_tpl_labels.append(self.lbl_tui_tpl)
+        l_tpl_t.addWidget(self.lbl_tui_tpl)
         l_tuition.addWidget(tpl_box_tuition)
         layout.addWidget(card_tuition)
 
@@ -1382,22 +1430,82 @@ class SmsView(QWidget):
         self.combo_hours_men.setCurrentText(men)
         self.input_hours_note.setText(note)
 
+    def refresh_branding(self):
+        """Refreshes active club branding name across all SMS previews and template cards."""
+        gym_name = SmsService.get_gym_name()
+        if hasattr(self, "phone_hdr"):
+            self.phone_hdr.setText(f"پیامک از: {gym_name}")
+        if hasattr(self, "lbl_wel_tpl"):
+            self.lbl_wel_tpl.setText(
+                f"ورزشکار گرامی #NAME#، ثبت‌نام شما در باشگاه {gym_name} با موفقیت انجام شد. از همراهی شما سپاسگزاریم"
+            )
+        if hasattr(self, "lbl_bday_tpl"):
+            self.lbl_bday_tpl.setText(
+                f"ورزشکار گرامی #NAME#، زادروزتان خجسته باد! با آرزوی تندرستی، باشگاه ورزشی {gym_name}"
+            )
+        if hasattr(self, "lbl_tui_tpl"):
+            self.lbl_tui_tpl.setText(
+                f"ورزشکار گرامی #NAME#، اعتبار دوره عضویت شما در تاریخ #DATE# به پایان می‌رسد. جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه {gym_name}"
+            )
+        if hasattr(self, "lbl_tui_hint"):
+            self.lbl_tui_hint.setText(
+                f"نام هر ورزشکار و تاریخ انقضای ثبت‌شده او همراه با نام باشگاه شما («{gym_name}») به‌صورت خودکار در پیامک قرار می‌گیرد."
+            )
+        if hasattr(self, "lbl_personal_info"):
+            self.lbl_personal_info.setText(
+                f"نام هر ورزشکار انتخاب‌شده و نام باشگاه شما («{gym_name}») به‌صورت خودکار در الگوی تاییدشده سامانه پیامکی جایگذاری می‌شود."
+            )
+        if hasattr(self, "lbl_preview_msg"):
+            self.update_preview()
+
     def on_template_changed(self, idx):
         tpl_key = self.combo_templates.currentData()
 
         self.panel_holiday.setVisible(tpl_key == "holiday")
         self.panel_hours.setVisible(tpl_key == "hours")
+        if hasattr(self, "panel_tuition"):
+            self.panel_tuition.setVisible(tpl_key == "tuition")
+        if hasattr(self, "panel_personal_info"):
+            self.panel_personal_info.setVisible(tpl_key in ("welcome", "birthday"))
+
+        # Guard against accidental mass-blasts when switching to personal/auto templates
+        if tpl_key in ("tuition", "welcome", "birthday") and hasattr(self, "table_members"):
+            if hasattr(self, "rb_custom") and not self.rb_custom.isChecked() and self.table_members.rowCount() > 0:
+                self.deselect_all_members()
+                return
 
         self.update_preview()
 
     def update_preview(self):
+        if not hasattr(self, "lbl_preview_msg"):
+            return
         tpl_key = self.combo_templates.currentData()
-        gym_name = config.APP_NAME
+        gym_name = SmsService.get_gym_name()
+        if hasattr(self, "phone_hdr"):
+            self.phone_hdr.setText(f"پیامک از: {gym_name}")
+
+        selected = self.get_selected_recipients() if hasattr(self, "table_members") else []
+        sample_name = selected[0]["name"] if selected else "نام ورزشکار"
+        sample_expire = (selected[0].get("expire_shamsi") if selected else "") or get_today_shamsi()
 
         if tpl_key == "holiday":
             d_val = self.input_dyn_date.text().strip() or "فردا"
             r_val = self.input_dyn_reason.text().strip() or "تعطیلات رسمی"
             msg = f"ورزشکار محترم باشگاه {gym_name}، به اطلاع می‌رساند باشگاه در تاریخ {d_val} به علت {r_val} تعطیل می‌باشد."
+        elif tpl_key == "tuition":
+            custom_date = self.input_tuition_date.text().strip() if hasattr(self, "input_tuition_date") else ""
+            d_val = custom_date or sample_expire
+            msg = (
+                f"ورزشکار گرامی {sample_name}، اعتبار دوره عضویت شما در تاریخ {d_val} به پایان می‌رسد. "
+                f"جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه {gym_name}"
+            )
+        elif tpl_key == "welcome":
+            msg = (
+                f"ورزشکار گرامی {sample_name}، ثبت‌نام شما در باشگاه {gym_name} با موفقیت انجام شد. "
+                f"از همراهی شما سپاسگزاریم"
+            )
+        elif tpl_key == "birthday":
+            msg = f"ورزشکار گرامی {sample_name}، زادروزتان خجسته باد! با آرزوی تندرستی، باشگاه ورزشی {gym_name}"
         else: # hours
             days_val = self.combo_hours_days.currentText().strip() or "شنبه تا پنجشنبه"
             women_val = self.combo_hours_women.currentText().strip() or "۸ الی ۱۲ و ۱۵ الی ۱۹"
@@ -1451,6 +1559,7 @@ class SmsView(QWidget):
             self.table_members.setCellWidget(row, 0, chk_w)
 
             name_item = QTableWidgetItem(m.full_name or "-")
+            name_item.setData(Qt.ItemDataRole.UserRole, m.membership_expire_shamsi or "")
             name_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
             self.table_members.setItem(row, 1, name_item)
 
@@ -1523,7 +1632,12 @@ class SmsView(QWidget):
                 if chk and chk.isChecked():
                     selected_count += 1
 
-        if selected_count > 0:
+        if selected_count == 1:
+            self.lbl_selection_summary.setText("۱ نفر")
+            self.lbl_selection_summary.setVisible(True)
+            self.btn_send_broadcast.setText("🚀  ارسال پیامک به ۱ ورزشکار")
+            self.btn_send_broadcast.setEnabled(True)
+        elif selected_count > 1:
             self.lbl_selection_summary.setText(f"{selected_count} نفر")
             self.lbl_selection_summary.setVisible(True)
             self.btn_send_broadcast.setText(f"🚀  ارسال پیامک گروهی به {selected_count} ورزشکار")
@@ -1531,8 +1645,9 @@ class SmsView(QWidget):
         else:
             self.lbl_selection_summary.setText("")
             self.lbl_selection_summary.setVisible(False)
-            self.btn_send_broadcast.setText("🚀  ارسال پیامک گروهی")
+            self.btn_send_broadcast.setText("🚀  ارسال پیامک")
             self.btn_send_broadcast.setEnabled(False)
+        self.update_preview()
 
     def search_members_table(self, query):
         q = query.strip().lower()
@@ -1559,7 +1674,8 @@ class SmsView(QWidget):
                 if name_it and phone_it and phone_it.text().strip():
                     recipients.append({
                         "name": name_it.text().strip(),
-                        "phone": phone_it.text().strip()
+                        "phone": phone_it.text().strip(),
+                        "expire_shamsi": str(name_it.data(Qt.ItemDataRole.UserRole) or "").strip(),
                     })
         return recipients
 
@@ -1594,28 +1710,74 @@ class SmsView(QWidget):
         tpl_key = self.combo_templates.currentData()
         tpl_info = DEFAULT_SMS_TEMPLATES.get(tpl_key, DEFAULT_SMS_TEMPLATES.get("holiday", {}))
         template_id = tpl_info.get("template_id")
-        gym_name = config.APP_NAME
+        gym_name = SmsService.get_gym_name()
+        today_shamsi = get_today_shamsi()
+        custom_tui_date = self.input_tuition_date.text().strip() if hasattr(self, "input_tuition_date") else ""
 
         # Parameter builder for verify endpoint
-        def build_params(member_name):
+        def build_params(rec):
+            m_name = rec.get("name", "ورزشکار") if isinstance(rec, dict) else str(rec)
+            m_exp = (rec.get("expire_shamsi", "") if isinstance(rec, dict) else "") or today_shamsi
             if tpl_key == "holiday":
                 return [
                     {"name": "GYM", "value": gym_name},
                     {"name": "DATE", "value": self.input_dyn_date.text().strip() or "فردا"},
                     {"name": "REASON", "value": self.input_dyn_reason.text().strip() or "تعطیلات رسمی"}
                 ]
-            else: # hours
-                days_val = self.combo_hours_days.currentText().strip() or "شنبه تا پنجشنبه"
-                women_val = self.combo_hours_women.currentText().strip() or "۸ الی ۱۲ و ۱۵ الی ۱۹"
-                men_val = self.combo_hours_men.currentText().strip() or "۱۲ الی ۱۵ و ۱۹ الی ۲۳"
-                note_val = self.input_hours_note.text().strip() or "-"
+            if tpl_key == "tuition":
                 return [
+                    {"name": "NAME", "value": m_name},
+                    {"name": "DATE", "value": custom_tui_date or m_exp},
                     {"name": "GYM", "value": gym_name},
-                    {"name": "DAYS", "value": days_val},
-                    {"name": "WOMEN", "value": women_val},
-                    {"name": "MEN", "value": men_val},
-                    {"name": "NOTE", "value": note_val}
                 ]
+            if tpl_key in ("welcome", "birthday"):
+                return [
+                    {"name": "NAME", "value": m_name},
+                    {"name": "GYM", "value": gym_name},
+                ]
+            # hours
+            days_val = self.combo_hours_days.currentText().strip() or "شنبه تا پنجشنبه"
+            women_val = self.combo_hours_women.currentText().strip() or "۸ الی ۱۲ و ۱۵ الی ۱۹"
+            men_val = self.combo_hours_men.currentText().strip() or "۱۲ الی ۱۵ و ۱۹ الی ۲۳"
+            note_val = self.input_hours_note.text().strip() or "-"
+            return [
+                {"name": "GYM", "value": gym_name},
+                {"name": "DAYS", "value": days_val},
+                {"name": "WOMEN", "value": women_val},
+                {"name": "MEN", "value": men_val},
+                {"name": "NOTE", "value": note_val}
+            ]
+
+        def build_message(rec):
+            m_name = rec.get("name", "ورزشکار") if isinstance(rec, dict) else str(rec)
+            m_exp = (rec.get("expire_shamsi", "") if isinstance(rec, dict) else "") or today_shamsi
+            if tpl_key == "holiday":
+                d_val = self.input_dyn_date.text().strip() or "فردا"
+                r_val = self.input_dyn_reason.text().strip() or "تعطیلات رسمی"
+                return f"ورزشکار محترم باشگاه {gym_name}، به اطلاع می‌رساند باشگاه در تاریخ {d_val} به علت {r_val} تعطیل می‌باشد."
+            if tpl_key == "tuition":
+                return (
+                    f"ورزشکار گرامی {m_name}، اعتبار دوره عضویت شما در تاریخ {custom_tui_date or m_exp} به پایان می‌رسد. "
+                    f"جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه {gym_name}"
+                )
+            if tpl_key == "welcome":
+                return (
+                    f"ورزشکار گرامی {m_name}، ثبت‌نام شما در باشگاه {gym_name} با موفقیت انجام شد. "
+                    f"از همراهی شما سپاسگزاریم"
+                )
+            if tpl_key == "birthday":
+                return f"ورزشکار گرامی {m_name}، زادروزتان خجسته باد! با آرزوی تندرستی، باشگاه ورزشی {gym_name}"
+            days_val = self.combo_hours_days.currentText().strip() or "شنبه تا پنجشنبه"
+            women_val = self.combo_hours_women.currentText().strip() or "۸ الی ۱۲ و ۱۵ الی ۱۹"
+            men_val = self.combo_hours_men.currentText().strip() or "۱۲ الی ۱۵ و ۱۹ الی ۲۳"
+            note_val = self.input_hours_note.text().strip() or "-"
+            return (
+                f"ورزشکار محترم، زمان‌بندی جدید سانس‌های باشگاه ورزشی {gym_name}:\n"
+                f"روزها: {days_val}\n"
+                f"بانوان: {women_val}\n"
+                f"آقایان: {men_val}\n"
+                f"توضیحات: {note_val}"
+            )
 
         msg_text = self.lbl_preview_msg.text()
 
@@ -1630,7 +1792,8 @@ class SmsView(QWidget):
             template_id=template_id,
             parameters_builder=build_params,
             message_text=msg_text,
-            message_type=tpl_key
+            message_type=tpl_key,
+            message_builder=build_message,
         )
         self.send_thread.progress_signal.connect(self.on_send_progress)
         self.send_thread.finished_signal.connect(self.on_send_finished)

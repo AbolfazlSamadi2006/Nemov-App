@@ -244,8 +244,16 @@ class MainWindow(QMainWindow):
             self._view_backup.back_requested.connect(self.go_back)
             self._view_backup.notifications_changed_signal.connect(self.sidebar.refresh_notifications)
             self._view_backup.branding_changed_signal.connect(self.sidebar.refresh_branding)
+            self._view_backup.branding_changed_signal.connect(self._refresh_sms_branding_if_loaded)
             self.stack.addWidget(self._view_backup)
         return self._view_backup
+
+    def _refresh_sms_branding_if_loaded(self):
+        if self._view_sms is not None:
+            try:
+                self._view_sms.refresh_branding()
+            except Exception:
+                pass
 
     def _on_sidebar_notifications_marked_read(self):
         if hasattr(self, "update_banner") and self.update_banner:

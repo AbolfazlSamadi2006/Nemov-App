@@ -121,6 +121,34 @@ class SmsService:
         return name
 
     @classmethod
+    def get_gym_name(cls) -> str:
+        """
+        Returns the coach's configured club name from BrandingService for SMS templates,
+        stripping a redundant leading 'باشگاه ورزشی ' or 'باشگاه ' prefix when non-empty
+        text remains so templates like 'باشگاه #GYM#' never duplicate 'باشگاه باشگاه'.
+        Falls back to config.APP_NAME when unset or equal to the default app branding name.
+        """
+        import re
+
+        try:
+            from nemov.services.branding_service import BrandingService, DEFAULT_CLUB_NAME
+
+            info = BrandingService.get_club_info() or {}
+            raw = re.sub(r"\s+", " ", str(info.get("club_name") or "")).strip()
+            if not raw or raw in (DEFAULT_CLUB_NAME, "باشگاه", "باشگاه ورزشی"):
+                return config.APP_NAME
+
+            for prefix in ("باشگاه ورزشی ", "باشگاه "):
+                if raw.startswith(prefix):
+                    stripped = raw[len(prefix):].strip()
+                    if stripped:
+                        return stripped
+                    return config.APP_NAME
+            return raw
+        except Exception:
+            return config.APP_NAME
+
+    @classmethod
     def get_balance(cls, trainer_phone: str = None) -> Dict[str, Any]:
         """
         Fetches the current SMS balance and wallet status for the trainer.
@@ -131,7 +159,7 @@ class SmsService:
             return {"success": False, "remaining": 0, "detail": "شماره موبایل مربی یافت نشد."}
 
         trainer_name = cls.get_trainer_name()
-        gym_name = config.APP_NAME
+        gym_name = cls.get_gym_name()
         query = urllib.parse.urlencode({
             "phone": phone,
             "trainer_name": trainer_name,
@@ -283,11 +311,7 @@ class SmsService:
 
         gym_val = kwargs.get("gym") or kwargs.get("GYM")
         if not gym_val:
-            try:
-                from nemov.services.branding_service import BrandingService
-                gym_val = BrandingService.get_club_name()
-            except Exception:
-                gym_val = config.APP_NAME
+            gym_val = cls.get_gym_name()
         kwargs["gym"] = gym_val
 
         for k, v in kwargs.items():
@@ -324,7 +348,7 @@ class SmsService:
 
             trainer_phone = cls.get_trainer_phone()
             trainer_name = cls.get_trainer_name()
-            gym_name = config.APP_NAME
+            gym_name = cls.get_gym_name()
 
             sent_count = 0
             for item in upcoming:
@@ -394,7 +418,7 @@ class SmsService:
 
             trainer_phone = cls.get_trainer_phone()
             trainer_name = cls.get_trainer_name()
-            gym_name = config.APP_NAME
+            gym_name = cls.get_gym_name()
 
             sent_count = 0
             for item in upcoming:
@@ -458,7 +482,7 @@ class SmsService:
 
             trainer_phone = cls.get_trainer_phone()
             trainer_name = cls.get_trainer_name()
-            gym_name = config.APP_NAME
+            gym_name = cls.get_gym_name()
 
             params = [
                 {"name": "NAME", "value": member_name},
