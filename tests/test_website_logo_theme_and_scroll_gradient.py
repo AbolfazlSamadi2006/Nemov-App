@@ -84,6 +84,9 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
         self.assertIn(".billing-btn.active", html)
         self.assertIn(".plan-ribbon.ribbon-silver", html)
         self.assertIn(".developer-avatar-box", html)
+        self.assertNotIn("#19E99C, #B91C1C", html)
+        self.assertIn("border-color: #E4333C;", html)
+        self.assertIn(".cta-silver {\n            background: linear-gradient(135deg, #E4333C 0%, #C81E27 55%, #882129 100%);", html)
         self.assertIn("void wrap.offsetHeight;", html)  # FAQ animation preserved
 
     def test_02_store_css_matches_landing_pricing_and_scroll_orbs(self):
@@ -103,6 +106,9 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
             "background: linear-gradient(135deg, var(--ruby) 0%, var(--ruby-dark) 100%);",
             "background: linear-gradient(135deg, var(--ruby), var(--ruby-dark));",
             "border-color: rgba(228, 51, 60, 0.58);",
+            ".plan-card.plan-silver:hover",
+            "border-color: #e4333c;",
+            ".plan-card.plan-silver .btn-primary",
             "@media (max-width: 768px)",
             "@media (prefers-reduced-motion: reduce)",
         ):
@@ -118,7 +124,7 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
             res = self.client.get(route)
             self.assertEqual(res.status_code, 200, f"Route failed: {route}")
             body = res.text
-            self.assertIn("store.css?v=20261221-logo-theme1", body)
+            self.assertIn("store.css?v=20261221-logo-theme2", body)
             self.assertIn('class="nemov-ambient-bg"', body)
             self.assertIn('class="nemov-ambient-orb orb-emerald"', body)
             self.assertIn('class="nemov-ambient-orb orb-ruby"', body)
