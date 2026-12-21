@@ -261,6 +261,19 @@ class BackupView(QWidget):
         self._apply_progress_theme(pal)
         if hasattr(self, "lbl_backup_table_title"):
             self.lbl_backup_table_title.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {pal.text_primary}; background: transparent; border: none;")
+        if hasattr(self, "txt_phone"):
+            self.txt_phone.setStyleSheet(
+                f"QLineEdit {{ background-color: {pal.bg_surface}; color: {pal.text_primary}; "
+                f"border: 1px solid {pal.border_light}; border-radius: 6px; padding: 0 8px; "
+                f"font-weight: bold; }}"
+            )
+        if hasattr(self, "btn_change_phone"):
+            self.btn_change_phone.setStyleSheet(
+                f"QPushButton {{ background-color: {pal.primary}; color: #FFFFFF; "
+                f"border: none; border-radius: 6px; padding: 0 10px; "
+                f"font-size: 11.5px; font-weight: bold; }}"
+                f"QPushButton:hover {{ opacity: 0.92; }}"
+            )
         if hasattr(self, "btn_select_all_backups"):
             self.btn_select_all_backups.setStyleSheet(sec_btn_qss)
         if hasattr(self, "btn_delete_selected_backups"):
@@ -847,14 +860,28 @@ class BackupView(QWidget):
         # Phone & Birthdate
         self.txt_phone = QLineEdit()
         self.txt_phone.setFixedHeight(36)
-        self.txt_phone.setPlaceholderText("شماره همراه مربی")
+        self.txt_phone.setPlaceholderText("شماره همراه ثبت نشده")
         self.txt_phone.setMaxLength(11)
+        self.txt_phone.setReadOnly(True)
+        self.txt_phone.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.btn_change_phone = QPushButton("تغییر شماره")
+        self.btn_change_phone.setFixedHeight(36)
+        self.btn_change_phone.setFixedWidth(98)
+        self.btn_change_phone.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_change_phone.setToolTip("تغییر شماره همراه مربی با تایید پیامکی (OTP)")
+        self.btn_change_phone.clicked.connect(self.open_change_phone_dialog)
+
+        phone_box = QHBoxLayout()
+        phone_box.setSpacing(6)
+        phone_box.addWidget(self.txt_phone, 1)
+        phone_box.addWidget(self.btn_change_phone, 0)
 
         self.picker_birth_date = JalaliDatePicker(default_today=False)
         self.picker_birth_date.setFixedHeight(36)
 
         grid_prof.addWidget(QLabel("شماره همراه:"), 1, 1)
-        grid_prof.addWidget(self.txt_phone, 1, 2)
+        grid_prof.addLayout(phone_box, 1, 2)
         grid_prof.addWidget(QLabel("تاریخ تولد:"), 1, 3)
         grid_prof.addWidget(self.picker_birth_date, 1, 4)
 
@@ -2212,6 +2239,39 @@ class BackupView(QWidget):
             duration_seconds=5,
         )
 
+    def open_change_phone_dialog(self):
+        """Opens OTP verification modal to securely change the logged-in coach's phone number."""
+        u = CurrentUser.get()
+        if not u:
+            return
+        from nemov.views.components.change_phone_dialog import ChangePhoneDialog
+
+        dlg = ChangePhoneDialog(
+            current_phone=u.phone or "",
+            trainer_name=u.full_name or u.username or "مربی",
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.verified_phone:
+            try:
+                update_trainer_profile(
+                    user_id=u.id,
+                    first_name=u.first_name or "",
+                    last_name=u.last_name or "",
+                    phone=dlg.verified_phone,
+                    email=u.email,
+                    birth_date_shamsi=u.birth_date_shamsi or "",
+                    photo_path=u.photo_path,
+                    username=u.username,
+                )
+                self.load_all_data()
+                QMessageBox.information(
+                    self,
+                    "موفقیت",
+                    f"شماره موبایل مربی با موفقیت به {dlg.verified_phone} تغییر یافت.",
+                )
+            except Exception as e:
+                QMessageBox.critical(self, "خطا", f"خطا در ثبت شماره موبایل جدید: {str(e)}")
+
     def save_trainer_profile(self):
         u = CurrentUser.get()
         if not u:
@@ -2240,16 +2300,20 @@ class BackupView(QWidget):
                 self.txt_email.setFocus()
                 return
 
-        if phone:
-            phone_digits = "".join(filter(str.isdigit, phone.translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹', '0123456789'))))
-            if len(phone_digits) > 11:
-                QMessageBox.warning(
-                    self,
-                    "خطا در شماره تلفن",
-                    "شماره تماس نمی‌تواند بیشتر از ۱۱ رقم باشد."
-                )
-                self.txt_phone.setFocus()
-                return
+        from nemov.services.sms_service import SmsService
+
+        current_norm = SmsService.normalize_phone_number(u.phone or "")
+        entered_norm = SmsService.normalize_phone_number(phone)
+        if entered_norm != current_norm:
+            QMessageBox.warning(
+                self,
+                "نیاز به تایید پیامکی",
+                "برای تغییر شماره موبایل مربی، لطفاً از دکمه «تغییر شماره» استفاده کنید تا کد تایید پیامکی ارسال شود.",
+            )
+            self.txt_phone.setText(u.phone or "")
+            return
+
+        phone = u.phone or ""
 
         photo_to_save = self.selected_photo_path if self.selected_photo_path is not None else u.photo_path
         try:
