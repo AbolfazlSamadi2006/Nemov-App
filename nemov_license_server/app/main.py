@@ -18,6 +18,7 @@ from .database import build_engine, create_session_factory, init_db, seed_defaul
 from .models import Account
 from .sms_client import SmsIrClient, SmsSender
 from .zarinpal import ZarinpalClient, ZarinpalGateway
+from .zibal import ZibalClient
 
 
 class RequestOtpBody(BaseModel):
@@ -154,10 +155,18 @@ def create_app(
         dev_key_path=cfg.dev_key_path,
     )
     sms = sms_sender or SmsIrClient(api_key=cfg.sms_api_key, template_id=cfg.sms_otp_template_id)
-    gateway = zarinpal_gateway or ZarinpalClient(
-        merchant_id=cfg.zarinpal_merchant_id,
-        sandbox=cfg.zarinpal_sandbox,
-    )
+    if zarinpal_gateway is not None:
+        gateway = zarinpal_gateway
+    elif cfg.payment_gateway == "zarinpal":
+        gateway = ZarinpalClient(
+            merchant_id=cfg.zarinpal_merchant_id,
+            sandbox=cfg.zarinpal_sandbox,
+        )
+    else:
+        gateway = ZibalClient(
+            merchant_id=cfg.zibal_merchant_id,
+            sandbox=cfg.zibal_sandbox,
+        )
 
     app = FastAPI(
         title="Nemov License Server",
@@ -258,6 +267,7 @@ def create_app(
 
     @app.get("/api/v1/account/me")
     def api_account_me(account: Account = Depends(get_current_account), db: Session = Depends(get_db)):
+        service.reconcile_pending_payments(db, account, cfg, gateway)
         sub_state = service.compute_subscription_state(db, account, cfg)
         dev_info = service.list_account_devices(db, account, cfg)
         return {
@@ -290,6 +300,7 @@ def create_app(
         account: Account = Depends(get_current_account),
         db: Session = Depends(get_db),
     ):
+        service.reconcile_pending_payments(db, account, cfg, gateway)
         return service.activate_device(
             session=db,
             account=account,
@@ -307,6 +318,7 @@ def create_app(
         account: Account = Depends(get_current_account),
         db: Session = Depends(get_db),
     ):
+        service.reconcile_pending_payments(db, account, cfg, gateway)
         return service.license_heartbeat(
             session=db,
             account=account,
@@ -340,6 +352,7 @@ def create_app(
         account: Account = Depends(get_current_account),
         db: Session = Depends(get_db),
     ):
+        service.reconcile_pending_payments(db, account, cfg, gateway)
         return {"payments": service.list_account_payments(db, account)}
 
     @app.get("/api/v1/payments/invoice/{invoice_no}")
@@ -372,12 +385,21 @@ def create_app(
         request: Request,
         Authority: str = "",
         Status: str = "",
+        trackId: str = "",
+        success: str = "",
+        status: str = "",
         db: Session = Depends(get_db),
     ):
+        if trackId.strip():
+            resolved_auth = trackId.strip()
+            resolved_status = "OK" if str(success).strip() == "1" else "NOK"
+        else:
+            resolved_auth = Authority
+            resolved_status = Status
         result = service.complete_zarinpal_callback(
             session=db,
-            authority=Authority,
-            status_param=Status,
+            authority=resolved_auth,
+            status_param=resolved_status,
             settings=cfg,
             gateway=gateway,
         )

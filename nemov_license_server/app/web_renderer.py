@@ -98,6 +98,10 @@ def _render_enamad_seal(settings: Settings) -> str:
     )
 
 
+def _gateway_label_fa(settings: Settings) -> str:
+    return "زرین‌پال" if getattr(settings, "payment_gateway", "zibal") == "zarinpal" else "زیبال"
+
+
 def render_layout(
     title: str,
     body_html: str,
@@ -114,6 +118,7 @@ def render_layout(
     addr_esc = html.escape(settings.support_address)
     postal_esc = html.escape(to_persian_digits(settings.support_postal_code))
     enamad_html = _render_enamad_seal(settings)
+    gw_name = _gateway_label_fa(settings)
 
     def _cls(name: str) -> str:
         return "nav-link active" if active_nav == name else "nav-link"
@@ -176,7 +181,7 @@ def render_layout(
             </div>
           </div>
           <p style="color:#94a3b8;font-size:0.86rem;line-height:1.8;">
-            سامانه رسمی فروش و مدیریت اشتراک نرم‌افزار دسکتاپ نِمو. پرداخت‌ها از طریق درگاه امن زرین‌پال انجام شده و بلافاصله روی حساب کاربری مربی فعال می‌شوند.
+            سامانه رسمی فروش و مدیریت اشتراک نرم‌افزار دسکتاپ نِمو. پرداخت‌ها از طریق درگاه امن {gw_name} انجام شده و بلافاصله روی حساب کاربری مربی فعال می‌شوند.
           </p>
           <p style="color:#94a3b8;font-size:0.8rem;line-height:1.7;margin-top:8px;">
             📍 {addr_esc} • کد پستی: {postal_esc}
@@ -400,7 +405,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
         <div class="hero-badge">🎁 {to_persian_digits(settings.trial_days)} روز تست رایگان سطح طلایی با اولین ورود در برنامه</div>
         <h1>اشتراک حرفه‌ای نرم‌افزار مدیریت ورزشی نِمو</h1>
         <p>
-          بر اساس نیاز باشگاه یا فعالیت مربیگری خود پلن مناسب را انتخاب کنید. پرداخت آنلاین از طریق درگاه زرین‌پال انجام شده و لایسنس بلافاصله روی حساب کاربری نِمو فعال می‌شود.
+          بر اساس نیاز باشگاه یا فعالیت مربیگری خود پلن مناسب را انتخاب کنید. پرداخت آنلاین از طریق درگاه امن {_gateway_label_fa(settings)} انجام شده و لایسنس بلافاصله روی حساب کاربری نِمو فعال می‌شود.
         </p>
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:14px 0 22px;">
           <a href="/download/latest" class="btn btn-secondary" style="min-height:44px;display:inline-flex;align-items:center;">دانلود نسخه ویندوز ۳.۴.۷ (۵ روز تست رایگان) ↓</a>
@@ -595,7 +600,7 @@ def render_checkout_page(
             </div>
             <div style="display:flex;justify-content:space-between;">
               <span style="color:#94a3b8;">درگاه پرداخت:</span>
-              <strong id="sum-gateway">زرین‌پال (پرداخت امن شتاب)</strong>
+              <strong id="sum-gateway">{_gateway_label_fa(settings)} (پرداخت امن شتاب)</strong>
             </div>
             <hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);" />
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:1.1rem;">
@@ -748,7 +753,7 @@ def render_checkout_page(
         }}
         const btn = document.getElementById('pay-btn');
         btn.disabled = true;
-        btn.textContent = 'در حال اتصال به درگاه زرین‌پال...';
+        btn.textContent = 'در حال اتصال به درگاه پرداخت...';
         const res = await fetch(BASE_PATH + '/api/v1/payments/checkout', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok }},
@@ -1019,7 +1024,7 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings, base_
                 <strong>{inv}</strong>
               </div>
               <div style="display:flex;justify-content:space-between;">
-                <span style="color:#94a3b8;">کد رهگیری زرین‌پال:</span>
+                <span style="color:#94a3b8;">کد رهگیری درگاه ({_gateway_label_fa(settings)}):</span>
                 <strong>{ref_id}</strong>
               </div>
               <div style="display:flex;justify-content:space-between;">
@@ -1093,7 +1098,7 @@ def render_faq_page(settings: Settings, base_path: str = "") -> str:
 def render_terms_page(settings: Settings, base_path: str = "") -> str:
     """Renders Terms & Conditions page aligned with Iranian eNAMAD checklist."""
     bp = (base_path or "").rstrip("/")
-    body = """
+    body = f"""
     <section class="container" style="padding:42px 20px;">
       <div class="card" style="max-width:900px;margin:0 auto;">
         <h1 style="font-size:1.55rem;margin-bottom:18px;">قوانین و مقررات استفاده از نرم‌افزار و اشتراک نِمو</h1>
@@ -1103,7 +1108,7 @@ def render_terms_page(settings: Settings, base_path: str = "") -> str:
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۱. دوره تست رایگان پیش از خرید</h2>
         <p style="color:#94a3b8;">برای اطمینان کامل مربیان، ۵ روز اشتراک رایگان سطح طلایی پیش از خرید ارائه می‌شود تا تمامی قابلیت‌های نرم‌افزار در محیط واقعی بررسی گردد.</p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۲. نحوه تحویل و فعال‌سازی</h2>
-        <p style="color:#94a3b8;">تحویل اشتراک کاملاً الکترونیکی و آنی است. بلافاصله پس از تایید پرداخت در درگاه زرین‌پال، اعتبار و دسترسی پلن خریداری‌شده به حساب کاربری مربی اضافه می‌شود.</p>
+        <p style="color:#94a3b8;">تحویل اشتراک کاملاً الکترونیکی و آنی است. بلافاصله پس از تایید پرداخت در درگاه {_gateway_label_fa(settings)}، اعتبار و دسترسی پلن خریداری‌شده به حساب کاربری مربی اضافه می‌شود.</p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۳. مالکیت حساب و تعداد دستگاه مجاز</h2>
         <p style="color:#94a3b8;">هر اشتراک متعلق به یک مربی یا باشگاه بوده و طبق سطح انتخاب‌شده (برنزی ۱، نقره‌ای ۲، طلایی ۳ دستگاه) قابل فعال‌سازی هم‌زمان است. انتقال و جابه‌جایی دستگاه از داخل پنل کاربری به‌صورت خودکار انجام می‌شود.</p>
         <h2 style="font-size:1.1rem;margin:18px 0 8px;">۴. انقضا و حفظ اطلاعات</h2>
