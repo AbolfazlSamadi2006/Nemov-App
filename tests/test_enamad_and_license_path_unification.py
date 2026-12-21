@@ -164,7 +164,10 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
 
             r_plans = self.client.get("/license", headers={"host": "nemovapp.ir"})
             self.assertIn('href="/license/static/store.css', r_plans.text)
-            self.assertIn('href="/license/checkout', r_plans.text)
+            self.assertNotIn('href="/license/checkout"', r_plans.text)
+            self.assertIn('href="/license/checkout?plan=bronze', r_plans.text)
+            self.assertIn('href="/license/checkout?plan=silver', r_plans.text)
+            self.assertIn('href="/license/checkout?plan=gold', r_plans.text)
             self.assertIn('href="/license/refund"', r_plans.text)
             self.assertIn('href="/license/about"', r_plans.text)
             self.assertIn(EXPECTED_ADDRESS, r_plans.text)
@@ -175,9 +178,12 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
                 r_lic_info = self.client.get(lic_info_path, headers={"host": "nemovapp.ir"})
                 self.assertIn("support@nemovapp.ir", r_lic_info.text)
                 self.assertNotIn("a.samadi2006@gmail.com", r_lic_info.text)
+                self.assertNotIn('href="/license/checkout"', r_lic_info.text)
 
             r_checkout = self.client.get("/license/checkout", headers={"host": "nemovapp.ir"})
             self.assertIn('const BASE_PATH = "/license";', r_checkout.text)
+            self.assertIn('id="sum-features"', r_checkout.text)
+            self.assertIn("const FEATURE_LABELS =", r_checkout.text)
             self.assertIn("fetch(basePath + '/api/v1/auth/request-otp'", r_checkout.text)
             self.assertIn("setupOtpSender({", r_checkout.text)
             self.assertIn("toFaDigits(data.detail", r_checkout.text)
@@ -189,6 +195,7 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
 
             r_dash = self.client.get("/license/dashboard", headers={"host": "nemovapp.ir"})
             self.assertIn('const BASE_PATH = "/license";', r_dash.text)
+            self.assertNotIn('href="/license/checkout"', r_dash.text)
             self.assertIn("fetch(BASE_PATH + '/api/v1/account/me'", r_dash.text)
             self.assertIn("setupOtpSender({", r_dash.text)
             self.assertIn('id="dl-phone" type="tel" class="form-control" placeholder="09123456789" required', r_dash.text)
@@ -268,7 +275,7 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         # 4. Storefront (/license) mobile hamburger, download CTA, @AqaSamadi, disabled button CSS
         with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
             r_lic = self.client.get("/license", headers={"host": "nemovapp.ir"})
-            self.assertIn('store.css?v=20261221-ux3', r_lic.text)
+            self.assertIn('store.css?v=20261221-ux4', r_lic.text)
             self.assertIn('id="store-nav-toggle"', r_lic.text)
             self.assertIn('href="/download/latest"', r_lic.text)
             self.assertIn("store-steps-strip", r_lic.text)

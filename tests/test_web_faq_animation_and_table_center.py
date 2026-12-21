@@ -100,7 +100,7 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             body = res.text
             self.assertEqual(body.count('class="faq-item"'), 6)
-            self.assertEqual(body.count('aria-expanded="false"'), 6)
+            self.assertEqual(body.count('class="faq-q" aria-expanded="false"'), 6)
             self.assertEqual(body.count('class="faq-plus"'), 6)
             self.assertEqual(body.count('class="faq-a-inner"'), 6)
             self.assertEqual(body.count('class="faq-a-content"'), 6)
@@ -169,20 +169,18 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             content = (ROOT_DIR / rel_path).read_text(encoding="utf-8")
             self.assertNotIn("gymassistantapp.support@gmail.com", content, f"Dead Gmail found in {rel_path}")
             self.assertNotIn("bfiwutjzroelfpow", content, f"Dead App Password found in {rel_path}")
-            self.assertNotIn("support@nemovapp.ir", content, f"Old support@nemovapp.ir found in {rel_path}")
 
     def test_06_license_site_uses_direct_email_copy_phone_and_clean_option_b_footer(self):
         home_html = self.lic_client.get("/").text
         contact_html = self.lic_client.get("/contact").text
 
-        self.assertNotIn("support@nemovapp.ir", home_html)
-        self.assertNotIn("support@nemovapp.ir", contact_html)
+        self.assertIn("support@nemovapp.ir", contact_html)
+        self.assertNotIn("a.samadi2006@gmail.com", contact_html)
         self.assertNotIn("محل فعالیت", contact_html)
         self.assertNotIn("نشانی دفتر و باشگاه مرجع", contact_html)
         self.assertNotIn("خیابان کوچکسرا", contact_html)
         self.assertNotIn("شقایق ۳", contact_html)
         self.assertIn("مهندس ابوالفضل صمدی کوچکسرائی", contact_html)
-        self.assertIn("a.samadi2006@gmail.com", contact_html)
         self.assertIn('data-copy-phone="+989336427711"', contact_html)
         self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", contact_html)
         self.assertIn("✓ کپی شد!", contact_html)
@@ -196,7 +194,7 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
         self.assertIn("footer-trust-card", footer_html)
         self.assertNotIn("09336427711", footer_html)
         self.assertNotIn("۰۹۳۳۶۴۲۷۷۱۱", footer_html)
-        self.assertNotIn("a.samadi2006@gmail.com", footer_html)
+        self.assertNotIn("support@nemovapp.ir", footer_html)
         self.assertNotIn("@AqaSamadi", footer_html)
 
     def test_07_landing_site_uses_direct_email_copy_phone_on_dev_card_and_clean_option_b_footer(self):
@@ -215,15 +213,15 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             landing_html = client.get("/", headers={"host": "nemovapp.ir"}).text
             contact_html = client.get("/contact", headers={"host": "nemovapp.ir"}).text
 
-            self.assertNotIn("support@nemovapp.ir", landing_html)
-            self.assertNotIn("support@nemovapp.ir", contact_html)
+            self.assertIn("support@nemovapp.ir", landing_html)
+            self.assertIn("support@nemovapp.ir", contact_html)
+            self.assertNotIn("a.samadi2006@gmail.com", landing_html)
+            self.assertNotIn("a.samadi2006@gmail.com", contact_html)
             self.assertNotIn("محل فعالیت", contact_html)
             self.assertNotIn("نشانی دفتر و باشگاه مرجع", contact_html)
             self.assertNotIn("خیابان کوچکسرا", contact_html)
             self.assertNotIn("شقایق ۳", contact_html)
             self.assertIn("مهندس ابوالفضل صمدی کوچکسرائی", contact_html)
-            self.assertIn("a.samadi2006@gmail.com", landing_html)
-            self.assertIn("a.samadi2006@gmail.com", contact_html)
             self.assertIn('data-copy-phone="+989336427711"', landing_html)
             self.assertIn("<span>+98</span><span>933</span><span>642</span><span>7711</span>", landing_html)
             self.assertIn('data-copy-phone="+989336427711"', contact_html)
@@ -248,7 +246,7 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             self.assertIn("enamad-seal-placeholder", footer_html)
             self.assertNotIn("09336427711", footer_html)
             self.assertNotIn("۰۹۳۳۶۴۲۷۷۱۱", footer_html)
-            self.assertNotIn("a.samadi2006@gmail.com", footer_html)
+            self.assertNotIn("support@nemovapp.ir", footer_html)
             self.assertNotIn("@AqaSamadi", footer_html)
         finally:
             os.environ.pop("NEMOV_LOCAL_SQLITE", None)

@@ -130,7 +130,7 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
-  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-ux3" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-ux4" />
 </head>
 <body>
   <header class="site-header">
@@ -166,7 +166,7 @@ def render_layout(
           <p>اشتراک خود را آنلاین تهیه کنید یا در پنل کاربری وضعیت دستگاه‌ها و فاکتورهای نِمو را مدیریت نمایید.</p>
         </div>
         <div class="footer-cta-actions">
-          <a href="{bp}/checkout" class="btn btn-primary">انتخاب و خرید اشتراک</a>
+          <a href="{home_href}" class="btn btn-primary">مشاهده پلن‌ها و خرید اشتراک</a>
           <a href="{bp}/dashboard" class="btn btn-secondary">پنل اشتراک من</a>
         </div>
       </div>
@@ -192,7 +192,7 @@ def render_layout(
           <h3 class="footer-col-title">دسترسی سریع</h3>
           <ul class="footer-links">
             <li><a href="{home_href}">مشاهده پلن‌ها و قیمت‌ها</a></li>
-            <li><a href="{bp}/checkout">خرید آنلاین اشتراک</a></li>
+            <li><a href="{home_href}">خرید آنلاین اشتراک</a></li>
             <li><a href="{bp}/dashboard">پنل اشتراک من</a></li>
             <li><a href="{bp}/about">درباره ما</a></li>
             <li><a href="{main_site}" rel="noopener">وب‌سایت اصلی نِمو</a></li>
@@ -802,7 +802,12 @@ def render_checkout_page(
 
         <aside class="card" style="height:fit-content;">
           <h2 style="font-size:1.2rem;margin-bottom:16px;">خلاصه فاکتور سفارش</h2>
-          <div id="summary-plan-header" style="display:flex;align-items:center;gap:10px;margin-bottom:16px;"></div>
+          <div id="summary-plan-header" style="display:flex;align-items:center;gap:10px;margin-bottom:14px;"></div>
+
+          <div id="sum-features-wrap" style="margin-bottom:14px;">
+            <div style="font-size:0.8rem;color:#94a3b8;font-weight:700;margin-bottom:7px;">امکانات شامل این پلن:</div>
+            <ul id="sum-features" class="checkout-feature-list"></ul>
+          </div>
 
           <div style="display:flex;flex-direction:column;gap:12px;background:#171a24;border-radius:14px;padding:16px;margin-bottom:18px;font-size:0.93rem;">
             <div style="display:flex;justify-content:space-between;">
@@ -858,6 +863,7 @@ def render_checkout_page(
     <script>
       const BASE_PATH = {json.dumps(bp)};
       const PLANS = {plans_json};
+      const FEATURE_LABELS = {json.dumps(_FEATURE_LABELS, ensure_ascii=False)};
       const TOKEN_KEY = 'nemov_license_session_token';
       const STARS = {{
         bronze: `{star_svg('bronze', 26)}`,
@@ -900,8 +906,16 @@ def render_checkout_page(
         if (!p) return;
         const pr = (p.prices || []).find(x => x.period_code === periodSel.value) || p.prices[0];
         document.getElementById('summary-plan-header').innerHTML =
-          (STARS[p.star_color] || '') + '<div><div style="font-weight:700;font-size:1.1rem;">پلن ' + escHtml(p.title_fa) + '</div><div style="font-size:0.82rem;color:#94a3b8;">نرم‌افزار مدیریت ورزشی نِمو</div></div>';
-        document.getElementById('sum-period').textContent = pr ? (pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز)') : '-';
+          (STARS[p.star_color] || '') + '<div><div style="font-weight:700;font-size:1.1rem;">پلن ' + escHtml(p.title_fa) + '</div><div style="font-size:0.8rem;color:#94a3b8;line-height:1.5;">' + escHtml(p.description_fa || 'نرم‌افزار مدیریت ورزشی نِمو') + '</div></div>';
+        const featEl = document.getElementById('sum-features');
+        if (featEl) {{
+          const feats = p.features || {{}};
+          const enabledItems = FEATURE_LABELS
+            .filter(([key]) => !!feats[key])
+            .map(([, label]) => '<li><span class="check-ok">✓</span><span>' + escHtml(label) + '</span></li>');
+          featEl.innerHTML = enabledItems.join('');
+        }}
+        document.getElementById('sum-period').textContent = pr ? (pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز + ۱ روز ارفاقی)') : '-';
         document.getElementById('sum-devices').textContent = toFaDigits(p.max_devices) + ' دستگاه هم‌زمان';
         document.getElementById('sum-amount').textContent = pr ? formatTomanFa(pr.price_toman) : '۰';
       }}
@@ -1006,6 +1020,7 @@ def render_checkout_page(
 def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
     """Renders the Coach Subscription, Active Devices & Invoice Portal."""
     bp = (base_path or "").rstrip("/")
+    home_href = bp or "/"
     body = f"""
     <section class="container" style="padding:36px 20px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:24px;">
@@ -1013,7 +1028,7 @@ def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
           <h1 style="font-size:1.65rem;margin-bottom:4px;">پنل کاربری اشتراک و دستگاه‌های من</h1>
           <p style="color:#94a3b8;font-size:0.92rem;">مشاهده وضعیت اشتراک، آزادسازی دستگاه‌ها و لیست فاکتورهای پرداخت</p>
         </div>
-        <a href="{bp}/checkout" class="btn btn-primary">تمدید یا ارتقای اشتراک</a>
+        <a href="{home_href}" class="btn btn-primary">تمدید یا ارتقای اشتراک</a>
       </div>
 
       <div id="dash-alert" class="alert hidden"></div>
@@ -1277,6 +1292,11 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings, base_
         """
         return render_layout("رسید پرداخت موفق", body, settings, active_nav="dashboard", base_path=bp)
 
+    retry_href = (
+        f"{bp}/checkout?plan={html.escape(str(pay['plan_code']))}&amp;period={html.escape(str(pay['period_code']))}"
+        if (pay.get("plan_code") and pay.get("period_code"))
+        else home_href
+    )
     body = f"""
     <section class="container" style="padding:48px 20px;">
       <div class="card" style="max-width:580px;margin:0 auto;border-color:rgba(239,68,68,0.4);text-align:center;">
@@ -1284,7 +1304,7 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings, base_
         <h1 style="font-size:1.45rem;color:#fca5a5;margin-bottom:10px;">تراکنش تکمیل نشد</h1>
         <p style="color:#cbd5e1;font-size:0.95rem;margin-bottom:22px;">{msg}</p>
         <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
-          <a href="{bp}/checkout" class="btn btn-primary">تلاش مجدد برای پرداخت</a>
+          <a href="{retry_href}" class="btn btn-primary">تلاش مجدد برای پرداخت</a>
           <a href="{home_href}" class="btn btn-secondary">بازگشت به صفحه پلن‌ها</a>
         </div>
       </div>
