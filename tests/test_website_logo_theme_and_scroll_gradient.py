@@ -87,6 +87,8 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
         self.assertNotIn("#19E99C, #B91C1C", html)
         self.assertIn("border-color: #E4333C;", html)
         self.assertIn(".cta-silver {\n            background: linear-gradient(135deg, #E4333C 0%, #C81E27 55%, #882129 100%);", html)
+        self.assertIn("padding-bottom: 0.22em;", html)
+        self.assertIn("background-clip: text;", html)
         self.assertIn("void wrap.offsetHeight;", html)  # FAQ animation preserved
 
     def test_02_store_css_matches_landing_pricing_and_scroll_orbs(self):
