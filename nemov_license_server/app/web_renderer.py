@@ -130,9 +130,13 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
-  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-ux4" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-logo-theme1" />
 </head>
 <body>
+  <div class="nemov-ambient-bg" aria-hidden="true">
+    <div class="nemov-ambient-orb orb-emerald"></div>
+    <div class="nemov-ambient-orb orb-ruby"></div>
+  </div>
   <header class="site-header">
     <div class="container header-inner">
       <a href="{home_href}" class="brand">
@@ -486,6 +490,29 @@ def render_layout(
     }});
   </script>
   {extra_scripts}
+  <script>
+    (function () {{
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      var root = document.documentElement;
+      var ticking = false;
+      function updateScrollProgress() {{
+        ticking = false;
+        var doc = document.documentElement;
+        var max = Math.max(1, (doc.scrollHeight || document.body.scrollHeight) - window.innerHeight);
+        var p = Math.min(1, Math.max(0, (window.scrollY || doc.scrollTop || 0) / max));
+        root.style.setProperty('--scroll-p', p.toFixed(4));
+      }}
+      function onScroll() {{
+        if (!ticking) {{
+          ticking = true;
+          window.requestAnimationFrame(updateScrollProgress);
+        }}
+      }}
+      window.addEventListener('scroll', onScroll, {{ passive: true }});
+      window.addEventListener('resize', onScroll, {{ passive: true }});
+      updateScrollProgress();
+    }})();
+  </script>
 </body>
 </html>"""
 
@@ -831,11 +858,11 @@ def render_checkout_page(
 
           <h3 style="font-size:0.98rem;margin-bottom:10px;">۳. تایید قوانین و پرداخت آنلاین</h3>
           <label for="co-accept-terms" style="display:flex;align-items:flex-start;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);cursor:pointer;font-size:0.84rem;color:#cbd5e1;line-height:1.65;">
-            <input type="checkbox" id="co-accept-terms" style="margin-top:4px;width:18px;height:18px;accent-color:#e11d48;flex-shrink:0;cursor:pointer;" />
+            <input type="checkbox" id="co-accept-terms" style="margin-top:4px;width:18px;height:18px;accent-color:#10B981;flex-shrink:0;cursor:pointer;" />
             <span>
-              <a href="{bp}/terms" target="_blank" rel="noopener noreferrer" style="color:#fca5a5;text-decoration:underline;">قوانین و مقررات استفاده</a>
+              <a href="{bp}/terms" target="_blank" rel="noopener noreferrer" style="color:#6EE7B7;text-decoration:underline;">قوانین و مقررات استفاده</a>
               و
-              <a href="{bp}/refund" target="_blank" rel="noopener noreferrer" style="color:#fca5a5;text-decoration:underline;">سیاست بازگشت وجه</a>
+              <a href="{bp}/refund" target="_blank" rel="noopener noreferrer" style="color:#6EE7B7;text-decoration:underline;">سیاست بازگشت وجه</a>
               نِمو را مطالعه کرده و می‌پذیرم.
             </span>
           </label>
@@ -1451,8 +1478,8 @@ def render_about_page(settings: Settings, base_path: str = "") -> str:
           <div><strong>آدرس:</strong> {addr_esc}</div>
           <div><strong>کد پستی:</strong> {postal_esc}</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
-          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
-          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;" dir="ltr">@AqaSamadi</a></div>
+          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#6EE7B7;" dir="ltr">{email_esc}</a></div>
+          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#6EE7B7;" dir="ltr">@AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
         </div>
       </div>
@@ -1482,8 +1509,8 @@ def render_contact_page(settings: Settings, base_path: str = "") -> str:
           <div><strong>آدرس:</strong> {addr_esc}</div>
           <div><strong>کد پستی:</strong> {postal_esc}</div>
           <div><strong>تلفن تماس و پشتیبانی:</strong> <button type="button" class="copy-phone-btn" data-copy-phone="{html.escape(phone_compact)}" aria-label="کپی شماره تماس {html.escape(phone_compact)} در کلیپ‌بورد"><span dir="ltr" style="direction:ltr;unicode-bidi:isolate;display:inline-flex;align-items:center;gap:0.32em;white-space:nowrap;">{phone_parts_html}</span><span class="copy-phone-pill">کپی شماره</span></button></div>
-          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#fca5a5;" dir="ltr">{email_esc}</a></div>
-          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#fca5a5;" dir="ltr">@AqaSamadi</a></div>
+          <div><strong>پست الکترونیک:</strong> <a href="mailto:{email_esc}" style="color:#6EE7B7;" dir="ltr">{email_esc}</a></div>
+          <div><strong>پشتیبانی تلگرام:</strong> <a href="{tg_esc}" target="_blank" rel="noopener" style="color:#6EE7B7;" dir="ltr">@AqaSamadi</a></div>
           <div><strong>ساعات پاسخ‌گویی:</strong> همه‌روزه از ساعت ۹ تا ۲۱</div>
         </div>
       </div>
