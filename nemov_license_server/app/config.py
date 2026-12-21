@@ -248,6 +248,9 @@ class Settings:
     offline_token_ttl_days: int = 366
     public_base_url: str = "https://nemovapp.ir/license"
     main_site_url: str = "https://nemovapp.ir"
+    payment_gateway: str = "zibal"
+    zibal_merchant_id: str = "zibal"
+    zibal_sandbox: bool = True
     zarinpal_merchant_id: str = "00000000-0000-0000-0000-000000000000"
     zarinpal_sandbox: bool = True
     enamad_id: str = ""
@@ -289,6 +292,13 @@ def load_settings(database_url: Optional[str] = None) -> Settings:
         otp_cooldown_seconds=int(os.environ.get("OTP_COOLDOWN_SECONDS", "60")),
         public_base_url=(os.environ.get("PUBLIC_BASE_URL", "https://nemovapp.ir/license").strip().rstrip("/")),
         main_site_url=(os.environ.get("MAIN_SITE_URL", "https://nemovapp.ir").strip().rstrip("/")),
+        payment_gateway=(
+            "zarinpal"
+            if os.environ.get("PAYMENT_GATEWAY", "zibal").strip().lower() == "zarinpal"
+            else "zibal"
+        ),
+        zibal_merchant_id=(os.environ.get("ZIBAL_MERCHANT_ID", "").strip() or "zibal"),
+        zibal_sandbox=os.environ.get("ZIBAL_SANDBOX", "true").strip().lower() in ("1", "true", "yes"),
         zarinpal_merchant_id=(
             os.environ.get("ZARINPAL_MERCHANT_ID", "").strip()
             or "00000000-0000-0000-0000-000000000000"

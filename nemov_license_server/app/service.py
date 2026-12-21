@@ -938,7 +938,7 @@ def create_checkout(
         email=account.email or "",
     )
     if not ok or not authority:
-        raise ServiceError(502, "PAYMENT_GATEWAY_ERROR", err_msg or "امکان اتصال به درگاه زرین‌پال برقرار نشد.")
+        raise ServiceError(502, "PAYMENT_GATEWAY_ERROR", err_msg or "امکان اتصال به درگاه پرداخت برقرار نشد.")
 
     pay = Payment(
         account_id=account.id,
@@ -966,7 +966,14 @@ def create_checkout(
         "plan_title_fa": plan.title_fa,
         "period_code": price_row.period_code,
         "period_title_fa": price_row.title_fa,
-        "sandbox": settings.zarinpal_sandbox,
+        "gateway": getattr(gateway, "gateway_name", settings.payment_gateway),
+        "sandbox": bool(
+            getattr(
+                gateway,
+                "sandbox",
+                settings.zibal_sandbox if settings.payment_gateway == "zibal" else settings.zarinpal_sandbox,
+            )
+        ),
     }
 
 
@@ -978,6 +985,7 @@ def _activate_subscription_after_payment(
     payment: Payment,
     settings: Settings,
     now: datetime,
+    source: str = "zarinpal",
 ) -> Subscription:
     """Applies renewal stacking for same active plan, or activates upgrade/new subscription."""
     duration_days = (
@@ -1024,7 +1032,7 @@ def _activate_subscription_after_payment(
         starts_at=new_starts_at,
         expires_at=new_expires_at,
         grace_until=new_grace_until,
-        source="zarinpal",
+        source=source,
         note=f"پرداخت موفق فاکتور {payment.invoice_no} (کد رهگیری: {payment.ref_id or '-'})",
     )
     session.add(new_sub)
@@ -1101,7 +1109,7 @@ def complete_zarinpal_callback(
             "ok": False,
             "already_verified": False,
             "status": "failed",
-            "message": vres.get("message") or "تایید پرداخت نزد زرین‌پال ناموفق بود.",
+            "message": vres.get("message") or "تایید پرداخت نزد درگاه بانکی ناموفق بود.",
             "payment": serialize_payment(pay, plans_by_code),
             "subscription": None,
         }
@@ -1125,6 +1133,7 @@ def complete_zarinpal_callback(
             payment=pay,
             settings=settings,
             now=ts_now,
+            source=getattr(gateway, "gateway_name", settings.payment_gateway),
         )
         exp_shamsi = to_shamsi(new_sub.expires_at, include_time=False)
     else:
@@ -1141,6 +1150,85 @@ def complete_zarinpal_callback(
         "subscription": sub_state,
         "expires_at_shamsi": exp_shamsi,
     }
+
+
+def reconcile_pending_payments(
+    session: Session,
+    account: Account,
+    settings: Settings,
+    gateway: Any,
+    now: Optional[datetime] = None,
+) -> int:
+    """Auto-recovers interrupted payments using gateway inquiry when supported (e.g. Zibal)."""
+    if not hasattr(gateway, "inquiry_payment"):
+        return 0
+    ts_now = as_utc(now) or utc_now()
+    cutoff = ts_now - timedelta(hours=48)
+    pending_rows = session.scalars(
+        select(Payment)
+        .where(
+            Payment.account_id == account.id,
+            Payment.status == "pending",
+            Payment.created_at >= cutoff,
+        )
+        .order_by(Payment.id.desc())
+        .limit(5)
+    ).all()
+    if not pending_rows:
+        return 0
+
+    reconciled = 0
+    plans_by_code = _plan_and_period_metadata(session)
+    gw_source = getattr(gateway, "gateway_name", settings.payment_gateway)
+    for pay in pending_rows:
+        if not pay.authority:
+            continue
+        try:
+            inq = gateway.inquiry_payment(pay.authority)
+        except Exception:
+            continue
+        if not isinstance(inq, dict) or not inq.get("ok"):
+            continue
+        tx_status = inq.get("status")
+        if tx_status == 2:
+            res = complete_zarinpal_callback(
+                session=session,
+                authority=pay.authority,
+                status_param="OK",
+                settings=settings,
+                gateway=gateway,
+                now=ts_now,
+            )
+            if res.get("ok"):
+                reconciled += 1
+        elif tx_status == 1:
+            inq_amount = inq.get("amount")
+            if inq_amount is not None and int(inq_amount) != int(pay.amount_rial):
+                continue
+            pay.status = "verified"
+            pay.ref_id = str(inq.get("ref_id") or "")
+            pay.verified_at = ts_now
+            plan = plans_by_code.get(pay.plan_code)
+            if plan:
+                price_row = session.scalar(
+                    select(PlanPrice).where(
+                        PlanPrice.plan_id == plan.id,
+                        PlanPrice.period_code == pay.period_code,
+                    )
+                )
+                _activate_subscription_after_payment(
+                    session=session,
+                    account=account,
+                    plan=plan,
+                    price_row=price_row,
+                    payment=pay,
+                    settings=settings,
+                    now=ts_now,
+                    source=gw_source,
+                )
+            session.commit()
+            reconciled += 1
+    return reconciled
 
 
 def list_account_payments(session: Session, account: Account) -> list[dict[str, Any]]:
