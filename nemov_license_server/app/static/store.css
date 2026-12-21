@@ -273,6 +273,24 @@ a {
   box-shadow: 0 14px 36px rgba(228, 51, 60, 0.14);
 }
 
+.plan-card.plan-silver:hover {
+  border-color: #e4333c;
+  box-shadow: 0 18px 42px rgba(228, 51, 60, 0.28);
+}
+
+.plan-card.plan-silver .btn-primary {
+  background: linear-gradient(135deg, #e4333c 0%, #c81e27 55%, #882129 100%);
+  color: #fff;
+  border: 1px solid rgba(252, 165, 165, 0.28);
+  box-shadow: 0 10px 24px rgba(228, 51, 60, 0.36);
+}
+
+.plan-card.plan-silver .btn-primary:hover {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 55%, #991b1b 100%);
+  color: #fff;
+  box-shadow: 0 14px 30px rgba(228, 51, 60, 0.52);
+}
+
 .plan-card.plan-gold {
   border-color: rgba(250, 204, 21, 0.5);
   background: linear-gradient(180deg, rgba(250, 204, 21, 0.09), var(--surface) 45%);
