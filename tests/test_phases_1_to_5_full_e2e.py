@@ -52,8 +52,8 @@ class _FakeSmsSender:
         return True, "mock_sent"
 
 
-class _FakeZarinpalGateway:
-    def __init__(self, ref_id: str = "ZP-FULL-E2E-7788"):
+class _FakeZibalGateway:
+    def __init__(self, ref_id: str = "ZBL-FULL-E2E-7788"):
         self.ref_id = ref_id
         self.verifies: list[dict] = []
         self._seq = 0
@@ -67,8 +67,8 @@ class _FakeZarinpalGateway:
         email: str = "",
     ) -> tuple[bool, str, str, str]:
         self._seq += 1
-        auth = f"A0000000000000000000000000E2E{self._seq:07d}"
-        return True, auth, f"https://sandbox.zarinpal.com/pg/StartPay/{auth}", ""
+        auth = f"ZBLE2E{self._seq:07d}"
+        return True, auth, f"https://gateway.zibal.ir/start/{auth}", ""
 
     def verify_payment(self, authority: str, amount_rial: int) -> dict:
         self.verifies.append({"authority": authority, "amount_rial": amount_rial})
@@ -110,7 +110,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
         # 1) Boot nemov_license_server
         self.key_mgr = Ed25519KeyManager.generate()
         self.sms = _FakeSmsSender()
-        self.zp = _FakeZarinpalGateway()
+        self.gw = _FakeZibalGateway()
         self.totp_secret = admin_auth.generate_totp_secret()
         self.admin_path = "/ops-e2e-9911"
         self.lic_settings = Settings(
@@ -121,8 +121,8 @@ class Phases1To5FullE2ETest(unittest.TestCase):
             sms_api_key="",
             sms_otp_template_id=585804,
             otp_dev_echo=True,
-            zarinpal_merchant_id="00000000-0000-0000-0000-000000000000",
-            zarinpal_sandbox=True,
+            zibal_merchant_id="zibal",
+            zibal_sandbox=True,
             admin_secret_path=self.admin_path,
             admin_username="abolfazl",
             admin_password="FullE2EOwnerPass!123",
@@ -131,7 +131,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
         self.lic_app = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
-            zarinpal_gateway=self.zp,
+            payment_gateway=self.gw,
             settings=self.lic_settings,
         )
         lic_port = _find_free_port()
@@ -280,7 +280,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
             self.assertEqual(res_r1["db_revision"], 1)
             self.assertTrue(res_r1["history_saved"])
 
-        # 3) Zarinpal Checkout Bronze Monthly (999,000 Toman) + Idempotent Callback
+        # 3) Zibal Checkout Bronze Monthly (999,000 Toman) + Idempotent Callback
         with requests.Session() as http:
             co = http.post(
                 f"{self.lic_url}/api/v1/payments/checkout",
@@ -292,11 +292,11 @@ class Phases1To5FullE2ETest(unittest.TestCase):
             self.assertEqual(co.json()["amount_toman"], 999_000)
             auth_tok = co.json()["authority"]
 
-            cb1 = http.get(f"{self.lic_url}/payment/callback?Authority={auth_tok}&Status=OK", timeout=5)
-            cb2 = http.get(f"{self.lic_url}/payment/callback?Authority={auth_tok}&Status=OK", timeout=5)
+            cb1 = http.get(f"{self.lic_url}/payment/callback?trackId={auth_tok}&success=1&status=2", timeout=5)
+            cb2 = http.get(f"{self.lic_url}/payment/callback?trackId={auth_tok}&success=1&status=2", timeout=5)
             self.assertEqual(cb1.status_code, 200)
             self.assertEqual(cb2.status_code, 200)
-            self.assertEqual(len(self.zp.verifies), 1)
+            self.assertEqual(len(self.gw.verifies), 1)
 
             # 4) Hidden Admin Console Check
             self.assertEqual(http.get(f"{self.lic_url}/admin", timeout=5).status_code, 404)
@@ -368,7 +368,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
             )
             self.assertEqual(co_gold.status_code, 200, co_gold.text)
             self.assertEqual(co_gold.json()["amount_toman"], 15_990_000)
-            http.get(f"{self.lic_url}/payment/callback?Authority={co_gold.json()['authority']}&Status=OK", timeout=5)
+            http.get(f"{self.lic_url}/payment/callback?trackId={co_gold.json()['authority']}&success=1&status=2", timeout=5)
 
         ok_h_hb, _ = home_lic.send_heartbeat()
         ok_c_react, _ = club_lic.activate_current_device(device_name="ClubPC")

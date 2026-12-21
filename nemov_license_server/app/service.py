@@ -39,7 +39,7 @@ from .models import (
     TrialClaim,
 )
 from .sms_client import SmsSender
-from .zarinpal import ZarinpalGateway
+from .zibal import PaymentGateway
 
 
 class ServiceError(Exception):
@@ -901,10 +901,10 @@ def create_checkout(
     period_code: str,
     callback_url: str,
     settings: Settings,
-    gateway: ZarinpalGateway,
+    gateway: PaymentGateway,
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Validates plan/period pricing from DB, requests Zarinpal authority, and records pending Payment."""
+    """Validates plan/period pricing from DB, requests Zibal trackId, and records pending Payment."""
     ts_now = as_utc(now) or utc_now()
     if account.is_blocked:
         raise ServiceError(403, "ACCOUNT_BLOCKED", "حساب کاربری شما مسدود شده است.")
@@ -967,13 +967,7 @@ def create_checkout(
         "period_code": price_row.period_code,
         "period_title_fa": price_row.title_fa,
         "gateway": getattr(gateway, "gateway_name", settings.payment_gateway),
-        "sandbox": bool(
-            getattr(
-                gateway,
-                "sandbox",
-                settings.zibal_sandbox if settings.payment_gateway == "zibal" else settings.zarinpal_sandbox,
-            )
-        ),
+        "sandbox": bool(getattr(gateway, "sandbox", settings.zibal_sandbox)),
     }
 
 
@@ -985,7 +979,7 @@ def _activate_subscription_after_payment(
     payment: Payment,
     settings: Settings,
     now: datetime,
-    source: str = "zarinpal",
+    source: str = "zibal",
 ) -> Subscription:
     """Applies renewal stacking for same active plan, or activates upgrade/new subscription."""
     duration_days = (
@@ -1040,22 +1034,22 @@ def _activate_subscription_after_payment(
     return new_sub
 
 
-def complete_zarinpal_callback(
+def complete_payment_callback(
     session: Session,
     authority: str,
     status_param: str,
     settings: Settings,
-    gateway: ZarinpalGateway,
+    gateway: PaymentGateway,
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
-    """Idempotently handles Zarinpal return callback, verifies payment, and activates subscription."""
+    """Idempotently handles Zibal return callback, verifies payment, and activates subscription."""
     ts_now = as_utc(now) or utc_now()
     clean_auth = (authority or "").strip()
     if not clean_auth:
         return {
             "ok": False,
             "status": "invalid",
-            "message": "شناسه تراکنش (Authority) در بازگشت از درگاه یافت نشد.",
+            "message": "شناسه تراکنش (trackId) در بازگشت از درگاه زیبال یافت نشد.",
             "payment": None,
             "subscription": None,
         }
@@ -1191,7 +1185,7 @@ def reconcile_pending_payments(
             continue
         tx_status = inq.get("status")
         if tx_status == 2:
-            res = complete_zarinpal_callback(
+            res = complete_payment_callback(
                 session=session,
                 authority=pay.authority,
                 status_param="OK",

@@ -1,8 +1,8 @@
-# راهنمای استقرار تولید (`nemov_license_server`), دریافت اینماد و فعال‌سازی زرین‌پال (فاز ۷)
+# راهنمای استقرار تولید (`nemov_license_server`), دریافت اینماد و فعال‌سازی زیبال (فاز ۷)
 
-این راهنما مراحل عملی راه‌اندازی سرویس مرکزی لایسنس و پرداخت نِمو روی **Runflare + PostgreSQL**، اتصال دامنه **`license.nemovapp.ir`**، دریافت **اینماد (eNAMAD)** و **درگاه رسمی زرین‌پال (Zarinpal)** و انتشار نسخه جدید نصاب ویندوز را به صورت گام‌به‌گام پوشش می‌دهد.
+این راهنما مراحل عملی راه‌اندازی سرویس مرکزی لایسنس و پرداخت نِمو روی **Runflare + PostgreSQL**، اتصال دامنه **`license.nemovapp.ir`**، دریافت **اینماد (eNAMAD)** و **درگاه رسمی زیبال (Zibal)** و انتشار نسخه جدید نصاب ویندوز را به صورت گام‌به‌گام پوشش می‌دهد.
 
-> **هشدار امنیتی:** هرگز مقادیر `LICENSE_ED25519_PRIVATE_KEY_B64`، `SESSION_SECRET_KEY`، `ADMIN_PASSWORD_HASH`، `ADMIN_TOTP_SECRET` یا توکن‌های پیامک/زرین‌پال را در گیت یا کد کلاینت ذخیره و کامیت نکنید.
+> **هشدار امنیتی:** هرگز مقادیر `LICENSE_ED25519_PRIVATE_KEY_B64`، `SESSION_SECRET_KEY`، `ADMIN_PASSWORD_HASH`، `ADMIN_TOTP_SECRET` یا توکن‌های پیامک/زیبال را در گیت یا کد کلاینت ذخیره و کامیت نکنید.
 
 ---
 
@@ -39,8 +39,8 @@
 | `OTP_DEV_ECHO` | حتماً **`false`** در پروداکشن |
 | `PUBLIC_BASE_URL` | `https://license.nemovapp.ir` |
 | `MAIN_SITE_URL` | `https://nemovapp.ir` |
-| `ZARINPAL_SANDBOX` | در تست اولیه **`true`**؛ پس از دریافت درگاه واقعی **`false`** |
-| `ZARINPAL_MERCHANT_ID` | مرچنت‌آیدی ۳۶ کاراکتری زرین‌پال |
+| `ZIBAL_SANDBOX` | در تست اولیه **`true`**؛ پس از دریافت درگاه واقعی **`false`** |
+| `ZIBAL_MERCHANT_ID` | مرچنت‌آیدی رسمی زیبال (در حالت سندباکس مقدار پیش‌فرض `zibal` استفاده می‌شود) |
 | `ADMIN_SECRET_PATH` | مسیر تصادفی مخفی خروجی اسکریپت (مسیر `/admin` مسدود است) |
 | `ADMIN_USERNAME` | نام کاربری مالک (مثلاً `abolfazl`) |
 | `ADMIN_PASSWORD_HASH` | هش PBKDF2 خروجی اسکریپت (`ADMIN_PASSWORD` ساده را در پروداکشن نگذارید) |
@@ -66,7 +66,7 @@
    - `GET https://license.nemovapp.ir/api/v1/public-key` ← مطابقت دقیق کلید عمومی با `NEMOV_LICENSE_PUBLIC_KEY_B64`
    - `GET https://license.nemovapp.ir/api/v1/plans` ← نمایش سه پلن برنزی، نقره‌ای و طلایی با قیمت‌های مصوب
    - `GET https://license.nemovapp.ir/admin` ← پاسخ `404`
-2. با شماره موبایل تست وارد صفحه `https://license.nemovapp.ir/checkout?plan=silver&period=monthly` شوید، کد OTP واقعی پیامک را وارد کنید و فرآیند پرداخت سندباکس (`ZARINPAL_SANDBOX=true`) و بازگشت خودکار به `/dashboard` را یک‌بار کامل تست کنید.
+2. با شماره موبایل تست وارد صفحه `https://license.nemovapp.ir/checkout?plan=silver&period=monthly` شوید، کد OTP واقعی پیامک را وارد کنید و فرآیند پرداخت سندباکس (`ZIBAL_SANDBOX=true`) و بازگشت خودکار به `/dashboard` را یک‌بار کامل تست کنید.
 3. از کلاینت دسکتاپ نِمو با نسخه تست به همین حساب متصل شوید و فعال‌سازی دستگاه و سینک کلود را چک کنید.
 
 ---
@@ -85,13 +85,13 @@
 
 ---
 
-## ۶. دریافت درگاه رسمی زرین‌پال (Zarinpal Live Switch)
+## ۶. دریافت درگاه رسمی زیبال (Zibal Live Switch)
 
-1. در پنل **zarinpal.com** مدارک و سایت `nemovapp.ir` / `license.nemovapp.ir` را به همراه لینک قوانین و اینماد ثبت کنید.
-2. پس از تایید شاپرک و زرین‌پال، **Merchant ID** واقعی را دریافت کنید.
-3. در تنظیمات Runflare سرویس `nemov_license_server` این دو متغیر را تغییر دهید و سرویس را Restart کنید:
-   - `ZARINPAL_MERCHANT_ID=<Merchant-ID-واقعی>`
-   - `ZARINPAL_SANDBOX=false`
+1. در پنل **zibal.ir** مدارک و سایت `nemovapp.ir` را به همراه لینک قوانین و اینماد ثبت کنید.
+2. پس از تایید شاپرک و زیبال، **Merchant ID** واقعی را دریافت کنید.
+3. در تنظیمات Runflare سرویس `nemov-server` این دو متغیر را تغییر دهید و سرویس را Restart کنید:
+   - `ZIBAL_MERCHANT_ID=<Merchant-ID-واقعی>`
+   - `ZIBAL_SANDBOX=false`
 4. یک خرید آزمایشی با مبلغ واقعی (یا پلن تست موقت ادمین) انجام دهید و از وریفای موفق و ثبت تراکنش در تب **تراکنش‌ها** در پنل مخفی ادمین مطمئن شوید.
 
 ---

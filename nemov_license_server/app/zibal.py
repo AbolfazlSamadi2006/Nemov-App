@@ -1,7 +1,7 @@
 """Zibal REST API v1 payment gateway client (supports Sandbox, Production & Inquiry)."""
 
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -35,6 +35,27 @@ def _extract_zibal_error(payload: Any, fallback: str) -> str:
     if msg:
         return str(msg)
     return fallback
+
+
+class PaymentGateway(Protocol):
+    """Protocol for payment gateway request & verification operations."""
+
+    def request_payment(
+        self,
+        amount_rial: int,
+        callback_url: str,
+        description: str,
+        mobile: str = "",
+        email: str = "",
+    ) -> tuple[bool, str, str, str]:
+        """Initiates payment and returns `(ok, track_id, payment_url, error_message)`."""
+
+    def verify_payment(
+        self,
+        authority: str,
+        amount_rial: int,
+    ) -> dict[str, Any]:
+        """Verifies a completed transaction and returns `{ok, ref_id, code, message}`."""
 
 
 class ZibalClient:

@@ -27,9 +27,9 @@ class _DummySms:
         return True, "ok"
 
 
-class _DummyZarinpal:
+class _DummyZibal:
     def request_payment(self, *args, **kwargs):
-        return True, "AUTH", "https://sandbox.zarinpal.com/pg/StartPay/AUTH", ""
+        return True, "ZBL-123", "https://gateway.zibal.ir/start/ZBL-123", ""
 
     def verify_payment(self, *args, **kwargs):
         return {"ok": True, "code": 100, "ref_id": "123456", "message": "ok"}
@@ -50,12 +50,12 @@ class WebFaqAnimationAndTableCenterTest(unittest.TestCase):
             sms_api_key="",
             sms_otp_template_id=585804,
             otp_dev_echo=True,
-            zarinpal_sandbox=True,
+            zibal_sandbox=True,
         )
         self.lic_app = create_app(
             key_manager=self.key_mgr,
             sms_sender=_DummySms(),
-            zarinpal_gateway=_DummyZarinpal(),
+            payment_gateway=_DummyZibal(),
             settings=self.settings,
         )
         self.lic_client = TestClient(self.lic_app)

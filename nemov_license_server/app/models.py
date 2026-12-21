@@ -106,7 +106,7 @@ class Subscription(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     grace_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    source: Mapped[str] = mapped_column(String(32), default="zarinpal", nullable=False)
+    source: Mapped[str] = mapped_column(String(32), default="zibal", nullable=False)
     note: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -157,7 +157,7 @@ class OtpCode(Base):
 
 
 class Payment(Base):
-    """Zarinpal checkout & verification transaction record."""
+    """Zibal checkout & verification transaction record."""
 
     __tablename__ = "payments"
 

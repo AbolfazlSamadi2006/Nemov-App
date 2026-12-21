@@ -207,7 +207,7 @@ class LicenseDeployPhase7Test(unittest.TestCase):
         for excluded in ("'tests'", "'pytest'", "'nemov_license_server'", "'nemov_cloud_server'"):
             self.assertIn(excluded, spec_text)
 
-        for required_topic in ("Runflare", "PostgreSQL", "license.nemovapp.ir", "eNAMAD", "Zarinpal", "ZARINPAL_SANDBOX"):
+        for required_topic in ("Runflare", "PostgreSQL", "license.nemovapp.ir", "eNAMAD", "Zibal", "ZIBAL_SANDBOX"):
             self.assertIn(required_topic, guide_text)
         self.assertNotIn("-----BEGIN", guide_text)
 

@@ -17,8 +17,7 @@ from .crypto import Ed25519KeyManager, verify_session_token
 from .database import build_engine, create_session_factory, init_db, seed_default_plans, startup_lock
 from .models import Account
 from .sms_client import SmsIrClient, SmsSender
-from .zarinpal import ZarinpalClient, ZarinpalGateway
-from .zibal import ZibalClient
+from .zibal import PaymentGateway, ZibalClient
 
 
 class RequestOtpBody(BaseModel):
@@ -137,7 +136,7 @@ def create_app(
     database_url: Optional[str] = None,
     key_manager: Optional[Ed25519KeyManager] = None,
     sms_sender: Optional[SmsSender] = None,
-    zarinpal_gateway: Optional[ZarinpalGateway] = None,
+    payment_gateway: Optional[PaymentGateway] = None,
     settings: Optional[Settings] = None,
 ) -> FastAPI:
     """Creates an isolated, testable FastAPI application for Nemov licensing."""
@@ -155,18 +154,10 @@ def create_app(
         dev_key_path=cfg.dev_key_path,
     )
     sms = sms_sender or SmsIrClient(api_key=cfg.sms_api_key, template_id=cfg.sms_otp_template_id)
-    if zarinpal_gateway is not None:
-        gateway = zarinpal_gateway
-    elif cfg.payment_gateway == "zarinpal":
-        gateway = ZarinpalClient(
-            merchant_id=cfg.zarinpal_merchant_id,
-            sandbox=cfg.zarinpal_sandbox,
-        )
-    else:
-        gateway = ZibalClient(
-            merchant_id=cfg.zibal_merchant_id,
-            sandbox=cfg.zibal_sandbox,
-        )
+    gateway = payment_gateway or ZibalClient(
+        merchant_id=cfg.zibal_merchant_id,
+        sandbox=cfg.zibal_sandbox,
+    )
 
     app = FastAPI(
         title="Nemov License Server",
@@ -181,7 +172,7 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.key_manager = keys
     app.state.sms_sender = sms
-    app.state.zarinpal_gateway = gateway
+    app.state.payment_gateway = gateway
 
     static_dir = Path(__file__).resolve().parent / "static"
     if static_dir.exists():
@@ -383,20 +374,14 @@ def create_app(
     @app.get("/payment/callback", response_class=HTMLResponse)
     def page_payment_callback(
         request: Request,
-        Authority: str = "",
-        Status: str = "",
         trackId: str = "",
         success: str = "",
         status: str = "",
         db: Session = Depends(get_db),
     ):
-        if trackId.strip():
-            resolved_auth = trackId.strip()
-            resolved_status = "OK" if str(success).strip() == "1" else "NOK"
-        else:
-            resolved_auth = Authority
-            resolved_status = Status
-        result = service.complete_zarinpal_callback(
+        resolved_auth = trackId.strip()
+        resolved_status = "OK" if str(success).strip() == "1" else "NOK"
+        result = service.complete_payment_callback(
             session=db,
             authority=resolved_auth,
             status_param=resolved_status,

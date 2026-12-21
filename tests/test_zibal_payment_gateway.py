@@ -114,7 +114,7 @@ class ZibalPaymentGatewayTest(unittest.TestCase):
         self.app = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
-            zarinpal_gateway=self.gw,
+            payment_gateway=self.gw,
             settings=self.settings,
         )
         self.client = TestClient(self.app)
@@ -287,29 +287,40 @@ class ZibalPaymentGatewayTest(unittest.TestCase):
         self.assertEqual(hb.json()["subscription"]["state"], "active")
         self.assertTrue(hb.json()["license_token"].startswith("v1."))
 
-    def test_04_zarinpal_gateway_selection_remains_supported(self):
-        app_zp = create_app(
+    def test_04_zibal_is_sole_gateway_without_zarinpal(self):
+        from pathlib import Path
+
+        app_default = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
             settings=Settings(
-                database_url=f"sqlite:///{self.tmp_dir / 'zp.db'}",
+                database_url=f"sqlite:///{self.tmp_dir / 'zb_default.db'}",
                 ed25519_private_key_b64="",
                 dev_key_path=self.tmp_dir / ".dev_key",
-                session_secret_key="zp_test_secret",
+                session_secret_key="zb_test_secret",
                 sms_api_key="",
                 sms_otp_template_id=585804,
                 otp_dev_echo=True,
-                payment_gateway="zarinpal",
-                zarinpal_sandbox=True,
+                payment_gateway="zibal",
+                zibal_sandbox=True,
             ),
         )
         try:
-            self.assertEqual(app_zp.state.zarinpal_gateway.__class__.__name__, "ZarinpalClient")
-            c = TestClient(app_zp)
-            self.assertIn("زرین‌پال", c.get("/checkout").text)
-            self.assertIn("زیبال", self.client.get("/checkout").text)
+            self.assertEqual(app_default.state.payment_gateway.__class__.__name__, "ZibalClient")
+            self.assertFalse(
+                (Path(__file__).resolve().parent.parent / "nemov_license_server" / "app" / "zarinpal.py").exists()
+            )
+            c = TestClient(app_default)
+            for route in ("/", "/checkout", "/dashboard", "/faq", "/terms", "/refund"):
+                body = c.get(route).text
+                self.assertNotIn("زرین‌پال", body, f"Found leftover Zarinpal text on {route}")
+            self.assertIn("زیبال", c.get("/checkout").text)
+            # Legacy Authority query param is ignored (Zibal trackId required)
+            cb_legacy = c.get("/payment/callback?Authority=A000123&Status=OK")
+            self.assertEqual(cb_legacy.status_code, 200)
+            self.assertIn("trackId", cb_legacy.text)
         finally:
-            app_zp.state.engine.dispose()
+            app_default.state.engine.dispose()
 
 
 if __name__ == "__main__":

@@ -393,6 +393,19 @@
             background: rgba(255, 255, 255, 0.05);
         }
 
+        .nav-link-store {
+            color: #FCA5A5;
+            background: rgba(220, 38, 38, 0.12);
+            border: 1px solid rgba(239, 68, 68, 0.28);
+            font-weight: 700;
+        }
+
+        .nav-link-store:hover {
+            color: #FFFFFF;
+            background: rgba(220, 38, 38, 0.22);
+            border-color: rgba(239, 68, 68, 0.5);
+        }
+
         .nav-cta {
             background: linear-gradient(135deg, var(--crimson), var(--crimson-dark));
             color: #FFFFFF !important;
@@ -1264,7 +1277,9 @@
 
         @media (max-width: 1320px) and (min-width: 1101px) {
             .navbar { padding: 10px 16px; }
-            .nav-link { font-size: 13px; padding: 7px 10px; }
+            .nav-container { gap: 10px; }
+            .nav-links { gap: 4px; }
+            .nav-link { font-size: 13px; padding: 7px 9px; }
             .nav-cta { font-size: 13px; padding: 8px 14px; }
             .brand-title { font-size: 16px; }
         }
@@ -2985,11 +3000,19 @@
                 width: 100%;
                 display: grid;
                 grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 6px;
             }
             .billing-btn {
                 justify-content: center;
                 font-size: 12px;
-                padding: 8px 10px;
+                padding: 8px 6px;
+                min-height: 44px;
+                gap: 5px;
+                white-space: nowrap;
+            }
+            .billing-pill {
+                font-size: 10px;
+                padding: 2px 6px;
             }
             .trust-row {
                 grid-template-columns: 1fr;
@@ -3042,6 +3065,7 @@
                     <li><a href="#pricing" class="nav-link">تعرفه‌ها و پلن‌ها</a></li>
                     <li><a href="#features" class="nav-link">امکانات</a></li>
                     <li><a href="#faq" class="nav-link">سوالات متداول</a></li>
+                    <li><a href="/license" class="nav-link nav-link-store">فروشگاه و خرید</a></li>
                     <li><a href="#contact" class="nav-link">تماس با ما</a></li>
                 </ul>
             </nav>
@@ -3978,7 +4002,7 @@
                     <p>همین حالا نسخه دسکتاپ نِمو را با ۵ روز اشتراک کامل سطح طلایی به‌صورت رایگان امتحان کنید.</p>
                 </div>
                 <div class="footer-cta-actions">
-                    <a href="#pricing" class="footer-cta-primary">شروع ۵ روز تست رایگان</a>
+                    <a href="/download/latest" class="footer-cta-primary">شروع ۵ روز تست رایگان</a>
                     <a href="/license" class="footer-cta-ghost">مشاهده پلن‌ها و تعرفه‌ها</a>
                 </div>
             </div>

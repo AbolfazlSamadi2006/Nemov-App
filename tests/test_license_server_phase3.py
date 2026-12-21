@@ -22,9 +22,9 @@ class FakeSmsSender:
         return True, "mock_sent"
 
 
-class FakeZarinpalGateway:
+class FakeZibalGateway:
     def request_payment(self, amount_rial, callback_url, description, mobile="", email=""):
-        return True, f"AUTH-{amount_rial}", "https://sandbox.zarinpal.com/pg/StartPay/TEST", ""
+        return True, f"ZBL-{amount_rial}", "https://gateway.zibal.ir/start/TEST", ""
 
     def verify_payment(self, authority, amount_rial):
         return {"ok": True, "code": 100, "ref_id": "555555", "message": "ok"}
@@ -50,7 +50,7 @@ class LicenseServerPhase3Test(unittest.TestCase):
             sms_api_key="",
             sms_otp_template_id=585804,
             otp_dev_echo=True,
-            zarinpal_sandbox=True,
+            zibal_sandbox=True,
             admin_secret_path=self.SECRET_PATH,
             admin_username="abolfazl",
             admin_password="",
@@ -60,7 +60,7 @@ class LicenseServerPhase3Test(unittest.TestCase):
         self.app = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
-            zarinpal_gateway=FakeZarinpalGateway(),
+            payment_gateway=FakeZibalGateway(),
             settings=self.settings,
         )
         self.client = TestClient(self.app)

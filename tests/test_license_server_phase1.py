@@ -99,7 +99,7 @@ class LicenseServerPhase1Test(unittest.TestCase):
                     starts_at=now,
                     expires_at=now + timedelta(days=days),
                     grace_until=now + timedelta(days=days + 1),
-                    source="zarinpal",
+                    source="zibal",
                 )
             )
             sess.commit()

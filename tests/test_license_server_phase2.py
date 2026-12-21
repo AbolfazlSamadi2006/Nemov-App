@@ -1,4 +1,4 @@
-"""Phase 2 tests for Zarinpal sandbox/live checkout, callback idempotency, storefront & eNAMAD pages."""
+"""Phase 2 tests for Zibal sandbox/live checkout, callback idempotency, storefront & eNAMAD pages."""
 
 from pathlib import Path
 import shutil
@@ -22,8 +22,8 @@ class FakeSmsSender:
         return True, "mock_sent"
 
 
-class FakeZarinpalGateway:
-    """Deterministic Zarinpal gateway double tracking request/verify calls."""
+class FakeZibalGateway:
+    """Deterministic Zibal gateway double tracking request/verify calls."""
 
     def __init__(self, verify_ok: bool = True, ref_id: str = "987654321"):
         self.verify_ok = verify_ok
@@ -41,7 +41,7 @@ class FakeZarinpalGateway:
         email: str = "",
     ) -> tuple[bool, str, str, str]:
         self._seq += 1
-        auth = f"A000000000000000000000000000TEST{self._seq:04d}"
+        auth = f"ZBLTEST{self._seq:06d}"
         self.requests.append(
             {
                 "amount_rial": amount_rial,
@@ -51,7 +51,7 @@ class FakeZarinpalGateway:
                 "authority": auth,
             }
         )
-        return True, auth, f"https://sandbox.zarinpal.com/pg/StartPay/{auth}", ""
+        return True, auth, f"https://gateway.zibal.ir/start/{auth}", ""
 
     def verify_payment(self, authority: str, amount_rial: int) -> dict:
         self.verifies.append({"authority": authority, "amount_rial": amount_rial})
@@ -61,19 +61,19 @@ class FakeZarinpalGateway:
 
 
 class LicenseServerPhase2Test(unittest.TestCase):
-    """Comprehensive tests for Phase 2 Storefront & Zarinpal Payment Gateway."""
+    """Comprehensive tests for Phase 2 Storefront & Zibal Payment Gateway."""
 
     def setUp(self):
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_lic_p2_"))
         self.db_path = self.tmp_dir / "test_license_p2.db"
         self.key_mgr = Ed25519KeyManager.generate()
         self.sms = FakeSmsSender()
-        self.zp = FakeZarinpalGateway()
+        self.gw = FakeZibalGateway()
         self.settings = self._build_settings()
         self.app = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
-            zarinpal_gateway=self.zp,
+            payment_gateway=self.gw,
             settings=self.settings,
         )
         self.client = TestClient(self.app)
@@ -87,8 +87,8 @@ class LicenseServerPhase2Test(unittest.TestCase):
             sms_api_key="",
             sms_otp_template_id=585804,
             otp_dev_echo=True,
-            zarinpal_merchant_id="00000000-0000-0000-0000-000000000000",
-            zarinpal_sandbox=True,
+            zibal_merchant_id="zibal",
+            zibal_sandbox=True,
             public_base_url="https://license.nemovapp.ir",
             main_site_url="https://nemovapp.ir",
             enamad_id=enamad_id,
@@ -148,7 +148,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
         app2 = create_app(
             key_manager=self.key_mgr,
             sms_sender=self.sms,
-            zarinpal_gateway=self.zp,
+            payment_gateway=self.gw,
             settings=self._build_settings(enamad_id="654321", enamad_code="NEMOVSEAL"),
         )
         try:
@@ -162,7 +162,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
         finally:
             app2.state.engine.dispose()
 
-    def test_03_zarinpal_checkout_callback_verify_and_idempotency(self):
+    def test_03_zibal_checkout_callback_verify_and_idempotency(self):
         _auth, headers = self._login("09121001001")
 
         # Silver Annual -> 12,990,000 Toman = 129,900,000 Rials
@@ -175,16 +175,16 @@ class LicenseServerPhase2Test(unittest.TestCase):
         co_data = co.json()
         self.assertEqual(co_data["amount_toman"], 12_990_000)
         self.assertEqual(co_data["amount_rial"], 129_900_000)
-        self.assertEqual(len(self.zp.requests), 1)
-        self.assertEqual(self.zp.requests[0]["amount_rial"], 129_900_000)
+        self.assertEqual(len(self.gw.requests), 1)
+        self.assertEqual(self.gw.requests[0]["amount_rial"], 129_900_000)
         auth_token = co_data["authority"]
 
-        # Return callback with Status=OK -> verified and Silver Annual active
-        cb1 = self.client.get(f"/payment/callback?Authority={auth_token}&Status=OK")
+        # Return callback with success=1 -> verified and Silver Annual active
+        cb1 = self.client.get(f"/payment/callback?trackId={auth_token}&success=1&status=2")
         self.assertEqual(cb1.status_code, 200)
         self.assertIn("987654321", cb1.text)
         self.assertIn(co_data["invoice_no"], cb1.text)
-        self.assertEqual(len(self.zp.verifies), 1)
+        self.assertEqual(len(self.gw.verifies), 1)
 
         me = self.client.get("/api/v1/account/me", headers=headers).json()
         self.assertEqual(me["subscription"]["plan_code"], "silver")
@@ -192,10 +192,10 @@ class LicenseServerPhase2Test(unittest.TestCase):
         self.assertEqual(me["subscription"]["days_remaining"], 365)
         first_expires = me["subscription"]["expires_at"]
 
-        # Second callback with same Authority MUST be idempotent (no duplicate verify/extension)
-        cb2 = self.client.get(f"/payment/callback?Authority={auth_token}&Status=OK")
+        # Second callback with same trackId MUST be idempotent (no duplicate verify/extension)
+        cb2 = self.client.get(f"/payment/callback?trackId={auth_token}&success=1&status=2")
         self.assertEqual(cb2.status_code, 200)
-        self.assertEqual(len(self.zp.verifies), 1)
+        self.assertEqual(len(self.gw.verifies), 1)
         me_after = self.client.get("/api/v1/account/me", headers=headers).json()
         self.assertEqual(me_after["subscription"]["expires_at"], first_expires)
 
@@ -213,7 +213,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
             headers=headers,
             json={"plan_code": "bronze", "period_code": "monthly"},
         ).json()
-        self.client.get(f"/payment/callback?Authority={c1['authority']}&Status=OK")
+        self.client.get(f"/payment/callback?trackId={c1['authority']}&success=1&status=2")
 
         # Renew same plan (bronze monthly) while 30 days remain -> stacks to 60 days
         c2 = self.client.post(
@@ -221,7 +221,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
             headers=headers,
             json={"plan_code": "bronze", "period_code": "monthly"},
         ).json()
-        self.client.get(f"/payment/callback?Authority={c2['authority']}&Status=OK")
+        self.client.get(f"/payment/callback?trackId={c2['authority']}&success=1&status=2")
 
         me = self.client.get("/api/v1/account/me", headers=headers).json()
         self.assertEqual(me["subscription"]["plan_code"], "bronze")
@@ -236,7 +236,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
             headers=headers,
             json={"plan_code": "bronze", "period_code": "monthly"},
         ).json()
-        self.client.get(f"/payment/callback?Authority={c1['authority']}&Status=OK")
+        self.client.get(f"/payment/callback?trackId={c1['authority']}&success=1&status=2")
 
         act = self.client.post(
             "/api/v1/license/activate",
@@ -252,7 +252,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
             headers=headers,
             json={"plan_code": "gold", "period_code": "quarterly"},
         ).json()
-        self.client.get(f"/payment/callback?Authority={c2['authority']}&Status=OK")
+        self.client.get(f"/payment/callback?trackId={c2['authority']}&success=1&status=2")
 
         hb = self.client.post(
             "/api/v1/license/heartbeat",
@@ -269,25 +269,25 @@ class LicenseServerPhase2Test(unittest.TestCase):
     def test_06_cancelled_and_failed_payments_grant_zero_subscription(self):
         _auth, headers = self._login("09121004004")
 
-        # User cancels at gateway (Status=NOK)
+        # User cancels at gateway (success=0)
         c1 = self.client.post(
             "/api/v1/payments/checkout",
             headers=headers,
             json={"plan_code": "gold", "period_code": "monthly"},
         ).json()
-        cb_nok = self.client.get(f"/payment/callback?Authority={c1['authority']}&Status=NOK")
+        cb_nok = self.client.get(f"/payment/callback?trackId={c1['authority']}&success=0&status=3")
         self.assertEqual(cb_nok.status_code, 200)
         self.assertIn("تراکنش تکمیل نشد", cb_nok.text)
-        self.assertEqual(len(self.zp.verifies), 0)
+        self.assertEqual(len(self.gw.verifies), 0)
 
         # Gateway verification returns failure
-        self.zp.verify_ok = False
+        self.gw.verify_ok = False
         c2 = self.client.post(
             "/api/v1/payments/checkout",
             headers=headers,
             json={"plan_code": "gold", "period_code": "monthly"},
         ).json()
-        cb_fail = self.client.get(f"/payment/callback?Authority={c2['authority']}&Status=OK")
+        cb_fail = self.client.get(f"/payment/callback?trackId={c2['authority']}&success=1&status=2")
         self.assertEqual(cb_fail.status_code, 200)
         self.assertIn("تراکنش تکمیل نشد", cb_fail.text)
 
@@ -328,7 +328,7 @@ class LicenseServerPhase2Test(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", r1.text)
         self.assertNotIn("<img/onerror=1>", r1.text)
 
-        r2 = self.client.get("/payment/callback?Authority=<svg/onload=alert(1)>&Status=NOK")
+        r2 = self.client.get("/payment/callback?trackId=<svg/onload=alert(1)>&success=0")
         self.assertEqual(r2.status_code, 200)
         self.assertNotIn("<svg/onload=alert(1)>", r2.text)
 

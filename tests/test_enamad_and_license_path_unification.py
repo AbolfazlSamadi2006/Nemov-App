@@ -178,12 +178,21 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
 
             r_checkout = self.client.get("/license/checkout", headers={"host": "nemovapp.ir"})
             self.assertIn('const BASE_PATH = "/license";', r_checkout.text)
-            self.assertIn("fetch(BASE_PATH + '/api/v1/auth/request-otp'", r_checkout.text)
+            self.assertIn("fetch(basePath + '/api/v1/auth/request-otp'", r_checkout.text)
+            self.assertIn("setupOtpSender({", r_checkout.text)
+            self.assertIn("toFaDigits(data.detail", r_checkout.text)
             self.assertIn("fetch(BASE_PATH + '/api/v1/payments/checkout'", r_checkout.text)
+            self.assertIn('id="co-phone" type="tel" class="form-control" placeholder="مثال: 09123456789" required', r_checkout.text)
+            self.assertIn("۳. تایید قوانین و پرداخت آنلاین", r_checkout.text)
+            self.assertIn("post-pay-guide", r_checkout.text)
+            self.assertIn('href="/download/latest"', r_checkout.text)
 
             r_dash = self.client.get("/license/dashboard", headers={"host": "nemovapp.ir"})
             self.assertIn('const BASE_PATH = "/license";', r_dash.text)
             self.assertIn("fetch(BASE_PATH + '/api/v1/account/me'", r_dash.text)
+            self.assertIn("setupOtpSender({", r_dash.text)
+            self.assertIn('id="dl-phone" type="tel" class="form-control" placeholder="09123456789" required', r_dash.text)
+            self.assertIn("همان شماره موبایلی را وارد کنید که در برنامه دسکتاپ نِمو یا هنگام خرید اشتراک ثبت کرده‌اید.", r_dash.text)
 
             r_terms = self.client.get("/license/terms", headers={"host": "nemovapp.ir"})
             self.assertIn("nemovapp.ir/license", r_terms.text)
@@ -246,6 +255,9 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         self.assertIn('id="showcase"', r_home.text)
         self.assertIn('id="mobile-nav-toggle"', r_home.text)
         self.assertIn('href="/download/latest"', r_home.text)
+        self.assertIn('<a href="/license" class="nav-link nav-link-store">فروشگاه و خرید</a>', r_home.text)
+        self.assertIn('<a href="/download/latest" class="footer-cta-primary">شروع ۵ روز تست رایگان</a>', r_home.text)
+        self.assertNotIn('<a href="#pricing" class="footer-cta-primary">شروع ۵ روز تست رایگان</a>', r_home.text)
         self.assertIn("aria-expanded", r_home.text)
         self.assertIn("ضمانت اصالت و امنیت نِمو", r_home.text)
         self.assertNotIn("جایگاه نماد اعتماد (اینماد)", r_home.text)
@@ -256,9 +268,12 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         # 4. Storefront (/license) mobile hamburger, download CTA, @AqaSamadi, disabled button CSS
         with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
             r_lic = self.client.get("/license", headers={"host": "nemovapp.ir"})
-            self.assertIn('store.css?v=20261219-ux2', r_lic.text)
+            self.assertIn('store.css?v=20261221-ux3', r_lic.text)
             self.assertIn('id="store-nav-toggle"', r_lic.text)
             self.assertIn('href="/download/latest"', r_lic.text)
+            self.assertIn("store-steps-strip", r_lic.text)
+            self.assertIn("نصب و ۵ روز تست رایگان", r_lic.text)
+            self.assertIn("+ ۱ روز ارفاقی", r_lic.text)
             self.assertIn("ضمانت اصالت و امنیت نِمو", r_lic.text)
             self.assertNotIn("جایگاه نماد اعتماد (اینماد)", r_lic.text)
 
@@ -269,6 +284,10 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
             r_css = self.client.get("/license/static/store.css", headers={"host": "nemovapp.ir"})
             self.assertIn("button:disabled", r_css.text)
             self.assertIn(".store-menu-btn", r_css.text)
+            self.assertIn(".store-steps-strip", r_css.text)
+            self.assertIn(".post-pay-guide", r_css.text)
+            self.assertIn("data-countdown-remaining", r_css.text)
+            self.assertIn("#dl-send-otp", r_css.text)
 
             r_co = self.client.get("/license/checkout", headers={"host": "nemovapp.ir"})
             self.assertEqual(r_co.status_code, 200)
@@ -299,6 +318,37 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
             self.assertIsNotNone(sub)
             self.assertEqual(sub.expires_at, sub.grace_until)
             self.assertEqual((sub.expires_at - sub.starts_at).days, 5)
+
+    def test_request_otp_cooldown_contract_for_live_countdown(self):
+        with patch.object(rf_main.app, "get_license_app", return_value=self.license_app):
+            r1 = self.client.post(
+                "/license/api/v1/auth/request-otp",
+                headers={"host": "nemovapp.ir"},
+                json={"phone": "09123334455", "purpose": "checkout"},
+            )
+            self.assertEqual(r1.status_code, 200)
+            body1 = r1.json()
+            self.assertEqual(body1.get("cooldown_seconds"), 60)
+
+            r2 = self.client.post(
+                "/license/api/v1/auth/request-otp",
+                headers={"host": "nemovapp.ir"},
+                json={"phone": "09123334455", "purpose": "checkout"},
+            )
+            self.assertEqual(r2.status_code, 429)
+            body2 = r2.json()
+            retry_after = body2.get("retry_after")
+            self.assertIsInstance(retry_after, int)
+            self.assertGreaterEqual(retry_after, 1)
+            self.assertLessEqual(retry_after, 60)
+
+            # Empty phone still returns 400 on backend API
+            r_empty = self.client.post(
+                "/license/api/v1/auth/request-otp",
+                headers={"host": "nemovapp.ir"},
+                json={"phone": "", "purpose": "checkout"},
+            )
+            self.assertEqual(r_empty.status_code, 400)
 
 
 if __name__ == "__main__":

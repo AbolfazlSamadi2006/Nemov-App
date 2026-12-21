@@ -99,7 +99,7 @@ def _render_enamad_seal(settings: Settings) -> str:
 
 
 def _gateway_label_fa(settings: Settings) -> str:
-    return "زرین‌پال" if getattr(settings, "payment_gateway", "zibal") == "zarinpal" else "زیبال"
+    return "زیبال"
 
 
 def render_layout(
@@ -130,7 +130,7 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
-  <link rel="stylesheet" href="{bp}/static/store.css?v=20261219-ux2" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-ux3" />
 </head>
 <body>
   <header class="site-header">
@@ -231,6 +231,190 @@ def render_layout(
       const d = ['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹'];
       return String(v ?? '').replace(/[0-9]/g, c => d[Number(c)]);
     }}
+    function normalizeDigits(v) {{
+      return String(v ?? '')
+        .replace(/[۰-۹]/g, ch => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(ch)))
+        .replace(/[٠-٩]/g, ch => String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)));
+    }}
+    function normalizePhoneKey(v) {{
+      return normalizeDigits(v).replace(/\\D/g, '');
+    }}
+    function extractRetrySeconds(detail) {{
+      const m = normalizeDigits(detail || '').match(/\\d+/);
+      return m ? Number(m[0]) : 0;
+    }}
+    window.setupOtpSender = function(opts) {{
+      const phoneInput = document.getElementById(opts.phoneInputId);
+      const sendBtn = document.getElementById(opts.sendBtnId);
+      if (!phoneInput || !sendBtn) return null;
+      const purpose = opts.purpose || 'otp';
+      const basePath = opts.basePath || '';
+      const defaultLabel = opts.defaultLabel || 'ارسال کد تایید';
+      const resendLabel = opts.resendLabel || 'ارسال مجدد کد تایید';
+      const onSuccess = typeof opts.onSuccess === 'function' ? opts.onSuccess : () => {{}};
+      const onError = typeof opts.onError === 'function' ? opts.onError : () => {{}};
+
+      let inFlight = false;
+      let activeEndTs = 0;
+      let activePhoneKey = '';
+      let intervalId = null;
+      let hasSentOnce = false;
+      let lastRenderedRemain = -1;
+
+      function storageKey(pk) {{
+        return 'nemov_otp_cd_' + purpose + '_' + pk;
+      }}
+      function readStoredEndTs(pk) {{
+        if (!pk) return 0;
+        try {{
+          const raw = sessionStorage.getItem(storageKey(pk));
+          const val = Number(raw || 0);
+          return Number.isFinite(val) ? val : 0;
+        }} catch (e) {{
+          return 0;
+        }}
+      }}
+      function writeStoredEndTs(pk, endTs) {{
+        if (!pk) return;
+        try {{
+          sessionStorage.setItem(storageKey(pk), String(endTs));
+        }} catch (e) {{}}
+      }}
+      function removeStoredEndTs(pk) {{
+        if (!pk) return;
+        try {{
+          sessionStorage.removeItem(storageKey(pk));
+        }} catch (e) {{}}
+      }}
+      function stopTimer(clearStorage) {{
+        if (intervalId) {{
+          clearInterval(intervalId);
+          intervalId = null;
+        }}
+        if (clearStorage && activePhoneKey) {{
+          removeStoredEndTs(activePhoneKey);
+        }}
+        activeEndTs = 0;
+        lastRenderedRemain = -1;
+        if (!inFlight) {{
+          sendBtn.disabled = false;
+          delete sendBtn.dataset.countdownRemaining;
+          sendBtn.textContent = hasSentOnce ? resendLabel : defaultLabel;
+        }}
+      }}
+      function renderTick() {{
+        if (inFlight) return;
+        const remain = Math.ceil((activeEndTs - Date.now()) / 1000);
+        if (remain > 0) {{
+          sendBtn.disabled = true;
+          sendBtn.dataset.countdownRemaining = String(remain);
+          if (remain !== lastRenderedRemain) {{
+            lastRenderedRemain = remain;
+            sendBtn.textContent = 'ارسال مجدد کد (' + toFaDigits(remain) + ' ثانیه)';
+          }}
+        }} else {{
+          stopTimer(true);
+        }}
+      }}
+      function startCountdown(seconds, pk) {{
+        const sec = Math.max(1, Math.ceil(Number(seconds) || 60));
+        if (intervalId) {{
+          clearInterval(intervalId);
+          intervalId = null;
+        }}
+        hasSentOnce = true;
+        activePhoneKey = pk;
+        activeEndTs = Date.now() + sec * 1000;
+        lastRenderedRemain = -1;
+        writeStoredEndTs(pk, activeEndTs);
+        renderTick();
+        intervalId = setInterval(renderTick, 250);
+      }}
+      function syncForCurrentPhone() {{
+        const pk = normalizePhoneKey(phoneInput.value);
+        if (pk === activePhoneKey && activeEndTs > Date.now()) {{
+          if (!intervalId && !inFlight) {{
+            renderTick();
+            intervalId = setInterval(renderTick, 250);
+          }}
+          return;
+        }}
+        const storedEnd = readStoredEndTs(pk);
+        if (storedEnd > Date.now()) {{
+          if (intervalId) {{
+            clearInterval(intervalId);
+            intervalId = null;
+          }}
+          hasSentOnce = true;
+          activePhoneKey = pk;
+          activeEndTs = storedEnd;
+          lastRenderedRemain = -1;
+          renderTick();
+          intervalId = setInterval(renderTick, 250);
+        }} else {{
+          if (storedEnd) removeStoredEndTs(pk);
+          activePhoneKey = pk;
+          hasSentOnce = false;
+          stopTimer(false);
+        }}
+      }}
+
+      phoneInput.addEventListener('input', syncForCurrentPhone);
+      sendBtn.addEventListener('click', async () => {{
+        if (inFlight || sendBtn.disabled || activeEndTs > Date.now()) return;
+        const phone = (phoneInput.value || '').trim();
+        if (!phone) {{
+          phoneInput.focus();
+          onError('لطفاً شماره موبایل خود را وارد کنید.');
+          return;
+        }}
+        const pk = normalizePhoneKey(phone);
+        inFlight = true;
+        sendBtn.disabled = true;
+        delete sendBtn.dataset.countdownRemaining;
+        sendBtn.textContent = 'در حال ارسال کد...';
+        let startedTimer = false;
+        try {{
+          const res = await fetch(basePath + '/api/v1/auth/request-otp', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ phone, purpose }})
+          }});
+          let data = {{}};
+          try {{ data = await res.json(); }} catch (e) {{ data = {{}}; }}
+          inFlight = false;
+          if (res.status === 429) {{
+            const retry = Number(data.retry_after) || extractRetrySeconds(data.detail) || 60;
+            startCountdown(retry, pk);
+            startedTimer = true;
+            onError(toFaDigits(data.detail || ('لطفاً ' + retry + ' ثانیه صبر کنید.')));
+            return;
+          }}
+          if (!res.ok) {{
+            sendBtn.disabled = false;
+            sendBtn.textContent = hasSentOnce ? resendLabel : defaultLabel;
+            onError(data.detail || 'خطا در ارسال کد تایید');
+            return;
+          }}
+          const cd = Number(data.cooldown_seconds) || 60;
+          startCountdown(cd, pk);
+          startedTimer = true;
+          onSuccess(data);
+        }} catch (e) {{
+          inFlight = false;
+          if (!startedTimer) {{
+            sendBtn.disabled = false;
+            sendBtn.textContent = hasSentOnce ? resendLabel : defaultLabel;
+          }}
+          onError('خطا در برقراری ارتباط با سرور. لطفاً دوباره تلاش کنید.');
+        }} finally {{
+          inFlight = false;
+        }}
+      }});
+
+      syncForCurrentPhone();
+      return {{ sync: syncForCurrentPhone, startCountdown }};
+    }};
     function escHtml(v) {{
       return String(v ?? '').replace(/[&<>"']/g, ch => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[ch]));
     }}
@@ -411,6 +595,37 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
           <a href="/download/latest" class="btn btn-secondary" style="min-height:44px;display:inline-flex;align-items:center;">دانلود نسخه ویندوز ۳.۴.۷ (۵ روز تست رایگان) ↓</a>
         </div>
 
+        <div class="store-steps-strip" aria-label="مراحل خرید و فعال‌سازی اشتراک">
+          <div class="store-step-card">
+            <div class="store-step-head">
+              <span class="store-step-num">۱</span>
+              <span class="store-step-title">نصب و ۵ روز تست رایگان</span>
+            </div>
+            <div class="store-step-desc">ابتدا <a href="/download/latest" class="store-step-link">نسخه ویندوز ۳.۴.۷</a> را رایگان نصب و ۵ روز کامل امتحان کنید.</div>
+          </div>
+          <div class="store-step-card">
+            <div class="store-step-head">
+              <span class="store-step-num">۲</span>
+              <span class="store-step-title">ورود با شماره موبایل</span>
+            </div>
+            <div class="store-step-desc">ثبت شماره موبایل مربی با کد تایید ۵ رقمی (بدون نیاز به رمز پیچیده).</div>
+          </div>
+          <div class="store-step-card">
+            <div class="store-step-head">
+              <span class="store-step-num">۳</span>
+              <span class="store-step-title">انتخاب پلن و پرداخت امن</span>
+            </div>
+            <div class="store-step-desc">پرداخت آنلاین از طریق درگاه امن {_gateway_label_fa(settings)} با تایید آنی تراکنش.</div>
+          </div>
+          <div class="store-step-card">
+            <div class="store-step-head">
+              <span class="store-step-num">۴</span>
+              <span class="store-step-title">فعال‌سازی خودکار</span>
+            </div>
+            <div class="store-step-desc">ورود با همان شماره موبایل در برنامه نِمو ← فعال‌سازی فوری بدون کد لایسنس.</div>
+          </div>
+        </div>
+
         <div class="period-switcher" role="tablist" aria-label="دوره اشتراک">
           <button type="button" class="period-btn active" data-period="monthly">ماهانه</button>
           <button type="button" class="period-btn" data-period="quarterly">سه‌ماهه</button>
@@ -482,7 +697,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
           if (subEl) {{
             const months = Math.max(1, Math.round(pr.duration_days / 30));
             const perMonth = Math.round(pr.price_toman / months);
-            subEl.textContent = 'دوره ' + pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز) • معادل ماهی ' + formatTomanFa(perMonth) + ' تومان';
+            subEl.textContent = 'دوره ' + pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز + ۱ روز ارفاقی) • معادل ماهی ' + formatTomanFa(perMonth) + ' تومان';
           }}
           if (buyEl) {{
             buyEl.href = BASE_PATH + '/checkout?plan=' + encodeURIComponent(plan.code) + '&period=' + encodeURIComponent(pr.period_code);
@@ -505,7 +720,7 @@ def render_checkout_page(
     settings: Settings,
     base_path: str = "",
 ) -> str:
-    """Renders the OTP/Password login + order summary + Zarinpal checkout page."""
+    """Renders the OTP login + order summary + Zibal checkout page."""
     bp = (base_path or "").rstrip("/")
     valid_plans = {p["code"] for p in plans}
     safe_plan = selected_plan if selected_plan in valid_plans else "silver"
@@ -530,7 +745,7 @@ def render_checkout_page(
           <div id="auth-logged-out">
             <div class="form-group">
               <label class="form-label" for="co-phone">شماره موبایل مربی</label>
-              <input id="co-phone" type="tel" class="form-control" placeholder="مثال: 09123456789" />
+              <input id="co-phone" type="tel" class="form-control" placeholder="مثال: 09123456789" required autocomplete="tel" inputmode="tel" />
             </div>
 
             <div id="otp-fields">
@@ -609,6 +824,7 @@ def render_checkout_page(
             </div>
           </div>
 
+          <h3 style="font-size:0.98rem;margin-bottom:10px;">۳. تایید قوانین و پرداخت آنلاین</h3>
           <label for="co-accept-terms" style="display:flex;align-items:flex-start;gap:10px;margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);cursor:pointer;font-size:0.84rem;color:#cbd5e1;line-height:1.65;">
             <input type="checkbox" id="co-accept-terms" style="margin-top:4px;width:18px;height:18px;accent-color:#e11d48;flex-shrink:0;cursor:pointer;" />
             <span>
@@ -625,6 +841,14 @@ def render_checkout_page(
           <p id="pay-hint" style="color:#94a3b8;font-size:0.82rem;margin-top:10px;text-align:center;">
             ابتدا با شماره موبایل خود وارد شوید تا دکمه پرداخت فعال شود.
           </p>
+          <div class="post-pay-guide">
+            <div class="post-pay-guide-title">✓ پس از پرداخت چه اتفاقی می‌افتد؟</div>
+            <ul>
+              <li>اشتراک فوراً و بدون نیاز به کد لایسنس به شماره موبایل شما متصل می‌شود.</li>
+              <li>کافیست برنامه ویندوز نِمو را باز کرده و با همین شماره موبایل وارد شوید.</li>
+            </ul>
+            <a href="/download/latest" class="post-pay-dl-link">هنوز برنامه ویندوز را نصب نکرده‌اید؟ دانلود نسخه ۳.۴.۷ ↓</a>
+          </div>
         </aside>
       </div>
     </section>
@@ -711,18 +935,19 @@ def render_checkout_page(
         syncPayButtonState();
       }}
 
-      document.getElementById('send-otp-btn').onclick = async () => {{
-        const phone = document.getElementById('co-phone').value;
-        const res = await fetch(BASE_PATH + '/api/v1/auth/request-otp', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ phone, purpose: 'checkout' }})
-        }});
-        const data = await res.json();
-        if (!res.ok) return showAlert(data.detail || 'خطا در ارسال کد تایید', 'error');
-        document.getElementById('otp-verify-box').classList.remove('hidden');
-        showAlert(data.message + (data.dev_otp ? ' (کد تست: ' + data.dev_otp + ')' : ''), 'success');
-      }};
+      setupOtpSender({{
+        phoneInputId: 'co-phone',
+        sendBtnId: 'send-otp-btn',
+        purpose: 'checkout',
+        basePath: BASE_PATH,
+        defaultLabel: 'ارسال کد تایید ۵ رقمی',
+        resendLabel: 'ارسال مجدد کد تایید',
+        onSuccess: (data) => {{
+          document.getElementById('otp-verify-box').classList.remove('hidden');
+          showAlert((data.message || 'کد تایید ارسال شد.') + (data.dev_otp ? ' (کد تست: ' + data.dev_otp + ')' : ''), 'success');
+        }},
+        onError: (msg) => showAlert(msg, 'error')
+      }});
 
       document.getElementById('verify-otp-btn').onclick = async () => {{
         const phone = document.getElementById('co-phone').value;
@@ -794,10 +1019,11 @@ def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
       <div id="dash-alert" class="alert hidden"></div>
 
       <div id="dash-login-card" class="card" style="max-width:520px;margin:0 auto;">
-        <h2 style="font-size:1.2rem;margin-bottom:14px;">ورود به پنل مربی</h2>
+        <h2 style="font-size:1.2rem;margin-bottom:8px;">ورود به پنل مربی</h2>
+        <p style="color:#94a3b8;font-size:0.86rem;line-height:1.7;margin-bottom:16px;">همان شماره موبایلی را وارد کنید که در برنامه دسکتاپ نِمو یا هنگام خرید اشتراک ثبت کرده‌اید.</p>
         <div class="form-group">
           <label class="form-label" for="dl-phone">شماره موبایل</label>
-          <input id="dl-phone" type="tel" class="form-control" placeholder="09123456789" />
+          <input id="dl-phone" type="tel" class="form-control" placeholder="09123456789" required autocomplete="tel" inputmode="tel" />
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
           <button type="button" id="dl-send-otp" class="btn btn-secondary">ارسال کد پیامکی</button>
@@ -949,18 +1175,19 @@ def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
         loadDashboard();
       }};
 
-      document.getElementById('dl-send-otp').onclick = async () => {{
-        const phone = document.getElementById('dl-phone').value;
-        const res = await fetch(BASE_PATH + '/api/v1/auth/request-otp', {{
-          method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ phone, purpose: 'login' }})
-        }});
-        const data = await res.json();
-        if (!res.ok) return dashAlert(data.detail || 'خطا در ارسال کد', 'error');
-        document.getElementById('dl-otp-wrap').classList.remove('hidden');
-        dashAlert(data.message + (data.dev_otp ? ' (کد تست: ' + data.dev_otp + ')' : ''), 'success');
-      }};
+      setupOtpSender({{
+        phoneInputId: 'dl-phone',
+        sendBtnId: 'dl-send-otp',
+        purpose: 'login',
+        basePath: BASE_PATH,
+        defaultLabel: 'ارسال کد پیامکی',
+        resendLabel: 'ارسال مجدد کد پیامکی',
+        onSuccess: (data) => {{
+          document.getElementById('dl-otp-wrap').classList.remove('hidden');
+          dashAlert((data.message || 'کد تایید ارسال شد.') + (data.dev_otp ? ' (کد تست: ' + data.dev_otp + ')' : ''), 'success');
+        }},
+        onError: (msg) => dashAlert(msg, 'error')
+      }});
 
       document.getElementById('dl-verify-otp').onclick = async () => {{
         const phone = document.getElementById('dl-phone').value;
@@ -991,7 +1218,7 @@ def render_dashboard_page(settings: Settings, base_path: str = "") -> str:
 def render_payment_result_page(result: dict[str, Any], settings: Settings, base_path: str = "") -> str:
     bp = (base_path or "").rstrip("/")
     home_href = bp or "/"
-    """Renders the Zarinpal payment callback receipt or clean error/retry card."""
+    """Renders the Zibal payment callback receipt or clean error/retry card."""
     pay = result.get("payment") or {}
     ok = bool(result.get("ok"))
     msg = html.escape(str(result.get("message") or ""))
