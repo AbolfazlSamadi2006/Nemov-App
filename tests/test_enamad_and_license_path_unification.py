@@ -76,8 +76,8 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
     def test_main_site_pages_version_address_and_license_links(self):
         r_home = self.client.get("/", headers={"host": "nemovapp.ir"})
         self.assertEqual(r_home.status_code, 200)
-        self.assertIn("۳.۴.۷", r_home.text)
-        self.assertNotIn("۳.۴.۶", r_home.text)
+        self.assertIn("۳.۴.۸", r_home.text)
+        self.assertNotIn("۳.۴.۷", r_home.text)
         self.assertIn(EXPECTED_ADDRESS, r_home.text)
         self.assertIn(EXPECTED_POSTAL_FA, r_home.text)
         self.assertIn("support@nemovapp.ir", r_home.text)
@@ -255,7 +255,7 @@ class TestEnamadAndLicensePathUnification(unittest.TestCase):
         # 2. Download redirect
         r_dl = self.client.get("/download/latest", headers={"host": "nemovapp.ir"})
         self.assertEqual(r_dl.status_code, 302)
-        self.assertIn("Nemov_Setup_v3.4.7.exe", r_dl.headers.get("location", ""))
+        self.assertIn("Nemov_Setup_v3.4.8.exe", r_dl.headers.get("location", ""))
 
         # 3. Landing page UX & accessibility checks
         r_home = self.client.get("/", headers={"host": "nemovapp.ir"})

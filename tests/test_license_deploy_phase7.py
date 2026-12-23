@@ -304,7 +304,7 @@ class LicenseDeployPhase7Test(unittest.TestCase):
                 # 1) Main site host -> cloud landing page
                 r_home = client.get("/", headers={"Host": "nemovapp.ir"})
                 self.assertEqual(r_home.status_code, 200)
-                self.assertIn("۳.۴.۷", r_home.text)
+                self.assertIn("۳.۴.۸", r_home.text)
                 self.assertIn('id="pricing"', r_home.text)
 
                 r_terms = client.get("/terms", headers={"Host": "nemovapp.ir"})

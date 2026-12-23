@@ -495,7 +495,9 @@ class DesktopSmsServiceAndDialogTest(unittest.TestCase):
         self.assertFalse(SmsService.create_recharge_order(1001, trainer_phone="09123456789")["success"])
         self.assertFalse(SmsService.create_recharge_order(True, trainer_phone="09123456789")["success"])
         self.assertFalse(SmsService.create_recharge_order(100.5, trainer_phone="09123456789")["success"])
-        self.assertFalse(SmsService.create_recharge_order(100, trainer_phone="")["success"])
+        with patch.object(SmsService, "get_trainer_phone", return_value=""), \
+             patch("urllib.request.urlopen", side_effect=AssertionError("Should not make HTTP call when phone is missing")):
+            self.assertFalse(SmsService.create_recharge_order(100, trainer_phone="")["success"])
         self.assertFalse(SmsService.check_recharge_status("")["success"])
 
         # Mocked HTTP create success

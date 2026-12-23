@@ -257,7 +257,7 @@ class ZibalPaymentGatewayTest(unittest.TestCase):
         act = self.client.post(
             "/api/v1/license/activate",
             headers=headers_dt,
-            json={"hwid": "HWID-ZIBAL-AUTO-RECOVER-01", "device_name": "PC", "os_info": "Win11", "app_version": "3.4.7"},
+            json={"hwid": "HWID-ZIBAL-AUTO-RECOVER-01", "device_name": "PC", "os_info": "Win11", "app_version": "3.4.8"},
         )
         self.assertEqual(act.status_code, 200, act.text)
         self.assertEqual(act.json()["subscription"]["plan_code"], "silver")
@@ -280,7 +280,7 @@ class ZibalPaymentGatewayTest(unittest.TestCase):
         hb = self.client.post(
             "/api/v1/license/heartbeat",
             headers=headers_dt,
-            json={"hwid": "HWID-ZIBAL-AUTO-RECOVER-01", "app_version": "3.4.7"},
+            json={"hwid": "HWID-ZIBAL-AUTO-RECOVER-01", "app_version": "3.4.8"},
         )
         self.assertEqual(hb.status_code, 200, hb.text)
         self.assertEqual(hb.json()["subscription"]["plan_code"], "gold")

@@ -619,7 +619,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
           بر اساس نیاز باشگاه یا فعالیت مربیگری خود پلن مناسب را انتخاب کنید. پرداخت آنلاین از طریق درگاه امن {_gateway_label_fa(settings)} انجام شده و لایسنس بلافاصله روی حساب کاربری نِمو فعال می‌شود.
         </p>
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:14px 0 22px;">
-          <a href="/download/latest" class="btn btn-secondary" style="min-height:44px;display:inline-flex;align-items:center;">دانلود نسخه ویندوز ۳.۴.۷ (۵ روز تست رایگان) ↓</a>
+          <a href="/download/latest" class="btn btn-secondary" style="min-height:44px;display:inline-flex;align-items:center;">دانلود نسخه ویندوز ۳.۴.۸ (۵ روز تست رایگان) ↓</a>
         </div>
 
         <div class="store-steps-strip" aria-label="مراحل خرید و فعال‌سازی اشتراک">
@@ -628,7 +628,7 @@ def render_plans_page(plans: list[dict[str, Any]], settings: Settings, base_path
               <span class="store-step-num">۱</span>
               <span class="store-step-title">نصب و ۵ روز تست رایگان</span>
             </div>
-            <div class="store-step-desc">ابتدا <a href="/download/latest" class="store-step-link">نسخه ویندوز ۳.۴.۷</a> را رایگان نصب و ۵ روز کامل امتحان کنید.</div>
+            <div class="store-step-desc">ابتدا <a href="/download/latest" class="store-step-link">نسخه ویندوز ۳.۴.۸</a> را رایگان نصب و ۵ روز کامل امتحان کنید.</div>
           </div>
           <div class="store-step-card">
             <div class="store-step-head">
@@ -879,7 +879,7 @@ def render_checkout_page(
               <li>اشتراک فوراً و بدون نیاز به کد لایسنس به شماره موبایل شما متصل می‌شود.</li>
               <li>کافیست برنامه ویندوز نِمو را باز کرده و با همین شماره موبایل وارد شوید.</li>
             </ul>
-            <a href="/download/latest" class="post-pay-dl-link">هنوز برنامه ویندوز را نصب نکرده‌اید؟ دانلود نسخه ۳.۴.۷ ↓</a>
+            <a href="/download/latest" class="post-pay-dl-link">هنوز برنامه ویندوز را نصب نکرده‌اید؟ دانلود نسخه ۳.۴.۸ ↓</a>
           </div>
         </aside>
       </div>

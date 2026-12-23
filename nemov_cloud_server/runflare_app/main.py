@@ -282,7 +282,7 @@ _SHOWCASE_ALLOWLIST = frozenset({
     "finance.webp",
 })
 DEFAULT_INSTALLER_DOWNLOAD_URL = (
-    "https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.7/Nemov_Setup_v3.4.7.exe"
+    "https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.8/Nemov_Setup_v3.4.8.exe"
 )
 
 
