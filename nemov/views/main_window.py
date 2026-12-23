@@ -701,15 +701,6 @@ class MainWindow(QMainWindow):
             )
             return False
 
-        if page_id == "sms" and not features.get("sms_panel"):
-            self._show_upgrade_or_readonly_dialog(
-                "ویژه پلن طلایی",
-                "پنل ارسال پیامک هوشمند (SMS) اختصاصی پلن طلایی است.\n"
-                "برای فعال‌سازی، اشتراک خود را به طلایی ارتقا دهید.",
-                checkout_plan="gold",
-            )
-            return False
-
         return True
 
     def _check_write_access(self, target: str) -> bool:

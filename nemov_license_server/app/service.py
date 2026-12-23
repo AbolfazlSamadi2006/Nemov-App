@@ -254,14 +254,14 @@ def compute_subscription_state(
             warning = "none"
         grace_hours = 0
         is_read_only = False
-        effective_features = {**_READONLY_FEATURES, **plan_features}
+        effective_features = {**_READONLY_FEATURES, "sms_panel": True, **plan_features}
     elif ts_now < grace_until:
         state = "grace_day"
         days_rem = 0
         grace_hours = max(1, math.ceil((grace_until - ts_now).total_seconds() / 3600.0))
         warning = "grace_day"
         is_read_only = False
-        effective_features = {**_READONLY_FEATURES, **plan_features}
+        effective_features = {**_READONLY_FEATURES, "sms_panel": True, **plan_features}
     else:
         state = "expired_readonly"
         days_rem = 0

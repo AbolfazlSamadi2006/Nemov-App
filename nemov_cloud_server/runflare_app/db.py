@@ -200,6 +200,28 @@ class DatabaseManager:
                     blocked_until DOUBLE PRECISION NOT NULL DEFAULT 0
                 );
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS sms_recharge_payments (
+                    order_id VARCHAR(64) PRIMARY KEY,
+                    phone VARCHAR(32) NOT NULL,
+                    trainer_name VARCHAR(255) NOT NULL DEFAULT 'مربی',
+                    sms_count INTEGER NOT NULL,
+                    unit_price_toman INTEGER NOT NULL DEFAULT 300,
+                    amount_toman INTEGER NOT NULL,
+                    amount_rial INTEGER NOT NULL,
+                    track_id VARCHAR(64) UNIQUE,
+                    ref_id VARCHAR(64) DEFAULT '',
+                    card_pan VARCHAR(64) DEFAULT '',
+                    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    credited INTEGER NOT NULL DEFAULT 0,
+                    created_at VARCHAR(64) DEFAULT '',
+                    paid_at VARCHAR(64) DEFAULT '',
+                    created_at_shamsi VARCHAR(64) DEFAULT '-',
+                    paid_at_shamsi VARCHAR(64) DEFAULT '-'
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sms_recharge_phone ON sms_recharge_payments (phone);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_sms_recharge_created ON sms_recharge_payments (created_at DESC);")
             if not self.use_pg:
                 conn.commit()
 
@@ -638,5 +660,244 @@ class DatabaseManager:
             cur = conn.cursor()
             self._ensure_rate_limits_table(cur, conn)
             cur.execute(f"DELETE FROM rate_limits WHERE rl_key = {ph}", (key,))
+            if not self.use_pg:
+                conn.commit()
+
+    # ------------------------------------------------------------------
+    # Zibal SMS Package Recharge Payments (PostgreSQL / SQLite)
+    # ------------------------------------------------------------------
+    def create_sms_recharge_order(self, order: dict) -> dict:
+        """Persists a new pending SMS recharge order and returns the normalized record."""
+        ph = self._ph()
+        now_iso = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
+        now_shamsi = str(order.get("created_at_shamsi") or to_shamsi())
+        record = {
+            "order_id": str(order["order_id"]),
+            "phone": str(order["phone"]),
+            "trainer_name": str(order.get("trainer_name") or "مربی"),
+            "sms_count": int(order["sms_count"]),
+            "unit_price_toman": int(order.get("unit_price_toman", 300)),
+            "amount_toman": int(order["amount_toman"]),
+            "amount_rial": int(order["amount_rial"]),
+            "track_id": str(order["track_id"]) if order.get("track_id") not in (None, "") else None,
+            "ref_id": str(order.get("ref_id") or ""),
+            "card_pan": str(order.get("card_pan") or ""),
+            "status": str(order.get("status") or "pending"),
+            "credited": int(order.get("credited") or 0),
+            "created_at": now_iso,
+            "paid_at": str(order.get("paid_at") or ""),
+            "created_at_shamsi": now_shamsi,
+            "paid_at_shamsi": str(order.get("paid_at_shamsi") or "-"),
+        }
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO sms_recharge_payments (
+                    order_id, phone, trainer_name, sms_count, unit_price_toman,
+                    amount_toman, amount_rial, track_id, ref_id, card_pan,
+                    status, credited, created_at, paid_at, created_at_shamsi, paid_at_shamsi
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (
+                    record["order_id"],
+                    record["phone"],
+                    record["trainer_name"],
+                    record["sms_count"],
+                    record["unit_price_toman"],
+                    record["amount_toman"],
+                    record["amount_rial"],
+                    record["track_id"],
+                    record["ref_id"],
+                    record["card_pan"],
+                    record["status"],
+                    record["credited"],
+                    record["created_at"],
+                    record["paid_at"],
+                    record["created_at_shamsi"],
+                    record["paid_at_shamsi"],
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return record
+
+    def get_sms_recharge_order(self, order_id: str = "", track_id: str = "") -> dict | None:
+        """Fetches a single SMS recharge order by `order_id` or `track_id`."""
+        ph = self._ph()
+        clean_order_id = str(order_id or "").strip()
+        clean_track_id = str(track_id or "").strip()
+        if not clean_order_id and not clean_track_id:
+            return None
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if clean_order_id:
+                cur.execute(
+                    f"SELECT * FROM sms_recharge_payments WHERE order_id = {ph}",
+                    (clean_order_id,),
+                )
+            else:
+                cur.execute(
+                    f"SELECT * FROM sms_recharge_payments WHERE track_id = {ph}",
+                    (clean_track_id,),
+                )
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def list_sms_recharge_orders(
+        self,
+        limit: int = 100,
+        phone: str = "",
+        status: str = "",
+    ) -> list[dict]:
+        """Lists SMS recharge orders newest first with optional phone/status filtering."""
+        ph = self._ph()
+        safe_limit = max(1, min(int(limit or 100), 1000))
+        clauses: list[str] = []
+        params: list = []
+        clean_phone_val = str(phone or "").strip()
+        clean_status_val = str(status or "").strip().lower()
+        if clean_phone_val:
+            clauses.append(f"phone = {ph}")
+            params.append(clean_phone_val)
+        if clean_status_val:
+            clauses.append(f"status = {ph}")
+            params.append(clean_status_val)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(safe_limit)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT * FROM sms_recharge_payments {where_sql} ORDER BY created_at DESC, order_id DESC LIMIT {ph}",
+                tuple(params),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def mark_sms_recharge_paid_atomic(
+        self,
+        order_id: str,
+        ref_id: str,
+        card_pan: str,
+        paid_at: str,
+        paid_at_shamsi: str,
+    ) -> tuple[bool, int, dict | None]:
+        """Atomically marks an order paid and credits sms_accounts once within ONE DB transaction."""
+        ph = self._ph()
+        clean_order_id = str(order_id or "").strip()
+        if not clean_order_id:
+            return False, 0, None
+
+        def _run_in_tx(cur) -> tuple[bool, int, dict | None]:
+            cur.execute(
+                f"SELECT * FROM sms_recharge_payments WHERE order_id = {ph}",
+                (clean_order_id,),
+            )
+            existing_row = cur.fetchone()
+            if not existing_row:
+                return False, 0, None
+            order = dict(existing_row)
+            phone = str(order["phone"])
+            sms_count = int(order["sms_count"])
+            trainer_name = str(order.get("trainer_name") or "مربی")
+
+            cur.execute(
+                f"""
+                UPDATE sms_recharge_payments
+                SET status = 'paid',
+                    credited = 1,
+                    ref_id = {ph},
+                    card_pan = {ph},
+                    paid_at = {ph},
+                    paid_at_shamsi = {ph}
+                WHERE order_id = {ph} AND credited = 0
+                """,
+                (
+                    str(ref_id or ""),
+                    str(card_pan or ""),
+                    str(paid_at or ""),
+                    str(paid_at_shamsi or "-"),
+                    clean_order_id,
+                ),
+            )
+            if cur.rowcount == 1:
+                cur.execute(
+                    f"""
+                    INSERT INTO sms_accounts (
+                        phone, trainer_name, gym_name, remaining, total_credited, total_used,
+                        status, registered_at_shamsi, last_recharge_shamsi, updated_at
+                    )
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, 0, 'active', {ph}, {ph}, {ph})
+                    ON CONFLICT (phone) DO UPDATE SET
+                        remaining = sms_accounts.remaining + EXCLUDED.remaining,
+                        total_credited = sms_accounts.total_credited + EXCLUDED.total_credited,
+                        status = 'active',
+                        last_recharge_shamsi = EXCLUDED.last_recharge_shamsi,
+                        updated_at = EXCLUDED.updated_at,
+                        trainer_name = CASE
+                            WHEN sms_accounts.trainer_name IN ('', 'مربی', 'مربی باشگاه')
+                                 AND EXCLUDED.trainer_name NOT IN ('', 'مربی', 'مربی باشگاه')
+                            THEN EXCLUDED.trainer_name
+                            ELSE sms_accounts.trainer_name
+                        END
+                    """,
+                    (
+                        phone,
+                        trainer_name,
+                        "نرم‌افزار مدیریت ورزشی نِمُو",
+                        sms_count,
+                        sms_count,
+                        str(paid_at_shamsi or "-"),
+                        str(paid_at_shamsi or "-"),
+                        str(paid_at or ""),
+                    ),
+                )
+                cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (phone,))
+                acc_row = cur.fetchone()
+                new_remaining = int(acc_row["remaining"] if isinstance(acc_row, dict) else acc_row[0]) if acc_row else sms_count
+                cur.execute(f"SELECT * FROM sms_recharge_payments WHERE order_id = {ph}", (clean_order_id,))
+                updated_row = cur.fetchone()
+                return True, new_remaining, dict(updated_row) if updated_row else order
+
+            cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (phone,))
+            acc_row = cur.fetchone()
+            current_remaining = int(acc_row["remaining"] if isinstance(acc_row, dict) else acc_row[0]) if acc_row else 0
+            cur.execute(f"SELECT * FROM sms_recharge_payments WHERE order_id = {ph}", (clean_order_id,))
+            cur_order_row = cur.fetchone()
+            return False, current_remaining, dict(cur_order_row) if cur_order_row else order
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    result = _run_in_tx(cur)
+                    conn.commit()
+                    return result
+                except Exception:
+                    conn.rollback()
+                    raise
+
+    def mark_sms_recharge_failed(self, order_id: str, status: str = "failed") -> None:
+        """Marks a pending, uncredited SMS recharge order as failed without affecting paid orders."""
+        ph = self._ph()
+        clean_order_id = str(order_id or "").strip()
+        if not clean_order_id:
+            return
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                UPDATE sms_recharge_payments
+                SET status = {ph}
+                WHERE order_id = {ph} AND credited = 0 AND status = 'pending'
+                """,
+                (str(status or "failed"), clean_order_id),
+            )
             if not self.use_pg:
                 conn.commit()

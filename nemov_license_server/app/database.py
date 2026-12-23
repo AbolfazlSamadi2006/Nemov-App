@@ -118,6 +118,17 @@ def seed_default_plans(session: Session) -> None:
                 if plan is None:
                     raise
 
+        # Idempotently enable sms_panel on all existing plans without overwriting admin edits.
+        if plan.features_json:
+            try:
+                existing_features = json.loads(plan.features_json)
+            except (TypeError, json.JSONDecodeError):
+                existing_features = None
+            if isinstance(existing_features, dict) and existing_features.get("sms_panel") is not True:
+                existing_features["sms_panel"] = True
+                plan.features_json = json.dumps(existing_features, ensure_ascii=False, sort_keys=True)
+                session.flush()
+
         for period_code, p_data in seed["prices"].items():
             existing_price = session.scalar(
                 select(PlanPrice).where(

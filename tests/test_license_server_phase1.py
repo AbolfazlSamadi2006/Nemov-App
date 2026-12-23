@@ -146,6 +146,7 @@ class LicenseServerPhase1Test(unittest.TestCase):
         )
         # Bronze MUST include cloud_sync_latest=True so single-device users can move data on logout/login
         self.assertTrue(plans["bronze"]["features"]["cloud_sync_latest"])
+        self.assertTrue(plans["bronze"]["features"]["sms_panel"])
         self.assertFalse(plans["bronze"]["features"]["accounting"])
 
         self.assertEqual(plans["silver"]["star_color"], "silver")
@@ -156,7 +157,7 @@ class LicenseServerPhase1Test(unittest.TestCase):
         )
         self.assertTrue(plans["silver"]["features"]["accounting"])
         self.assertTrue(plans["silver"]["features"]["custom_branding"])
-        self.assertFalse(plans["silver"]["features"]["sms_panel"])
+        self.assertTrue(plans["silver"]["features"]["sms_panel"])
 
         self.assertEqual(plans["gold"]["star_color"], "gold")
         self.assertEqual(plans["gold"]["max_devices"], 3)

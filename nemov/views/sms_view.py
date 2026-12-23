@@ -1418,8 +1418,30 @@ class SmsView(QWidget):
         self._apply_balance_card_style()
 
     def show_recharge_dialog(self):
-        dlg = RechargeInfoDialog(self)
+        from nemov.views.components.sms_recharge_dialog import SmsRechargeDialog
+        current_bal = 0
+        try:
+            current_bal = int((self._balance_data or {}).get("remaining") or 0)
+        except (TypeError, ValueError):
+            current_bal = 0
+        dlg = SmsRechargeDialog(self, current_balance=current_bal)
+        dlg.recharged_signal.connect(self._on_recharge_completed)
         dlg.exec()
+
+    def _on_recharge_completed(self, new_balance: int):
+        try:
+            bal = max(0, int(new_balance))
+        except (TypeError, ValueError):
+            bal = 0
+        if not isinstance(self._balance_data, dict):
+            self._balance_data = {}
+        self._balance_data["success"] = True
+        self._balance_data["remaining"] = bal
+        self._balance_data["total_credited"] = max(int(self._balance_data.get("total_credited") or 0), bal)
+        self.lbl_balance_val.setText(f"{bal:,} عدد" if bal > 0 else "۰ عدد (در انتظار شارژ)")
+        self._balance_state = "positive" if bal > 0 else "zero_wait"
+        self._apply_balance_card_style()
+        self.refresh_balance()
 
     def set_holiday_reason_preset(self, reason: str):
         self.input_dyn_reason.setText(reason)

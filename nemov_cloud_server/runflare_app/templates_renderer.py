@@ -39,10 +39,15 @@ def escape_js(s) -> str:
     text = str(s if s is not None else "")
     return (
         text.replace("\\", "\\\\")
-        .replace("'", "\\'")
-        .replace('"', '\\"')
+        .replace("'", "\\u0027")
+        .replace('"', "\\u0022")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
         .replace("\n", "\\n")
-        .replace("\r", "")
+        .replace("\r", "\\r")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
     )
 
 
@@ -174,11 +179,13 @@ def render_dashboard_page(
     total_sms_remaining: int,
     total_sms_sent: int,
     sms_logs: list,
+    sms_recharges: list | None = None,
 ) -> str:
     trainer_rows = []
     for idx, t in enumerate(trainers):
         phone = t.get("phone", "")
         tname = t.get("trainer_name") or "مربی ناشناس"
+        bkp_confirm = f"آیا از حذف دیتابیس مربی '{tname or phone}' از سرور اطمینان دارید؟"
         trainer_rows.append(f"""
         <tr>
             <td style="color: #A1A1AA; font-family: monospace;">{idx + 1}</td>
@@ -189,8 +196,8 @@ def render_dashboard_page(
             <td>
                 <div class="actions-group">
                     <a href="/api/backup/download/{quote(phone)}" class="btn-action btn-download" title="دریافت فایل SQLite دیتابیس مربی">📥 دانلود دیتابیس</a>
-                    <button type="button" class="btn-action" style="background: #10B981; color: #FFF;" onclick="quickFillRecharge('{escape_js(phone)}', '{escape_js(tname)}')" title="شارژ سریع بسته پیامک برای این مربی">⚡ شارژ پیامک</button>
-                    <form action="/api/backup/delete/{quote(phone)}" method="POST" style="display: inline;" onsubmit="return confirm('آیا از حذف دیتابیس مربی \\'{escape_js(tname or phone)}\\' از سرور اطمینان دارید؟');">
+                    <button type="button" class="btn-action" style="background: #10B981; color: #FFF;" data-quick-recharge-phone="{escape_html(phone)}" data-quick-recharge-name="{escape_html(tname)}" title="شارژ سریع بسته پیامک برای این مربی">⚡ شارژ پیامک</button>
+                    <form action="/api/backup/delete/{quote(phone)}" method="POST" style="display: inline;" data-confirm-msg="{escape_html(bkp_confirm)}">
                         <button type="submit" class="btn-action btn-delete" title="حذف این نسخه پشتیبان از سرور">🗑️</button>
                     </form>
                 </div>
@@ -204,6 +211,7 @@ def render_dashboard_page(
         is_vid = m.get("type") == "video"
         type_badge = '<span class="badge-type badge-video">🎬 ویدیو</span>' if is_vid else '<span class="badge-type badge-image">🖼️ تصویر</span>'
         title_fa = resolve_exercise_title(fn)
+        media_confirm = f"آیا از حذف کامل فایل رسانه '{fn}' از سرور اطمینان دارید؟"
         play_btn = (
             f'<a href="/video/{quote(fn)}" target="_blank" class="btn-action btn-play">▶️ پخش ویدیو</a>'
             if is_vid
@@ -220,8 +228,8 @@ def render_dashboard_page(
             <td>
                 <div class="actions-group">
                     {play_btn}
-                    <button type="button" class="btn-action btn-copy" onclick="copyMediaLink('{escape_js(m.get('url', ''))}')">📋 کپی لینک</button>
-                    <form action="/api/media/delete" method="POST" style="display: inline;" onsubmit="return confirm('آیا از حذف کامل فایل رسانه \\'{escape_js(fn)}\\' از سرور اطمینان دارید؟');">
+                    <button type="button" class="btn-action btn-copy" data-copy-media-url="{escape_html(m.get('url', ''))}">📋 کپی لینک</button>
+                    <form action="/api/media/delete" method="POST" style="display: inline;" data-confirm-msg="{escape_html(media_confirm)}">
                         <input type="hidden" name="filename" value="{escape_html(fn)}">
                         <input type="hidden" name="type" value="{escape_html(m.get('type', 'video'))}">
                         <button type="submit" class="btn-action btn-delete">🗑️</button>
@@ -255,7 +263,7 @@ def render_dashboard_page(
             <td>{status_badge}</td>
             <td>
                 <div class="actions-group">
-                    <button type="button" class="btn-action" style="background: #10B981; color: #FFF;" onclick="quickFillRecharge('{escape_js(s.get('phone', ''))}', '{escape_js(s.get('trainer_name', ''))}')">➕ شارژ مجدد</button>
+                    <button type="button" class="btn-action" style="background: #10B981; color: #FFF;" data-quick-recharge-phone="{escape_html(s.get('phone', ''))}" data-quick-recharge-name="{escape_html(s.get('trainer_name', ''))}">➕ شارژ مجدد</button>
                 </div>
             </td>
         </tr>""")
@@ -283,6 +291,38 @@ def render_dashboard_page(
             <td style="font-size: 11px; color: #10B981;">{escape_html(l.get("detail", "موفق"))}</td>
         </tr>""")
     sms_logs_html = "".join(log_rows)
+
+    sms_recharges_list = list(sms_recharges or [])
+    paid_recharges = [r for r in sms_recharges_list if str(r.get("status") or "").lower() == "paid"]
+    recharge_paid_count = len(paid_recharges)
+    recharge_total_sms_sold = sum(int(r.get("sms_count") or 0) for r in paid_recharges)
+    recharge_total_revenue_toman = sum(int(r.get("amount_toman") or 0) for r in paid_recharges)
+
+    recharge_rows = []
+    for idx, r in enumerate(sms_recharges_list):
+        r_status = str(r.get("status") or "pending").lower()
+        if r_status == "paid":
+            r_badge = '<span class="badge-type" style="background: rgba(16, 185, 129, 0.16); color: #19E99C; border: 1px solid #10B981;">موفق</span>'
+        elif r_status == "failed":
+            r_badge = '<span class="badge-type" style="background: rgba(228, 51, 60, 0.16); color: #F87171; border: 1px solid #E4333C;">ناموفق</span>'
+        else:
+            r_badge = '<span class="badge-type" style="background: rgba(245, 158, 11, 0.16); color: #FBBF24; border: 1px solid #D97706;">در انتظار</span>'
+        r_date = r.get("paid_at_shamsi") if (r_status == "paid" and r.get("paid_at_shamsi") not in (None, "", "-")) else (r.get("created_at_shamsi") or "-")
+        r_track = r.get("track_id") or "-"
+        r_ref = r.get("ref_id") or "-"
+        recharge_rows.append(f"""
+        <tr>
+            <td style="color: #A1A1AA; font-family: monospace;">{idx + 1}</td>
+            <td class="name-cell">{escape_html(r.get("trainer_name") or "مربی")}</td>
+            <td style="direction: ltr; text-align: right; font-family: monospace; color: #9CA3AF;"><span dir="ltr" style="unicode-bidi: isolate;">{escape_html(r.get("phone") or "")}</span></td>
+            <td style="color: #60A5FA; font-weight: bold;">{to_fa_num(int(r.get("sms_count") or 0))} <span style="font-size: 11px; font-weight: normal; color: #A1A1AA;">پیامک</span></td>
+            <td style="color: #10B981; font-weight: bold;">{to_fa_num(int(r.get("amount_toman") or 0))} <span style="font-size: 11px; font-weight: normal; color: #A1A1AA;">تومان</span></td>
+            <td style="font-size: 12px; color: #A1A1AA;"><span dir="ltr" style="unicode-bidi: isolate;">{escape_html(r_date)}</span></td>
+            <td style="direction: ltr; text-align: right; font-family: monospace; font-size: 12px; color: #CBD5E1;"><span dir="ltr" style="unicode-bidi: isolate;">{escape_html(r_track)}</span></td>
+            <td style="direction: ltr; text-align: right; font-family: monospace; font-size: 12px; color: #19E99C;"><span dir="ltr" style="unicode-bidi: isolate;">{escape_html(r_ref)}</span></td>
+            <td>{r_badge}</td>
+        </tr>""")
+    recharge_rows_html = "".join(recharge_rows)
 
     media_last_date = media_list[0].get("upload_shamsi", "-") if media_list else "هنوز رسانه‌ای آپلود نشده"
 
@@ -325,6 +365,15 @@ def render_dashboard_page(
                     </table>
                 </div>""" if sms_logs else """
                 <div class="empty-state"><p style="font-size: 15px;">هنوز هیچ پیامی ارسال نشده است.</p></div>"""
+
+    recharges_body = f"""
+                <div class="table-responsive">
+                    <table id="smsRechargesTable">
+                        <thead><tr><th>ردیف</th><th>نام مربی</th><th>شماره موبایل</th><th>تعداد پیامک</th><th>مبلغ پرداختی (تومان)</th><th>تاریخ و ساعت شمسی</th><th>شماره پیگیری زیبال (trackId)</th><th>شماره رسید بانک (Ref ID)</th><th>وضعیت</th></tr></thead>
+                        <tbody>{recharge_rows_html}</tbody>
+                    </table>
+                </div>""" if sms_recharges_list else """
+                <div class="empty-state"><p style="font-size: 15px;">هنوز هیچ خرید آنلاین بسته‌ی پیامکی ثبت نشده است.</p></div>"""
 
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
@@ -472,6 +521,18 @@ def render_dashboard_page(
                 </div>
                 {sms_body}
             </div>
+            <div class="stats-grid" style="margin-bottom: 18px;">
+                <div class="stat-card"><div class="stat-icon icon-green">✅</div><div class="stat-info"><h3>{to_fa_num(recharge_paid_count)} خرید</h3><p>تعداد خریدهای موفق آنلاین پیامک</p></div></div>
+                <div class="stat-card"><div class="stat-icon icon-blue">📦</div><div class="stat-info"><h3>{to_fa_num(recharge_total_sms_sold)} پیامک</h3><p>مجموع پیامک‌های فروخته‌شده</p></div></div>
+                <div class="stat-card"><div class="stat-icon icon-purple">💰</div><div class="stat-info"><h3>{to_fa_num(recharge_total_revenue_toman)} تومان</h3><p>مجموع درآمد فروش بسته پیامکی</p></div></div>
+            </div>
+            <div class="table-card" style="margin-bottom: 24px;">
+                <div class="table-header">
+                    <h2>💳 تاریخچه خریدهای آنلاین بسته‌ی پیامکی</h2>
+                    <input type="text" id="searchSmsRechargesInput" class="search-input" placeholder="🔍 جستجو بر اساس نام، موبایل، trackId یا Ref ID..." onkeyup="filterTable('smsRechargesTable', 'searchSmsRechargesInput', [1, 2, 6, 7])">
+                </div>
+                {recharges_body}
+            </div>
             <div class="table-card">
                 <div class="table-header"><h2>📤 گزارش آخرین پیامک‌های ارسالی مربیان به شاگردان</h2></div>
                 {logs_body}
@@ -533,6 +594,26 @@ def render_dashboard_page(
                 tr[i].style.display = matched ? "" : "none";
             }}
         }}
+        document.addEventListener('click', function(ev) {{
+            var target = ev.target && ev.target.closest ? ev.target.closest('[data-quick-recharge-phone],[data-copy-media-url]') : null;
+            if (!target) return;
+            if (target.hasAttribute('data-quick-recharge-phone')) {{
+                quickFillRecharge(
+                    target.getAttribute('data-quick-recharge-phone') || '',
+                    target.getAttribute('data-quick-recharge-name') || ''
+                );
+            }} else if (target.hasAttribute('data-copy-media-url')) {{
+                copyMediaLink(target.getAttribute('data-copy-media-url') || '');
+            }}
+        }});
+        document.addEventListener('submit', function(ev) {{
+            var form = ev.target;
+            if (form && form.hasAttribute && form.hasAttribute('data-confirm-msg')) {{
+                if (!confirm(form.getAttribute('data-confirm-msg') || '')) {{
+                    ev.preventDefault();
+                }}
+            }}
+        }});
     </script>
 </body>
 </html>"""
@@ -994,5 +1075,273 @@ def render_legal_page(page_key: str) -> str:
             }});
         }})();
     </script>
+</body>
+</html>"""
+
+
+def render_sms_payment_receipt(
+    state: str,
+    order: dict | None = None,
+    new_balance: int | None = None,
+    already_credited: bool = False,
+    title: str = "",
+    message: str = "",
+    track_id: str = "",
+) -> str:
+    """Renders mobile-responsive RTL digital bank receipt for Zibal SMS package recharge callback."""
+    order_data = order or {}
+    t_name = escape_html(order_data.get("trainer_name") or "مربی")
+    t_phone = escape_html(order_data.get("phone") or "-")
+    sms_count_num = int(order_data.get("sms_count") or 0)
+    amount_toman_num = int(order_data.get("amount_toman") or 0)
+    track_val = escape_html(order_data.get("track_id") or track_id or "-")
+    ref_val = escape_html(order_data.get("ref_id") or "-")
+    paid_shamsi = escape_html(
+        order_data.get("paid_at_shamsi")
+        if order_data.get("paid_at_shamsi") not in (None, "", "-")
+        else (order_data.get("created_at_shamsi") or "-")
+    )
+    balance_num = int(new_balance) if new_balance is not None else None
+
+    if state == "success":
+        badge_cls = "badge-ok"
+        icon_char = "✓"
+        heading = escape_html(title or "پرداخت موفق و شارژ آنی انجام شد")
+        subtitle = escape_html(
+            message
+            or (
+                "این تراکنش قبلاً تایید و اعتبار به حساب پیامکی شما اضافه شده است."
+                if already_credited
+                else "اعتبار پیامک‌های خریداری‌شده به‌صورت خودکار به پنل شما افزوده گردید."
+            )
+        )
+        accent_border = "rgba(25, 233, 156, 0.45)"
+        details_html = f"""
+            <div class="row highlight-row"><span>شماره رسید بانک (Ref ID)</span><strong class="ltr mono ref-val">{ref_val}</strong></div>
+            <div class="row"><span>شماره پیگیری زیبال (trackId)</span><strong class="ltr mono">{track_val}</strong></div>
+            <div class="row"><span>نام مربی</span><strong>{t_name}</strong></div>
+            <div class="row"><span>شماره موبایل</span><strong class="ltr mono">{t_phone}</strong></div>
+            <div class="row"><span>تعداد پیامک خریداری‌شده</span><strong>{to_fa_num(sms_count_num)} پیامک خدماتی</strong></div>
+            <div class="row"><span>مبلغ پرداختی</span><strong>{to_fa_num(amount_toman_num)} تومان</strong></div>
+            {f'<div class="row balance-row"><span>موجودی جدید پنل پیامک</span><strong>{to_fa_num(balance_num)} پیامک</strong></div>' if balance_num is not None else ''}
+            <div class="row"><span>تاریخ و ساعت تراکنش</span><strong class="ltr">{paid_shamsi}</strong></div>
+        """
+        note_html = '<div class="notice notice-ok">هم‌اکنون می‌توانید به نرم‌افزار نِمو بازگردید؛ موجودی جدید به‌صورت خودکار نمایش داده می‌شود.</div>'
+    elif state == "failed":
+        badge_cls = "badge-fail"
+        icon_char = "✕"
+        heading = escape_html(title or "پرداخت ناموفق بود")
+        subtitle = escape_html(message or "تراکنش در درگاه بانکی تایید نشد یا توسط کاربر لغو گردید.")
+        accent_border = "rgba(228, 51, 60, 0.48)"
+        details_html = f"""
+            <div class="row"><span>شماره پیگیری زیبال (trackId)</span><strong class="ltr mono">{track_val}</strong></div>
+            <div class="row"><span>نام مربی</span><strong>{t_name}</strong></div>
+            <div class="row"><span>شماره موبایل</span><strong class="ltr mono">{t_phone}</strong></div>
+            <div class="row"><span>تعداد پیامک درخواستی</span><strong>{to_fa_num(sms_count_num)} پیامک</strong></div>
+            <div class="row"><span>مبلغ سفارش</span><strong>{to_fa_num(amount_toman_num)} تومان</strong></div>
+            <div class="row"><span>تاریخ و ساعت</span><strong class="ltr">{paid_shamsi}</strong></div>
+        """
+        note_html = '<div class="notice notice-fail">طبق قوانین شبکه شاپرک، در صورت کسر وجه از حساب بانکی شما، مبلغ طی حداکثر ۷۲ ساعت کاری به‌صورت خودکار به حساب مبدأ بازگردانده می‌شود.</div>'
+    else:
+        badge_cls = "badge-fail"
+        icon_char = "!"
+        heading = escape_html(title or "سفارش یافت نشد")
+        subtitle = escape_html(message or "شناسه پیگیری واردشده در سامانه ثبت نشده است.")
+        accent_border = "rgba(228, 51, 60, 0.45)"
+        details_html = (
+            f'<div class="row"><span>شناسه پیگیری (trackId)</span><strong class="ltr mono">{track_val}</strong></div>'
+            if track_val != "-"
+            else ""
+        )
+        note_html = '<div class="notice notice-fail">در صورت بروز مشکل می‌توانید با پشتیبانی رسمی نِمو در تلگرام (<span dir="ltr">@AqaSamadi</span>) در ارتباط باشید.</div>'
+
+    return f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{heading} | سامانه پیامک نِمُو</title>
+    <style>
+        {SHARED_FONT_CSS}
+        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        body {{
+            background: radial-gradient(circle at top center, rgba(16, 185, 129, 0.16), transparent 48%),
+                        radial-gradient(circle at bottom left, rgba(228, 51, 60, 0.10), transparent 44%),
+                        #040A10;
+            color: #E2E8F0;
+            font-family: var(--font-body);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px 14px;
+            line-height: 1.7;
+        }}
+        .receipt-card {{
+            width: 100%;
+            max-width: 520px;
+            background: linear-gradient(165deg, rgba(10, 22, 32, 0.96), rgba(4, 10, 16, 0.99));
+            border: 1px solid {accent_border};
+            border-radius: 20px;
+            padding: 28px 22px 24px;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+        }}
+        .brand-top {{
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin-bottom: 20px;
+        }}
+        .brand-top img {{
+            width: 38px;
+            height: 38px;
+            border-radius: 10px;
+            object-fit: contain;
+        }}
+        .brand-top span {{
+            font-family: var(--font-heading);
+            font-size: 15px;
+            font-weight: 800;
+            color: #F8FAFC;
+        }}
+        .status-head {{
+            text-align: center;
+            margin-bottom: 20px;
+        }}
+        .status-badge {{
+            width: 66px;
+            height: 66px;
+            border-radius: 50%;
+            margin: 0 auto 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 30px;
+            font-weight: 900;
+        }}
+        .badge-ok {{
+            background: rgba(16, 185, 129, 0.16);
+            color: #19E99C;
+            border: 2px solid #19E99C;
+            box-shadow: 0 0 26px rgba(25, 233, 156, 0.25);
+        }}
+        .badge-fail {{
+            background: rgba(228, 51, 60, 0.16);
+            color: #F87171;
+            border: 2px solid #E4333C;
+            box-shadow: 0 0 26px rgba(228, 51, 60, 0.22);
+        }}
+        h1 {{
+            font-family: var(--font-heading);
+            font-size: 20px;
+            font-weight: 800;
+            color: #FFFFFF;
+            margin-bottom: 6px;
+        }}
+        .subtitle {{
+            font-size: 13.5px;
+            color: #94A3B8;
+        }}
+        .details {{
+            background: rgba(4, 10, 16, 0.72);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 14px;
+            padding: 8px 14px;
+            margin-bottom: 16px;
+        }}
+        .row {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 4px;
+            border-bottom: 1px dashed rgba(148, 163, 184, 0.18);
+            font-size: 13px;
+        }}
+        .row:last-child {{ border-bottom: none; }}
+        .row span {{ color: #94A3B8; }}
+        .row strong {{ color: #F1F5F9; font-weight: 700; text-align: left; }}
+        .highlight-row strong.ref-val {{ color: #19E99C; font-size: 15px; letter-spacing: 0.4px; }}
+        .balance-row strong {{ color: #10B981; font-size: 14.5px; }}
+        .ltr {{ direction: ltr; unicode-bidi: isolate; display: inline-block; }}
+        .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }}
+        .notice {{
+            border-radius: 12px;
+            padding: 12px 14px;
+            font-size: 12.5px;
+            line-height: 1.75;
+            margin-bottom: 18px;
+        }}
+        .notice-ok {{
+            background: rgba(16, 185, 129, 0.10);
+            border: 1px solid rgba(25, 233, 156, 0.30);
+            color: #A7F3D0;
+        }}
+        .notice-fail {{
+            background: rgba(228, 51, 60, 0.10);
+            border: 1px solid rgba(228, 51, 60, 0.32);
+            color: #FECACA;
+        }}
+        .actions {{
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }}
+        .btn {{
+            flex: 1 1 180px;
+            min-height: 44px;
+            border-radius: 11px;
+            text-decoration: none;
+            font-family: var(--font-heading);
+            font-size: 13.5px;
+            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: opacity 0.2s;
+        }}
+        .btn:hover {{ opacity: 0.92; }}
+        .btn-primary {{
+            background: linear-gradient(135deg, #10B981, #059669);
+            color: #04120C;
+        }}
+        .btn-ghost {{
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #E2E8F0;
+        }}
+        .foot {{
+            margin-top: 16px;
+            text-align: center;
+            font-size: 11.5px;
+            color: #64748B;
+        }}
+        @media (max-width: 420px) {{
+            .receipt-card {{ padding: 22px 16px 20px; border-radius: 16px; }}
+            .row {{ font-size: 12.2px; flex-wrap: wrap; }}
+            h1 {{ font-size: 18px; }}
+        }}
+    </style>
+</head>
+<body>
+    <main class="receipt-card">
+        <div class="brand-top">
+            <img src="/images/nemov_logo.webp" alt="نِمو">
+            <span>رسید دیجیتال سامانه پیامک نِمُو</span>
+        </div>
+        <div class="status-head">
+            <div class="status-badge {badge_cls}">{icon_char}</div>
+            <h1>{heading}</h1>
+            <p class="subtitle">{subtitle}</p>
+        </div>
+        {f'<section class="details">{details_html}</section>' if details_html else ''}
+        {note_html}
+        <div class="actions">
+            <a href="https://nemovapp.ir" class="btn btn-primary">بازگشت به وب‌سایت نِمو</a>
+            <a href="https://t.me/AqaSamadi" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">پشتیبانی تلگرام</a>
+        </div>
+        <div class="foot">پرداخت امن از طریق شبکه شاپرک و درگاه زیبال • نِمُو © ۲۰۲۶</div>
+    </main>
 </body>
 </html>"""

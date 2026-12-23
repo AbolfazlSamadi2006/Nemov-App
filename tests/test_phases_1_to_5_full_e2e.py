@@ -315,7 +315,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
             account_id = int(accounts[0]["id"])
             self.assertEqual(accounts[0]["subscription"]["plan_code"], "bronze")
 
-        # 5) Heartbeat on ClubPC enforces Bronze tier (accounting/sms/history/media=False, sync_latest=True)
+        # 5) Heartbeat on ClubPC enforces Bronze tier (accounting/history/media=False, sync_latest/sms_panel=True)
         ok_hb1, hb1 = club_lic.send_heartbeat()
         self.assertTrue(ok_hb1, hb1)
         st_bronze = club_lic.get_effective_state()
@@ -323,7 +323,7 @@ class Phases1To5FullE2ETest(unittest.TestCase):
         self.assertEqual(st_bronze["plan_code"], "bronze")
         self.assertTrue(st_bronze["features"]["cloud_sync_latest"])
         self.assertFalse(st_bronze["features"]["accounting"])
-        self.assertFalse(st_bronze["features"]["sms_panel"])
+        self.assertTrue(st_bronze["features"]["sms_panel"])
         self.assertFalse(st_bronze["features"]["cloud_backup_history"])
         self.assertFalse(st_bronze["features"]["cloud_media"])
 

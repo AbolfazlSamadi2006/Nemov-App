@@ -77,6 +77,10 @@ class SmsService:
     # In-memory OTP cache for SMS: {phone: {"code": "12345", "expires_at": timestamp, "attempts": 0}}
     _otp_cache: Dict[str, Dict[str, Any]] = {}
 
+    SMS_MIN_RECHARGE_COUNT = 50
+    SMS_MAX_RECHARGE_COUNT = 1000
+    SMS_UNIT_PRICE_TOMAN = 300
+
     @classmethod
     def _get_base_url(cls) -> str:
         return config.DEFAULT_CLOUD_BACKUP_URL.rstrip("/")
@@ -183,6 +187,81 @@ class SmsService:
         except Exception as e:
             logger.warning(f"Error fetching SMS balance: {e}")
             return {"success": False, "remaining": 0, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def create_recharge_order(cls, sms_count: int, trainer_phone: str = None) -> Dict[str, Any]:
+        """
+        Creates a Zibal-backed SMS package recharge order on the Runflare cloud server.
+        Returns: { success, order_id, track_id, payment_url, sms_count, unit_price_toman, amount_toman, amount_rial }
+        or { success: False, detail: ... }
+        """
+        if isinstance(sms_count, bool) or not isinstance(sms_count, int):
+            return {"success": False, "detail": "تعداد پیامک باید یک عدد صحیح باشد."}
+        if sms_count < cls.SMS_MIN_RECHARGE_COUNT or sms_count > cls.SMS_MAX_RECHARGE_COUNT:
+            return {
+                "success": False,
+                "detail": f"تعداد پیامک باید بین {cls.SMS_MIN_RECHARGE_COUNT} تا {cls.SMS_MAX_RECHARGE_COUNT} عدد باشد.",
+            }
+
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone:
+            return {"success": False, "detail": "شماره موبایل مربی یافت نشد."}
+
+        payload = {
+            "phone": phone,
+            "sms_count": sms_count,
+            "trainer_name": cls.get_trainer_name(),
+            "gym_name": cls.get_gym_name(),
+        }
+        url = f"{cls._get_base_url()}/api/sms/recharge/create"
+        try:
+            req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=req_data, method="POST")
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "detail": err_data.get("detail", str(e))}
+            except Exception:
+                return {"success": False, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error creating SMS recharge order: {e}")
+            return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def check_recharge_status(cls, order_id: str) -> Dict[str, Any]:
+        """
+        Checks payment & crediting status for an SMS recharge order on the Runflare cloud server.
+        Returns: { success, order_id, track_id, status, credited, sms_count, amount_toman, ref_id, new_balance, paid_at_shamsi }
+        or { success: False, detail: ... }
+        """
+        clean_id = str(order_id or "").strip()
+        if not clean_id:
+            return {"success": False, "detail": "شناسه سفارش نامعتبر است."}
+
+        query = urllib.parse.urlencode({"order_id": clean_id})
+        url = f"{cls._get_base_url()}/api/sms/recharge/status?{query}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "detail": err_data.get("detail", str(e))}
+            except Exception:
+                return {"success": False, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error checking SMS recharge status: {e}")
+            return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
 
     @staticmethod
     def normalize_phone_number(raw_phone: str) -> str:

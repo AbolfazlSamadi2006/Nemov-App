@@ -251,14 +251,14 @@ class LicenseClientPhase4Test(unittest.TestCase):
     def test_03_tier_feature_gating_grace_day_readonly_and_dev_bypass(self):
         now = datetime.now(timezone.utc)
 
-        # Bronze: workout/nutrition + cloud_sync_latest ON, accounting & sms OFF
+        # Bronze: workout/nutrition + cloud_sync_latest + sms_panel ON, accounting OFF
         svc_b = self._make_client_service("bronze")
         svc_b._state["license_token"] = self._sign_synthetic_token(
             "bronze", now + timedelta(days=20), now + timedelta(days=21)
         )
         self.assertTrue(svc_b.has_feature("cloud_sync_latest"))
         self.assertFalse(svc_b.has_feature("accounting"))
-        self.assertFalse(svc_b.has_feature("sms_panel"))
+        self.assertTrue(svc_b.has_feature("sms_panel"))
         self.assertTrue(svc_b.can_write())
 
         # Silver Grace Day (expires_at passed by 5h, still within 24h grace_until): Silver features remain intact!
@@ -272,7 +272,7 @@ class LicenseClientPhase4Test(unittest.TestCase):
         self.assertFalse(st_g["is_read_only"])
         self.assertTrue(svc_s.has_feature("accounting", now=now))
         self.assertTrue(svc_s.has_feature("custom_branding", now=now))
-        self.assertFalse(svc_s.has_feature("sms_panel", now=now))
+        self.assertTrue(svc_s.has_feature("sms_panel", now=now))
 
         # Expired beyond grace day -> Read-Only blocks writes & modules
         st_exp = svc_s.get_effective_state(now=now + timedelta(hours=20))
@@ -459,14 +459,14 @@ class LicenseClientPhase4Test(unittest.TestCase):
                 self.assertIn("برنزی", win.sidebar.btn_sub_status.text())
                 self.assertIn("برنزی", win.subscription_bar.lbl_status.text())
 
-                # Bronze blocks accounting & sms with upgrade message box
+                # Bronze blocks accounting with upgrade message box, but allows sms panel
                 with patch.object(QMessageBox, "exec", return_value=0) as mock_box:
                     win.switch_page("accounting")
                     self.assertEqual(mock_box.call_count, 1)
                     self.assertEqual(win.stack.currentIndex(), 0)
 
                     win.switch_page("sms")
-                    self.assertEqual(mock_box.call_count, 2)
+                    self.assertEqual(mock_box.call_count, 1)
 
                 # Expired Read-Only shows urgent top banner + updates Sidebar chip, blocks workout editor & add_member
                 svc._state["license_token"] = self._sign_synthetic_token(

@@ -1,8 +1,10 @@
 import hashlib
 import os
 import re
+import sys
 import time
 import hmac
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timezone
@@ -24,6 +26,7 @@ from templates_renderer import (
     render_video_player,
     render_image_viewer,
     render_not_found_page,
+    render_sms_payment_receipt,
     resolve_exercise_title,
 )
 
@@ -40,6 +43,32 @@ AUTH_SECRET_TOKEN = os.environ.get("SESSION_SECRET", "nemov_auth_token_secret_20
 
 SMS_API_KEY = os.environ.get("SMS_API_KEY", "").strip()
 SMS_LINE_NUMBER = os.environ.get("SMS_LINE_NUMBER", "").strip()
+
+SMS_UNIT_PRICE_TOMAN = 300
+SMS_MIN_COUNT = 50
+SMS_MAX_COUNT = 1000
+
+
+def _ensure_license_package_on_path() -> None:
+    """Adds either unpacked Runflare root or repository root to sys.path so `nemov_license_server` imports cleanly."""
+    here = Path(__file__).resolve().parent
+    candidates = [here, here.parent.parent]
+    for candidate in candidates:
+        if (candidate / "nemov_license_server" / "app" / "zibal.py").exists():
+            cand_str = str(candidate)
+            if cand_str not in sys.path:
+                sys.path.insert(0, cand_str)
+            return
+
+
+def _get_zibal_client():
+    """Creates a ZibalClient configured from environment variables (easy to monkeypatch in unit tests)."""
+    _ensure_license_package_on_path()
+    from nemov_license_server.app.zibal import ZibalClient
+
+    merchant_id = os.environ.get("ZIBAL_MERCHANT_ID", "").strip() or "zibal"
+    sandbox = os.environ.get("ZIBAL_SANDBOX", "true").strip().lower() in ("1", "true", "yes")
+    return ZibalClient(merchant_id=merchant_id, sandbox=sandbox)
 
 db = DatabaseManager()
 s3 = ArvanS3Storage()
@@ -108,6 +137,38 @@ def normalize_persian_digits(val) -> str:
 
 def clean_phone(val) -> str:
     return re.sub(r"\D", "", normalize_persian_digits(val))
+
+
+def normalize_iran_mobile(val) -> str:
+    """Normalizes Iranian mobile number to `09XXXXXXXXX`, or returns empty string."""
+    digits = clean_phone(val)
+    if digits.startswith("0098") and len(digits) == 14:
+        digits = "0" + digits[4:]
+    elif digits.startswith("98") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("9") and len(digits) == 10:
+        digits = "0" + digits
+    if len(digits) == 11 and digits.startswith("09"):
+        return digits
+    return ""
+
+
+def _parse_strict_sms_count(raw) -> int | None:
+    """Parses strict integer SMS count in [SMS_MIN_COUNT, SMS_MAX_COUNT]; rejects bool, float, invalid strings."""
+    if isinstance(raw, bool) or isinstance(raw, float) or raw is None:
+        return None
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        norm = normalize_persian_digits(raw).strip()
+        if not norm.isdigit():
+            return None
+        val = int(norm)
+    else:
+        return None
+    if SMS_MIN_COUNT <= val <= SMS_MAX_COUNT:
+        return val
+    return None
 
 
 def timing_safe_equal(a: str | None, b: str | None) -> bool:
@@ -418,6 +479,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
     total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
     total_sms_sent = sum(int(s.get("total_used", 0) or 0) for s in sms_list)
     sms_logs = db.get_sms_logs(limit=50)
+    sms_recharges = db.list_sms_recharge_orders(limit=100)
 
     host = (request.url.hostname or "").lower()
     tab_param = request.query_params.get("tab", "")
@@ -439,6 +501,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
         total_sms_remaining=total_sms_rem,
         total_sms_sent=total_sms_sent,
         sms_logs=sms_logs,
+        sms_recharges=sms_recharges,
     )
     return HTMLResponse(content=html_content)
 
@@ -1159,6 +1222,274 @@ def api_sms_history(request: Request, phone: str = "", x_api_key: str | None = H
     p = clean_phone(phone)
     logs = db.get_sms_logs(phone=p if p else None, limit=100)
     return JSONResponse({"success": True, "logs": logs})
+
+
+# ------------------------------------------------------------------
+# Zibal Online SMS Package Recharge Endpoints
+# ------------------------------------------------------------------
+@app.post("/api/sms/recharge/create")
+async def api_sms_recharge_create(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("phone", ""))
+    if not phone:
+        return JSONResponse(
+            {"success": False, "detail": "شماره موبایل واردشده معتبر نیست. (مثال: 09123456789)"},
+            status_code=400,
+        )
+
+    sms_count = _parse_strict_sms_count(body.get("sms_count"))
+    if sms_count is None:
+        return JSONResponse(
+            {
+                "success": False,
+                "detail": f"تعداد پیامک باید عدد صحیح بین {SMS_MIN_COUNT} تا {SMS_MAX_COUNT} باشد.",
+            },
+            status_code=400,
+        )
+
+    # Strictly compute pricing server-side; ignore any client-supplied amount/price fields.
+    amount_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+    amount_rial = amount_toman * 10
+    trainer_name = str(body.get("trainer_name") or "مربی").strip()[:120] or "مربی"
+    order_id = f"sms_{uuid.uuid4().hex[:12]}"
+    main_site_url = os.environ.get("MAIN_SITE_URL", "https://nemovapp.ir").strip().rstrip("/") or "https://nemovapp.ir"
+    callback_url = f"{main_site_url}/sms/payment/callback"
+
+    zibal = _get_zibal_client()
+    ok, track_id, payment_url, err_msg = zibal.request_payment(
+        amount_rial=amount_rial,
+        callback_url=callback_url,
+        description=f"شارژ {sms_count} پیامک خدماتی نِمو",
+        mobile=phone,
+    )
+    if not ok or not track_id:
+        return JSONResponse(
+            {"success": False, "detail": err_msg or "امکان اتصال به درگاه پرداخت زیبال برقرار نشد."},
+            status_code=502,
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    now_shamsi = to_shamsi()
+    db.create_sms_recharge_order({
+        "order_id": order_id,
+        "phone": phone,
+        "trainer_name": trainer_name,
+        "sms_count": sms_count,
+        "unit_price_toman": SMS_UNIT_PRICE_TOMAN,
+        "amount_toman": amount_toman,
+        "amount_rial": amount_rial,
+        "track_id": str(track_id),
+        "ref_id": "",
+        "card_pan": "",
+        "status": "pending",
+        "credited": 0,
+        "created_at": now_iso,
+        "paid_at": "",
+        "created_at_shamsi": now_shamsi,
+        "paid_at_shamsi": "-",
+    })
+
+    return JSONResponse({
+        "success": True,
+        "order_id": order_id,
+        "track_id": str(track_id),
+        "payment_url": payment_url,
+        "sms_count": sms_count,
+        "unit_price_toman": SMS_UNIT_PRICE_TOMAN,
+        "amount_toman": amount_toman,
+        "amount_rial": amount_rial,
+    })
+
+
+@app.get("/sms/payment/callback", response_class=HTMLResponse)
+def sms_payment_callback(
+    request: Request,
+    trackId: str = "",
+    success: str = "",
+    status: str = "",
+):
+    clean_track_id = (trackId or request.query_params.get("track_id", "")).strip()
+    order = db.get_sms_recharge_order(track_id=clean_track_id) if clean_track_id else None
+    if not order:
+        return HTMLResponse(
+            content=render_sms_payment_receipt(
+                state="error",
+                title="سفارش یافت نشد",
+                message="تراکنش با این شناسه پیگیری در سامانه یافت نشد.",
+                track_id=clean_track_id,
+            ),
+            status_code=404,
+        )
+
+    if int(order.get("credited") or 0) == 1:
+        acc = db.get_sms_account(order["phone"])
+        current_balance = int((acc or {}).get("remaining") or 0)
+        return HTMLResponse(
+            content=render_sms_payment_receipt(
+                state="success",
+                order=order,
+                new_balance=current_balance,
+                already_credited=True,
+            ),
+            status_code=200,
+        )
+
+    zibal = _get_zibal_client()
+    expected_rial = int(order["amount_rial"])
+    vres = zibal.verify_payment(clean_track_id, expected_rial)
+    verified_ok = bool(isinstance(vres, dict) and vres.get("ok"))
+    ref_id = str(vres.get("ref_id") or "") if isinstance(vres, dict) else ""
+    card_pan = str(vres.get("card_pan") or "") if isinstance(vres, dict) else ""
+    err_msg = str(vres.get("message") or "") if isinstance(vres, dict) else ""
+
+    if not verified_ok and hasattr(zibal, "inquiry_payment"):
+        try:
+            inq = zibal.inquiry_payment(clean_track_id)
+        except Exception:
+            inq = None
+        if isinstance(inq, dict) and inq.get("ok") and inq.get("paid"):
+            inq_amount = inq.get("amount")
+            if inq_amount is None or int(inq_amount) == expected_rial:
+                verified_ok = True
+                ref_id = ref_id or str(inq.get("ref_id") or "")
+                card_pan = card_pan or str(inq.get("card_pan") or "")
+
+    if verified_ok:
+        paid_at_iso = datetime.now(timezone.utc).isoformat()
+        paid_at_shamsi = to_shamsi()
+        credited_now, new_balance, updated_order = db.mark_sms_recharge_paid_atomic(
+            order_id=order["order_id"],
+            ref_id=ref_id,
+            card_pan=card_pan,
+            paid_at=paid_at_iso,
+            paid_at_shamsi=paid_at_shamsi,
+        )
+        return HTMLResponse(
+            content=render_sms_payment_receipt(
+                state="success",
+                order=updated_order or order,
+                new_balance=new_balance,
+                already_credited=(not credited_now),
+            ),
+            status_code=200,
+        )
+
+    db.mark_sms_recharge_failed(order["order_id"], status="failed")
+    return HTMLResponse(
+        content=render_sms_payment_receipt(
+            state="failed",
+            order=order,
+            message=err_msg or "تراکنش در درگاه بانکی تایید نشد یا توسط کاربر لغو گردید.",
+        ),
+        status_code=200,
+    )
+
+
+@app.get("/api/sms/recharge/status")
+def api_sms_recharge_status(
+    order_id: str = "",
+    track_id: str = "",
+    x_api_key: str | None = Header(default=None),
+):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    order = db.get_sms_recharge_order(order_id=order_id.strip(), track_id=track_id.strip())
+    if not order:
+        return JSONResponse({"success": False, "detail": "سفارش شارژ پیامک یافت نشد."}, status_code=404)
+
+    if (
+        str(order.get("status") or "") == "pending"
+        and int(order.get("credited") or 0) == 0
+        and order.get("track_id")
+    ):
+        zibal = _get_zibal_client()
+        expected_rial = int(order["amount_rial"])
+        inq = None
+        if hasattr(zibal, "inquiry_payment"):
+            try:
+                inq = zibal.inquiry_payment(str(order["track_id"]))
+            except Exception:
+                inq = None
+        if isinstance(inq, dict) and inq.get("ok") and inq.get("paid"):
+            inq_amount = inq.get("amount")
+            if inq_amount is None or int(inq_amount) == expected_rial:
+                ref_id = str(inq.get("ref_id") or "")
+                card_pan = str(inq.get("card_pan") or "")
+                can_credit = bool(inq.get("verified"))
+                if not can_credit and hasattr(zibal, "verify_payment"):
+                    try:
+                        vres = zibal.verify_payment(str(order["track_id"]), expected_rial)
+                    except Exception:
+                        vres = None
+                    if isinstance(vres, dict) and vres.get("ok"):
+                        can_credit = True
+                        ref_id = str(vres.get("ref_id") or ref_id)
+                        card_pan = str(vres.get("card_pan") or card_pan)
+                if can_credit:
+                    paid_at_iso = datetime.now(timezone.utc).isoformat()
+                    paid_at_shamsi = to_shamsi()
+                    _, _, updated = db.mark_sms_recharge_paid_atomic(
+                        order_id=order["order_id"],
+                        ref_id=ref_id,
+                        card_pan=card_pan,
+                        paid_at=paid_at_iso,
+                        paid_at_shamsi=paid_at_shamsi,
+                    )
+                    if updated:
+                        order = updated
+
+    acc = db.get_sms_account(order["phone"])
+    new_balance = int((acc or {}).get("remaining") or 0)
+    return JSONResponse({
+        "success": True,
+        "order_id": order["order_id"],
+        "track_id": order.get("track_id") or "",
+        "status": order.get("status") or "pending",
+        "credited": int(order.get("credited") or 0),
+        "sms_count": int(order.get("sms_count") or 0),
+        "amount_toman": int(order.get("amount_toman") or 0),
+        "ref_id": order.get("ref_id") or "",
+        "new_balance": new_balance,
+        "paid_at_shamsi": order.get("paid_at_shamsi") or "-",
+    })
+
+
+@app.get("/api/admin/sms/recharges")
+def api_admin_sms_recharges(
+    request: Request,
+    limit: int = 100,
+    phone: str = "",
+    status: str = "",
+    x_api_key: str | None = Header(default=None),
+):
+    if not (is_authenticated(request) or check_api_key(x_api_key)):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+
+    safe_limit = max(1, min(int(limit), 500))
+    clean_p = (normalize_iran_mobile(phone) or clean_phone(phone)) if phone else ""
+    clean_status = status.strip().lower() if status else ""
+    items = db.list_sms_recharge_orders(limit=safe_limit, phone=clean_p, status=clean_status)
+    paid_items = [it for it in items if str(it.get("status") or "").lower() == "paid"]
+    summary = {
+        "paid_count": len(paid_items),
+        "total_sms_sold": sum(int(it.get("sms_count") or 0) for it in paid_items),
+        "total_revenue_toman": sum(int(it.get("amount_toman") or 0) for it in paid_items),
+    }
+    return JSONResponse({
+        "success": True,
+        "items": items,
+        "summary": summary,
+    })
 
 
 cloud_app = app
