@@ -137,7 +137,7 @@ DEFAULT_PLAN_SEEDS: list[dict[str, Any]] = [
     {
         "code": "bronze",
         "title_fa": "برنزی",
-        "description_fa": "مناسب مربیان با ۱ دستگاه — مدیریت کامل ورزشکاران، برنامه تمرینی و غذایی و سینک آخرین وضعیت در سرور",
+        "description_fa": "مناسب مربیان با ۱ دستگاه — مدیریت کامل ورزشکاران، برنامه تمرینی و غذایی، پنل پیامک هوشمند (شارژ اعتباری) و سینک آخرین وضعیت",
         "star_color": "bronze",
         "max_devices": 1,
         "sort_order": 1,
@@ -155,7 +155,7 @@ DEFAULT_PLAN_SEEDS: list[dict[str, Any]] = [
             "custom_branding": False,
             "cloud_backup_history": False,
             "cloud_media": False,
-            "sms_panel": False,
+            "sms_panel": True,
         },
         "prices": {
             "monthly": {"price_toman": 999_000, "discount_percent": 0, "badge_text": ""},
@@ -167,7 +167,7 @@ DEFAULT_PLAN_SEEDS: list[dict[str, Any]] = [
     {
         "code": "silver",
         "title_fa": "نقره‌ای",
-        "description_fa": "انتخاب محبوب مربیان حرفه‌ای — تا ۲ دستگاه هم‌زمان + حسابداری، اکسل، پرونده سلامت و برندینگ اختصاصی باشگاه",
+        "description_fa": "انتخاب محبوب مربیان حرفه‌ای — تا ۲ دستگاه هم‌زمان + حسابداری، اکسل، پرونده سلامت، برندینگ اختصاصی و پنل پیامک هوشمند (شارژ اعتباری)",
         "star_color": "silver",
         "max_devices": 2,
         "sort_order": 2,
@@ -185,7 +185,7 @@ DEFAULT_PLAN_SEEDS: list[dict[str, Any]] = [
             "custom_branding": True,
             "cloud_backup_history": False,
             "cloud_media": False,
-            "sms_panel": False,
+            "sms_panel": True,
         },
         "prices": {
             "monthly": {"price_toman": 1_299_000, "discount_percent": 0, "badge_text": ""},
@@ -197,7 +197,7 @@ DEFAULT_PLAN_SEEDS: list[dict[str, Any]] = [
     {
         "code": "gold",
         "title_fa": "طلایی",
-        "description_fa": "کامل‌ترین نسخه نِمو — تا ۳ دستگاه هم‌زمان + بکاپ تاریخچه‌ای ابری، فضای مدیای ابری و پنل پیامک",
+        "description_fa": "کامل‌ترین نسخه نِمو — تا ۳ دستگاه هم‌زمان + بکاپ تاریخچه‌ای ابری، فضای مدیای ابری و پنل پیامک هوشمند (شارژ اعتباری)",
         "star_color": "gold",
         "max_devices": 3,
         "sort_order": 3,
