@@ -283,6 +283,9 @@ class TelegramBotService:
     def _admin_menu_markup(self) -> dict[str, Any]:
         return inline_keyboard([
             [
+                inline_button("👥 لیست مربیان و اشتراک‌ها", callback_data="a:coaches", style="primary"),
+            ],
+            [
                 inline_button("📈 گزارش مالی و آماری", callback_data="a:stats", style="primary"),
                 inline_button("🔎 جستجو و مدیریت مربی", callback_data="a:search", style="primary"),
             ],
@@ -1123,6 +1126,20 @@ class TelegramBotService:
 
         if data == "a:stats":
             return await self._admin_stats(chat_id)
+        if data == "a:coaches":
+            return await self._admin_coaches_filter_menu(chat_id)
+        if data.startswith("a:clist:"):
+            parts = data.split(":", 3)
+            flt = parts[2] if len(parts) > 2 else "all"
+            try:
+                page = int(parts[3]) if len(parts) > 3 else 0
+            except ValueError:
+                page = 0
+            return await self._admin_coaches_list(chat_id, flt, page)
+        if data.startswith("a:card:"):
+            phone = data.split(":", 2)[2]
+            await self._send_admin_coach_card(chat_id, phone)
+            return {"ok": True, "action": "admin_coach_card", "phone": phone}
         if data == "a:search":
             self._set_state(chat_id, {"step": "admin_await_search"})
             await self.client.send_message(
@@ -1319,6 +1336,188 @@ class TelegramBotService:
             "expiring_7d_count": len(expiring_7d),
             "sms_30": sms_30,
             "lic_30": lic_30,
+        }
+
+    def _collect_all_coaches_summary(self) -> list[dict[str, Any]]:
+        """Collects normalized coach summaries merged from license DB and SMS accounts (no device/HWID count)."""
+        by_phone: dict[str, dict[str, Any]] = {}
+        try:
+            _ensure_license_package_on_path()
+            from nemov_license_server.app import service as lic_service
+            from nemov_license_server.app.models import Account
+
+            ctx = self._get_license_ctx()
+            sf = ctx["session_factory"]
+            settings = ctx["settings"]
+            with sf() as sess:
+                accounts = sess.scalars(select(Account)).all()
+                for acc in accounts:
+                    phone = normalize_phone(acc.phone) or str(acc.phone or "").strip()
+                    if not phone:
+                        continue
+                    sub = lic_service.compute_subscription_state(sess, acc, settings)
+                    is_blocked = bool(acc.is_blocked)
+                    state = str(sub.get("state") or "no_subscription")
+                    days_rem = int(sub.get("days_remaining") or 0)
+                    plan_code = str(sub.get("plan_code") or "none")
+                    if is_blocked or state in ("expired_readonly", "expired", "no_subscription", "none", "revoked", "suspended") or (days_rem <= 0 and state != "grace_day"):
+                        bucket = "expired"
+                    elif state == "trial":
+                        bucket = "trial"
+                    elif plan_code in ("gold", "silver", "bronze"):
+                        bucket = plan_code
+                    else:
+                        bucket = "expired"
+                    by_phone[phone] = {
+                        "phone": phone,
+                        "full_name": acc.full_name or "مربی",
+                        "plan_code": plan_code,
+                        "plan_title_fa": sub.get("plan_title_fa") or "بدون اشتراک",
+                        "state": state,
+                        "is_blocked": is_blocked,
+                        "days_remaining": days_rem,
+                        "sms_remaining": 0,
+                        "bucket": bucket,
+                    }
+        except Exception as exc:
+            logger.warning("Failed to collect license accounts for coach directory: %s", exc)
+
+        try:
+            for acc in self.db.get_all_sms_accounts() or []:
+                phone = normalize_phone(acc.get("phone")) or str(acc.get("phone") or "").strip()
+                if not phone:
+                    continue
+                rem = int(acc.get("remaining") or 0)
+                if phone in by_phone:
+                    by_phone[phone]["sms_remaining"] = rem
+                    if by_phone[phone]["full_name"] == "مربی" and acc.get("trainer_name"):
+                        by_phone[phone]["full_name"] = str(acc.get("trainer_name"))
+                else:
+                    by_phone[phone] = {
+                        "phone": phone,
+                        "full_name": str(acc.get("trainer_name") or "مربی"),
+                        "plan_code": "none",
+                        "plan_title_fa": "بدون اشتراک",
+                        "state": "no_subscription",
+                        "is_blocked": False,
+                        "days_remaining": 0,
+                        "sms_remaining": rem,
+                        "bucket": "expired",
+                    }
+        except Exception as exc:
+            logger.warning("Failed to merge SMS accounts for coach directory: %s", exc)
+
+        items = list(by_phone.values())
+        items.sort(key=lambda c: (1 if c["bucket"] == "expired" else 0, c["days_remaining"], c["full_name"]))
+        return items
+
+    async def _admin_coaches_filter_menu(self, chat_id: int) -> dict[str, Any]:
+        coaches = self._collect_all_coaches_summary()
+        counts = {"all": len(coaches), "gold": 0, "silver": 0, "bronze": 0, "trial": 0, "expired": 0}
+        for c in coaches:
+            b = c.get("bucket") or "expired"
+            if b in counts:
+                counts[b] += 1
+
+        text = (
+            "👥 <b>لیست مربیان و اشتراک‌ها</b>\n\n"
+            f"• کل مربیان: <b>{to_fa_digits(counts['all'])}</b> نفر\n"
+            f"• 🥇 طلایی: <b>{to_fa_digits(counts['gold'])}</b> نفر\n"
+            f"• 🥈 نقره‌ای: <b>{to_fa_digits(counts['silver'])}</b> نفر\n"
+            f"• 🥉 برنزی: <b>{to_fa_digits(counts['bronze'])}</b> نفر\n"
+            f"• 🎁 تست رایگان: <b>{to_fa_digits(counts['trial'])}</b> نفر\n"
+            f"• ⛔ منقضی / مسدود: <b>{to_fa_digits(counts['expired'])}</b> نفر\n\n"
+            "برای مشاهده اسامی و مدیریت مستقیم هر مربی، دسته مورد نظر را انتخاب کنید:"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button(f"👥 همه مربیان ({to_fa_digits(counts['all'])})", callback_data="a:clist:all:0", style="primary")],
+                [
+                    inline_button(f"🥇 طلایی ({to_fa_digits(counts['gold'])})", callback_data="a:clist:gold:0", style="success"),
+                    inline_button(f"🥈 نقره‌ای ({to_fa_digits(counts['silver'])})", callback_data="a:clist:silver:0", style="primary"),
+                ],
+                [
+                    inline_button(f"🥉 برنزی ({to_fa_digits(counts['bronze'])})", callback_data="a:clist:bronze:0"),
+                    inline_button(f"🎁 تست رایگان ({to_fa_digits(counts['trial'])})", callback_data="a:clist:trial:0"),
+                ],
+                [inline_button(f"⛔ منقضی / مسدود ({to_fa_digits(counts['expired'])})", callback_data="a:clist:expired:0", style="danger")],
+                [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_coaches_filter", "counts": counts}
+
+    async def _admin_coaches_list(self, chat_id: int, flt: str = "all", page: int = 0) -> dict[str, Any]:
+        filter_labels = {
+            "all": "👥 همه مربیان",
+            "gold": "🥇 اشتراک طلایی",
+            "silver": "🥈 اشتراک نقره‌ای",
+            "bronze": "🥉 اشتراک برنزی",
+            "trial": "🎁 تست رایگان",
+            "expired": "⛔ منقضی / مسدود",
+        }
+        if flt not in filter_labels:
+            flt = "all"
+
+        all_coaches = self._collect_all_coaches_summary()
+        filtered = all_coaches if flt == "all" else [c for c in all_coaches if c.get("bucket") == flt]
+        page_size = 8
+        total = len(filtered)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(page, total_pages - 1))
+        chunk = filtered[page * page_size : (page + 1) * page_size]
+
+        bucket_badges = {
+            "gold": "🥇 طلایی",
+            "silver": "🥈 نقره‌ای",
+            "bronze": "🥉 برنزی",
+            "trial": "🎁 تست",
+            "expired": "⛔ منقضی/مسدود",
+        }
+
+        if not chunk:
+            text = f"{filter_labels[flt]}\n\nمربی‌ای در این دسته یافت نشد."
+        else:
+            lines = [
+                f"<b>{filter_labels[flt]}</b> ({to_fa_digits(total)} نفر — صفحه {to_fa_digits(page + 1)}/{to_fa_digits(total_pages)})\n"
+            ]
+            for c in chunk:
+                b_key = c.get("bucket") or "expired"
+                badge = "🚫 مسدود" if c.get("is_blocked") else bucket_badges.get(b_key, c.get("plan_title_fa") or "-")
+                lines.append(
+                    f"• <b>{esc(c['full_name'])}</b> — <code>{esc(c['phone'])}</code>\n"
+                    f"  {badge} | {to_fa_digits(c['days_remaining'])} روز | پیامک: {fmt_toman(c['sms_remaining'])}"
+                )
+            lines.append("\nبرای مدیریت مستقیم، روی نام مربی کلیک کنید:")
+            text = "\n".join(lines)
+
+        rows: list[list[dict[str, Any]]] = []
+        for c in chunk:
+            btn_name = (c["full_name"] or "مربی")[:18]
+            rows.append([inline_button(f"👤 {btn_name} • {c['phone']}", callback_data=f"a:card:{c['phone']}")])
+
+        if total > page_size:
+            nav: list[dict[str, Any]] = []
+            if page > 0:
+                nav.append(inline_button("◀️ صفحه قبل", callback_data=f"a:clist:{flt}:{page - 1}"))
+            if page + 1 < total_pages:
+                nav.append(inline_button("صفحه بعد ▶️", callback_data=f"a:clist:{flt}:{page + 1}"))
+            if nav:
+                rows.append(nav)
+
+        rows.append([
+            inline_button("🎛️ تغییر فیلتر", callback_data="a:coaches", style="primary"),
+            inline_button("🔙 پنل مدیریت", callback_data="a:menu"),
+        ])
+        await self.client.send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+        return {
+            "ok": True,
+            "action": "admin_coaches_list",
+            "filter": flt,
+            "page": page,
+            "total": total,
+            "phones": [c["phone"] for c in chunk],
         }
 
     async def _send_admin_coach_card(self, chat_id: int, phone: str) -> None:
