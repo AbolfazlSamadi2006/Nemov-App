@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import os
 import re
@@ -18,6 +19,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from db import DatabaseManager, to_shamsi
 from s3_storage import ArvanS3Storage
+import telegram_hooks
+from telegram_bot import TelegramBotService
+from telegram_scheduler import reminder_loop
 from templates_renderer import (
     render_landing_page,
     render_legal_page,
@@ -73,12 +77,38 @@ def _get_zibal_client():
 db = DatabaseManager()
 s3 = ArvanS3Storage()
 
+telegram_hooks.register_discount_validator(db.validate_discount_code)
+telegram_hooks.register_discount_redeemer(db.redeem_discount_code_atomic)
+
+telegram_bot = TelegramBotService(
+    db=db,
+    s3=s3,
+    zibal_client_factory=_get_zibal_client,
+)
+telegram_hooks.register_telegram_notifier(telegram_bot.notify_sale_event_sync_bridge)
+
 
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     print(f"[STARTUP] Initializing Nemov Cloud Server (PG={db.use_pg}, S3={s3.is_configured()})", flush=True)
     db.safe_init_and_seed()
-    yield
+    telegram_bot.set_event_loop(asyncio.get_running_loop())
+    telegram_hooks.register_discount_validator(db.validate_discount_code)
+    telegram_hooks.register_discount_redeemer(db.redeem_discount_code_atomic)
+    telegram_hooks.register_telegram_notifier(telegram_bot.notify_sale_event_sync_bridge)
+    try:
+        await telegram_bot.configure_bot_on_startup()
+    except Exception as exc:
+        print(f"[STARTUP] Telegram bot configure skipped: {exc}", flush=True)
+    reminder_task = asyncio.create_task(reminder_loop(telegram_bot))
+    try:
+        yield
+    finally:
+        reminder_task.cancel()
+        try:
+            await reminder_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
 
 _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
@@ -1227,6 +1257,32 @@ def api_sms_history(request: Request, phone: str = "", x_api_key: str | None = H
 # ------------------------------------------------------------------
 # Zibal Online SMS Package Recharge Endpoints
 # ------------------------------------------------------------------
+@app.post("/api/discount/preview")
+async def api_discount_preview(request: Request):
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:disc_prev:{ip}", limit=60, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد بررسی‌های کد تخفیف بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "valid": False, "message": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "valid": False, "message": "بدنه درخواست باید شیء JSON باشد."}, status_code=400)
+
+    raw_code = str(body.get("code") or "")
+    phone = normalize_iran_mobile(body.get("phone", ""))
+    order_type = str(body.get("order_type") or "").strip().lower()
+    try:
+        orig_raw = normalize_persian_digits(body.get("original_toman") or 0)
+        original_toman = int(float(orig_raw))
+    except (ValueError, TypeError):
+        original_toman = 0
+
+    res = db.validate_discount_code(raw_code, phone, order_type, original_toman)
+    return JSONResponse({"success": bool(res.get("valid")), **res})
+
+
 @app.post("/api/sms/recharge/create")
 async def api_sms_recharge_create(request: Request, x_api_key: str | None = Header(default=None)):
     if not check_api_key(x_api_key):
@@ -1257,7 +1313,23 @@ async def api_sms_recharge_create(request: Request, x_api_key: str | None = Head
         )
 
     # Strictly compute pricing server-side; ignore any client-supplied amount/price fields.
-    amount_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+    original_amount_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+    discount_code_raw = str(body.get("discount_code") or "").strip()
+    applied_discount_code = ""
+    discount_amount_toman = 0
+    amount_toman = original_amount_toman
+
+    if discount_code_raw:
+        dres = db.validate_discount_code(discount_code_raw, phone, "sms", original_amount_toman)
+        if not dres.get("valid"):
+            return JSONResponse(
+                {"success": False, "detail": dres.get("message") or "کد تخفیف معتبر نیست."},
+                status_code=400,
+            )
+        applied_discount_code = str(dres.get("code") or "")
+        discount_amount_toman = int(dres.get("discount_toman") or 0)
+        amount_toman = int(dres.get("final_toman") or original_amount_toman)
+
     amount_rial = amount_toman * 10
     trainer_name = str(body.get("trainer_name") or "مربی").strip()[:120] or "مربی"
     order_id = f"sms_{uuid.uuid4().hex[:12]}"
@@ -1296,6 +1368,9 @@ async def api_sms_recharge_create(request: Request, x_api_key: str | None = Head
         "paid_at": "",
         "created_at_shamsi": now_shamsi,
         "paid_at_shamsi": "-",
+        "discount_code": applied_discount_code,
+        "original_amount_toman": original_amount_toman,
+        "discount_amount_toman": discount_amount_toman,
     })
 
     return JSONResponse({
@@ -1307,6 +1382,9 @@ async def api_sms_recharge_create(request: Request, x_api_key: str | None = Head
         "unit_price_toman": SMS_UNIT_PRICE_TOMAN,
         "amount_toman": amount_toman,
         "amount_rial": amount_rial,
+        "discount_code": applied_discount_code,
+        "original_amount_toman": original_amount_toman,
+        "discount_amount_toman": discount_amount_toman,
     })
 
 
@@ -1373,10 +1451,38 @@ def sms_payment_callback(
             paid_at=paid_at_iso,
             paid_at_shamsi=paid_at_shamsi,
         )
+        final_order = updated_order or order
+        if credited_now:
+            disc_code = str(final_order.get("discount_code") or "").strip()
+            if disc_code:
+                telegram_hooks.redeem_discount_sync(
+                    disc_code,
+                    final_order["phone"],
+                    "sms",
+                    final_order["order_id"],
+                    int(final_order.get("original_amount_toman") or final_order.get("amount_toman") or 0),
+                    int(final_order.get("discount_amount_toman") or 0),
+                    int(final_order.get("amount_toman") or 0),
+                )
+            telegram_hooks.notify_sale_event_sync(
+                kind="sms",
+                phone=final_order["phone"],
+                trainer_name=final_order.get("trainer_name") or "مربی",
+                order_id=final_order["order_id"],
+                track_id=final_order.get("track_id") or "",
+                ref_id=final_order.get("ref_id") or ref_id,
+                sms_count=int(final_order.get("sms_count") or 0),
+                amount_toman=int(final_order.get("amount_toman") or 0),
+                original_amount_toman=int(final_order.get("original_amount_toman") or final_order.get("amount_toman") or 0),
+                discount_amount_toman=int(final_order.get("discount_amount_toman") or 0),
+                discount_code=disc_code,
+                new_balance=new_balance,
+                paid_at_shamsi=paid_at_shamsi,
+            )
         return HTMLResponse(
             content=render_sms_payment_receipt(
                 state="success",
-                order=updated_order or order,
+                order=final_order,
                 new_balance=new_balance,
                 already_credited=(not credited_now),
             ),
@@ -1438,7 +1544,7 @@ def api_sms_recharge_status(
                 if can_credit:
                     paid_at_iso = datetime.now(timezone.utc).isoformat()
                     paid_at_shamsi = to_shamsi()
-                    _, _, updated = db.mark_sms_recharge_paid_atomic(
+                    credited_now, credited_bal, updated = db.mark_sms_recharge_paid_atomic(
                         order_id=order["order_id"],
                         ref_id=ref_id,
                         card_pan=card_pan,
@@ -1447,6 +1553,33 @@ def api_sms_recharge_status(
                     )
                     if updated:
                         order = updated
+                    if credited_now:
+                        disc_code = str(order.get("discount_code") or "").strip()
+                        if disc_code:
+                            telegram_hooks.redeem_discount_sync(
+                                disc_code,
+                                order["phone"],
+                                "sms",
+                                order["order_id"],
+                                int(order.get("original_amount_toman") or order.get("amount_toman") or 0),
+                                int(order.get("discount_amount_toman") or 0),
+                                int(order.get("amount_toman") or 0),
+                            )
+                        telegram_hooks.notify_sale_event_sync(
+                            kind="sms",
+                            phone=order["phone"],
+                            trainer_name=order.get("trainer_name") or "مربی",
+                            order_id=order["order_id"],
+                            track_id=order.get("track_id") or "",
+                            ref_id=order.get("ref_id") or ref_id,
+                            sms_count=int(order.get("sms_count") or 0),
+                            amount_toman=int(order.get("amount_toman") or 0),
+                            original_amount_toman=int(order.get("original_amount_toman") or order.get("amount_toman") or 0),
+                            discount_amount_toman=int(order.get("discount_amount_toman") or 0),
+                            discount_code=disc_code,
+                            new_balance=credited_bal,
+                            paid_at_shamsi=paid_at_shamsi,
+                        )
 
     acc = db.get_sms_account(order["phone"])
     new_balance = int((acc or {}).get("remaining") or 0)
@@ -1492,6 +1625,27 @@ def api_admin_sms_recharges(
     })
 
 
+@app.post("/api/telegram/webhook")
+async def api_telegram_webhook(
+    request: Request,
+    x_telegram_bot_api_secret_token: str | None = Header(default=None),
+):
+    expected_secret = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    provided_secret = (x_telegram_bot_api_secret_token or "").strip()
+    if not expected_secret or not provided_secret or not hmac.compare_digest(provided_secret, expected_secret):
+        return JSONResponse({"ok": False, "detail": "forbidden"}, status_code=403)
+    try:
+        update = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "detail": "invalid json"}, status_code=400)
+    try:
+        result = await telegram_bot.handle_update(update)
+    except Exception as exc:
+        print(f"[TELEGRAM] webhook handler error: {exc}", flush=True)
+        return JSONResponse({"ok": True, "handled": False})
+    return JSONResponse(result if isinstance(result, dict) else {"ok": True})
+
+
 cloud_app = app
 try:
     from .asgi_router import HostDispatchASGI
@@ -1499,6 +1653,7 @@ except ImportError:
     from asgi_router import HostDispatchASGI
 
 app = HostDispatchASGI(cloud_app)
+telegram_bot._license_context_provider = lambda: app.get_license_app()
 
 
 if __name__ == "__main__":

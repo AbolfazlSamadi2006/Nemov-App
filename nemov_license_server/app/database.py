@@ -85,12 +85,34 @@ def startup_lock(engine: Engine) -> Generator[None, None, None]:
         yield
 
 
+def _ensure_payment_discount_columns(engine: Engine) -> None:
+    """Idempotently adds optional discount metadata columns to existing `payments` tables."""
+    with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS discount_code VARCHAR(64)"))
+            conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS original_amount_toman INTEGER"))
+            conn.execute(text("ALTER TABLE payments ADD COLUMN IF NOT EXISTS discount_amount_toman INTEGER NOT NULL DEFAULT 0"))
+        elif engine.dialect.name == "sqlite":
+            rows = conn.execute(text("PRAGMA table_info(payments)")).fetchall()
+            cols = {r[1] for r in rows}
+            if "discount_code" not in cols:
+                conn.execute(text("ALTER TABLE payments ADD COLUMN discount_code VARCHAR(64)"))
+            if "original_amount_toman" not in cols:
+                conn.execute(text("ALTER TABLE payments ADD COLUMN original_amount_toman INTEGER"))
+            if "discount_amount_toman" not in cols:
+                conn.execute(text("ALTER TABLE payments ADD COLUMN discount_amount_toman INTEGER NOT NULL DEFAULT 0"))
+
+
 def init_db(engine: Engine) -> None:
     """Creates missing tables cleanly on startup without multi-worker race failures."""
     with startup_lock(engine):
         try:
             Base.metadata.create_all(bind=engine, checkfirst=True)
         except IntegrityError:
+            pass
+        try:
+            _ensure_payment_discount_columns(engine)
+        except Exception:
             pass
 
 

@@ -101,6 +101,23 @@ class DatabaseManager:
                 cur.execute("ALTER TABLE backup_metadata ADD COLUMN updated_by_device VARCHAR(120) DEFAULT '';")
             conn.commit()
 
+    def _ensure_sms_recharge_discount_columns(self, cur, conn):
+        """Idempotently adds discount metadata columns to sms_recharge_payments."""
+        if self.use_pg:
+            cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN IF NOT EXISTS discount_code VARCHAR(64) DEFAULT '';")
+            cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN IF NOT EXISTS original_amount_toman INTEGER;")
+            cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN IF NOT EXISTS discount_amount_toman INTEGER NOT NULL DEFAULT 0;")
+        else:
+            cur.execute("PRAGMA table_info(sms_recharge_payments)")
+            cols = {row[1] if not isinstance(row, dict) else row["name"] for row in cur.fetchall()}
+            if "discount_code" not in cols:
+                cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN discount_code VARCHAR(64) DEFAULT '';")
+            if "original_amount_toman" not in cols:
+                cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN original_amount_toman INTEGER;")
+            if "discount_amount_toman" not in cols:
+                cur.execute("ALTER TABLE sms_recharge_payments ADD COLUMN discount_amount_toman INTEGER NOT NULL DEFAULT 0;")
+            conn.commit()
+
     def _ensure_rate_limits_table(self, cur, conn):
         if self._rl_table_ready:
             return
@@ -222,6 +239,70 @@ class DatabaseManager:
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_sms_recharge_phone ON sms_recharge_payments (phone);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_sms_recharge_created ON sms_recharge_payments (created_at DESC);")
+            self._ensure_sms_recharge_discount_columns(cur, conn)
+            bigint_type = "BIGINT" if self.use_pg else "INTEGER"
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS telegram_links (
+                    chat_id {bigint_type} PRIMARY KEY,
+                    phone VARCHAR(32) NOT NULL DEFAULT '',
+                    telegram_username VARCHAR(128) DEFAULT '',
+                    full_name VARCHAR(255) DEFAULT '',
+                    role_mode VARCHAR(32) NOT NULL DEFAULT 'coach',
+                    state_json TEXT NOT NULL DEFAULT '{{}}',
+                    linked_at VARCHAR(64) DEFAULT '',
+                    last_seen_at VARCHAR(64) DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_telegram_links_phone ON telegram_links (phone);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS discount_codes (
+                    code VARCHAR(64) PRIMARY KEY,
+                    percent INTEGER NOT NULL,
+                    scope VARCHAR(16) NOT NULL DEFAULT 'both',
+                    max_uses INTEGER,
+                    used_count INTEGER NOT NULL DEFAULT 0,
+                    per_user_limit INTEGER NOT NULL DEFAULT 1,
+                    expires_at VARCHAR(64),
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_by VARCHAR(64) DEFAULT '',
+                    created_at VARCHAR(64) DEFAULT ''
+                );
+            """)
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS discount_redemptions (
+                    id {pk_col},
+                    code VARCHAR(64) NOT NULL,
+                    phone VARCHAR(32) NOT NULL,
+                    order_type VARCHAR(16) NOT NULL,
+                    order_id VARCHAR(64) NOT NULL UNIQUE,
+                    original_toman INTEGER NOT NULL,
+                    discount_toman INTEGER NOT NULL,
+                    final_toman INTEGER NOT NULL,
+                    created_at VARCHAR(64) DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_discount_redemptions_code_phone ON discount_redemptions (code, phone);")
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS telegram_support_tickets (
+                    id {pk_col},
+                    coach_chat_id {bigint_type} NOT NULL,
+                    coach_phone VARCHAR(32) DEFAULT '',
+                    coach_name VARCHAR(255) DEFAULT '',
+                    admin_chat_id {bigint_type} NOT NULL,
+                    admin_message_id {bigint_type} NOT NULL,
+                    status VARCHAR(32) NOT NULL DEFAULT 'open',
+                    created_at VARCHAR(64) DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tg_tickets_admin_msg ON telegram_support_tickets (admin_chat_id, admin_message_id);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS telegram_reminder_logs (
+                    reminder_key VARCHAR(180) PRIMARY KEY,
+                    phone VARCHAR(32) NOT NULL DEFAULT '',
+                    kind VARCHAR(64) NOT NULL DEFAULT '',
+                    sent_at VARCHAR(64) DEFAULT ''
+                );
+            """)
             if not self.use_pg:
                 conn.commit()
 
@@ -688,6 +769,13 @@ class DatabaseManager:
             "paid_at": str(order.get("paid_at") or ""),
             "created_at_shamsi": now_shamsi,
             "paid_at_shamsi": str(order.get("paid_at_shamsi") or "-"),
+            "discount_code": str(order.get("discount_code") or "").strip().upper(),
+            "original_amount_toman": int(
+                order["original_amount_toman"]
+                if order.get("original_amount_toman") is not None
+                else order["amount_toman"]
+            ),
+            "discount_amount_toman": int(order.get("discount_amount_toman") or 0),
         }
         with self._connect() as conn:
             cur = conn.cursor()
@@ -696,9 +784,10 @@ class DatabaseManager:
                 INSERT INTO sms_recharge_payments (
                     order_id, phone, trainer_name, sms_count, unit_price_toman,
                     amount_toman, amount_rial, track_id, ref_id, card_pan,
-                    status, credited, created_at, paid_at, created_at_shamsi, paid_at_shamsi
+                    status, credited, created_at, paid_at, created_at_shamsi, paid_at_shamsi,
+                    discount_code, original_amount_toman, discount_amount_toman
                 )
-                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
                 """,
                 (
                     record["order_id"],
@@ -717,6 +806,9 @@ class DatabaseManager:
                     record["paid_at"],
                     record["created_at_shamsi"],
                     record["paid_at_shamsi"],
+                    record["discount_code"],
+                    record["original_amount_toman"],
+                    record["discount_amount_toman"],
                 ),
             )
             if not self.use_pg:
@@ -898,6 +990,564 @@ class DatabaseManager:
                 WHERE order_id = {ph} AND credited = 0 AND status = 'pending'
                 """,
                 (str(status or "failed"), clean_order_id),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    # ------------------------------------------------------------------
+    # Normalization helpers (shared by Telegram links & Discount codes)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_digits(raw) -> str:
+        if raw is None:
+            return ""
+        return str(raw).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+
+    @classmethod
+    def _normalize_discount_code(cls, raw: str) -> str:
+        return cls._normalize_digits(raw).strip().upper()
+
+    @classmethod
+    def _normalize_phone_db(cls, raw: str) -> str:
+        digits = "".join(ch for ch in cls._normalize_digits(raw) if ch.isdigit())
+        if digits.startswith("0098") and len(digits) == 14:
+            digits = "0" + digits[4:]
+        elif digits.startswith("98") and len(digits) == 12:
+            digits = "0" + digits[2:]
+        elif digits.startswith("9") and len(digits) == 10:
+            digits = "0" + digits
+        if len(digits) == 11 and digits.startswith("09"):
+            return digits
+        return digits
+
+    @staticmethod
+    def _hydrate_telegram_link(row) -> dict | None:
+        if not row:
+            return None
+        d = dict(row)
+        raw_state = d.get("state_json") or "{}"
+        try:
+            parsed = json.loads(raw_state)
+            d["state"] = parsed if isinstance(parsed, dict) else {}
+        except (TypeError, json.JSONDecodeError):
+            d["state"] = {}
+        return d
+
+    # ------------------------------------------------------------------
+    # Telegram Account Links & Conversation State
+    # ------------------------------------------------------------------
+    def get_telegram_link(self, chat_id: int) -> dict | None:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM telegram_links WHERE chat_id = {ph}", (int(chat_id),))
+            return self._hydrate_telegram_link(cur.fetchone())
+
+    def get_telegram_links_by_phone(self, phone: str) -> list[dict]:
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            return []
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT * FROM telegram_links WHERE phone = {ph} ORDER BY last_seen_at DESC",
+                (clean_p,),
+            )
+            return [self._hydrate_telegram_link(r) for r in cur.fetchall() if r]
+
+    def list_telegram_links(self, linked_only: bool = False) -> list[dict]:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if linked_only:
+                cur.execute("SELECT * FROM telegram_links WHERE phone <> '' ORDER BY last_seen_at DESC")
+            else:
+                cur.execute("SELECT * FROM telegram_links ORDER BY last_seen_at DESC")
+            return [self._hydrate_telegram_link(r) for r in cur.fetchall() if r]
+
+    def upsert_telegram_link(
+        self,
+        chat_id: int,
+        phone: str = "",
+        telegram_username: str = "",
+        full_name: str = "",
+        role_mode: str = "coach",
+        state_dict: dict | None = None,
+        linked_at: str | None = None,
+        last_seen_at: str | None = None,
+    ) -> dict:
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        clean_p = self._normalize_phone_db(phone) if phone else ""
+        state_json = json.dumps(state_dict or {}, ensure_ascii=False)
+        lk_at = str(linked_at if linked_at is not None else (now_iso if clean_p else ""))
+        seen_at = str(last_seen_at or now_iso)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO telegram_links (
+                    chat_id, phone, telegram_username, full_name, role_mode, state_json, linked_at, last_seen_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                ON CONFLICT (chat_id) DO UPDATE SET
+                    phone = EXCLUDED.phone,
+                    telegram_username = EXCLUDED.telegram_username,
+                    full_name = EXCLUDED.full_name,
+                    role_mode = EXCLUDED.role_mode,
+                    state_json = EXCLUDED.state_json,
+                    linked_at = CASE WHEN EXCLUDED.linked_at <> '' THEN EXCLUDED.linked_at ELSE telegram_links.linked_at END,
+                    last_seen_at = EXCLUDED.last_seen_at
+                """,
+                (
+                    int(chat_id),
+                    clean_p,
+                    str(telegram_username or ""),
+                    str(full_name or ""),
+                    str(role_mode or "coach"),
+                    state_json,
+                    lk_at,
+                    seen_at,
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+            cur.execute(f"SELECT * FROM telegram_links WHERE chat_id = {ph}", (int(chat_id),))
+            return self._hydrate_telegram_link(cur.fetchone()) or {}
+
+    def set_telegram_state(self, chat_id: int, state_dict: dict) -> None:
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        state_json = json.dumps(state_dict or {}, ensure_ascii=False)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO telegram_links (chat_id, phone, telegram_username, full_name, role_mode, state_json, linked_at, last_seen_at)
+                VALUES ({ph}, '', '', '', 'coach', {ph}, '', {ph})
+                ON CONFLICT (chat_id) DO UPDATE SET
+                    state_json = EXCLUDED.state_json,
+                    last_seen_at = EXCLUDED.last_seen_at
+                """,
+                (int(chat_id), state_json, now_iso),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    def set_telegram_role_mode(self, chat_id: int, role_mode: str) -> None:
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO telegram_links (chat_id, phone, telegram_username, full_name, role_mode, state_json, linked_at, last_seen_at)
+                VALUES ({ph}, '', '', '', {ph}, '{{}}', '', {ph})
+                ON CONFLICT (chat_id) DO UPDATE SET
+                    role_mode = EXCLUDED.role_mode,
+                    last_seen_at = EXCLUDED.last_seen_at
+                """,
+                (int(chat_id), str(role_mode or "coach"), now_iso),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    def delete_telegram_link(self, chat_id: int) -> None:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"DELETE FROM telegram_links WHERE chat_id = {ph}", (int(chat_id),))
+            if not self.use_pg:
+                conn.commit()
+
+    # ------------------------------------------------------------------
+    # Discount Codes & Atomic Redemptions (PostgreSQL / SQLite)
+    # ------------------------------------------------------------------
+    def create_discount_code(
+        self,
+        code: str,
+        percent: int,
+        scope: str = "both",
+        max_uses: int | None = None,
+        per_user_limit: int = 1,
+        expires_at: str | None = None,
+        created_by: str = "",
+        is_active: bool = True,
+    ) -> dict:
+        clean_code = self._normalize_discount_code(code)
+        if not clean_code or len(clean_code) > 64:
+            raise ValueError("کد تخفیف نامعتبر است.")
+        pct = int(percent)
+        if pct < 1 or pct > 90:
+            raise ValueError("درصد تخفیف باید بین ۱ تا ۹۰ باشد.")
+        clean_scope = str(scope or "both").strip().lower()
+        if clean_scope not in ("license", "sms", "both"):
+            raise ValueError("محدوده کد تخفیف باید license، sms یا both باشد.")
+        safe_max = int(max_uses) if max_uses not in (None, "", 0) else None
+        if safe_max is not None and safe_max < 1:
+            safe_max = None
+        safe_per_user = max(1, int(per_user_limit if per_user_limit is not None else 1))
+        now_iso = datetime.now(timezone.utc).isoformat()
+        exp_val = str(expires_at).strip() if expires_at else None
+
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO discount_codes (
+                    code, percent, scope, max_uses, used_count, per_user_limit,
+                    expires_at, is_active, created_by, created_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, 0, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (
+                    clean_code,
+                    pct,
+                    clean_scope,
+                    safe_max,
+                    safe_per_user,
+                    exp_val,
+                    1 if is_active else 0,
+                    str(created_by or ""),
+                    now_iso,
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return {
+            "code": clean_code,
+            "percent": pct,
+            "scope": clean_scope,
+            "max_uses": safe_max,
+            "used_count": 0,
+            "per_user_limit": safe_per_user,
+            "expires_at": exp_val,
+            "is_active": 1 if is_active else 0,
+            "created_by": str(created_by or ""),
+            "created_at": now_iso,
+        }
+
+    def list_discount_codes(self, active_only: bool = False) -> list[dict]:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if active_only:
+                cur.execute("SELECT * FROM discount_codes WHERE is_active = 1 ORDER BY created_at DESC, code ASC")
+            else:
+                cur.execute("SELECT * FROM discount_codes ORDER BY created_at DESC, code ASC")
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_discount_code(self, code: str) -> dict | None:
+        clean_code = self._normalize_discount_code(code)
+        if not clean_code:
+            return None
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM discount_codes WHERE code = {ph}", (clean_code,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def set_discount_code_active(self, code: str, is_active: bool) -> bool:
+        clean_code = self._normalize_discount_code(code)
+        if not clean_code:
+            return False
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"UPDATE discount_codes SET is_active = {ph} WHERE code = {ph}",
+                (1 if is_active else 0, clean_code),
+            )
+            changed = cur.rowcount > 0
+            if not self.use_pg:
+                conn.commit()
+            return changed
+
+    def validate_discount_code(
+        self,
+        code: str,
+        phone: str,
+        order_type: str,
+        original_toman: int,
+    ) -> dict:
+        """Validates a discount code strictly server-side with min payable floor of 1,000 Toman."""
+        clean_code = self._normalize_discount_code(code)
+        clean_phone_val = self._normalize_phone_db(phone)
+        clean_type = str(order_type or "").strip().lower()
+        orig = max(0, int(original_toman or 0))
+
+        def _fail(msg: str) -> dict:
+            return {
+                "valid": False,
+                "code": clean_code,
+                "percent": 0,
+                "original_toman": orig,
+                "discount_toman": 0,
+                "final_toman": orig,
+                "message": msg,
+            }
+
+        if not clean_code:
+            return _fail("کد تخفیف وارد نشده است.")
+        if clean_type not in ("license", "sms"):
+            return _fail("نوع سفارش نامعتبر است.")
+
+        row = self.get_discount_code(clean_code)
+        if not row:
+            return _fail("کد تخفیف واردشده یافت نشد.")
+        if int(row.get("is_active") or 0) != 1:
+            return _fail("این کد تخفیف غیرفعال شده است.")
+
+        exp_raw = (row.get("expires_at") or "").strip()
+        if exp_raw:
+            try:
+                exp_dt = datetime.fromisoformat(exp_raw.replace("Z", "+00:00"))
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                if exp_dt <= datetime.now(timezone.utc):
+                    return _fail("مهلت استفاده از این کد تخفیف به پایان رسیده است.")
+            except ValueError:
+                pass
+
+        scope = str(row.get("scope") or "both").strip().lower()
+        if scope != "both" and scope != clean_type:
+            scope_fa = "اشتراک لایسنس" if scope == "license" else "بسته پیامکی"
+            return _fail(f"این کد تخفیف فقط برای خرید {scope_fa} معتبر است.")
+
+        max_uses = row.get("max_uses")
+        used_count = int(row.get("used_count") or 0)
+        if max_uses is not None and used_count >= int(max_uses):
+            return _fail("ظرفیت استفاده از این کد تخفیف تکمیل شده است.")
+
+        per_user_limit = int(row.get("per_user_limit") or 1)
+        if clean_phone_val and per_user_limit > 0:
+            ph = self._ph()
+            with self._connect() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    f"SELECT COUNT(*) AS cnt FROM discount_redemptions WHERE code = {ph} AND phone = {ph}",
+                    (clean_code, clean_phone_val),
+                )
+                cnt_row = cur.fetchone()
+                user_uses = int(cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]) if cnt_row else 0
+            if user_uses >= per_user_limit:
+                return _fail("شما قبلاً از این کد تخفیف استفاده کرده‌اید.")
+
+        pct = max(0, min(90, int(row.get("percent") or 0)))
+        raw_discount = (orig * pct) // 100
+        min_payable = 1000 if orig >= 1000 else orig
+        final_toman = max(min_payable, orig - raw_discount)
+        discount_toman = max(0, orig - final_toman)
+        return {
+            "valid": True,
+            "code": clean_code,
+            "percent": pct,
+            "original_toman": orig,
+            "discount_toman": discount_toman,
+            "final_toman": final_toman,
+            "message": f"کد تخفیف {pct}٪ با موفقیت اعمال شد.",
+        }
+
+    def redeem_discount_code_atomic(
+        self,
+        code: str,
+        phone: str,
+        order_type: str,
+        order_id: str,
+        original_toman: int,
+        discount_toman: int,
+        final_toman: int,
+    ) -> bool:
+        """Atomically and idempotently redeems a discount code for `order_id` inside ONE DB transaction."""
+        clean_code = self._normalize_discount_code(code)
+        clean_order_id = str(order_id or "").strip()
+        if not clean_code or not clean_order_id:
+            return False
+        clean_phone_val = self._normalize_phone_db(phone)
+        clean_type = str(order_type or "").strip().lower()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> bool:
+            cur.execute(
+                f"SELECT 1 FROM discount_redemptions WHERE order_id = {ph}",
+                (clean_order_id,),
+            )
+            if cur.fetchone():
+                return False
+
+            cur.execute(
+                f"""
+                UPDATE discount_codes
+                SET used_count = used_count + 1
+                WHERE code = {ph} AND (max_uses IS NULL OR used_count < max_uses)
+                """,
+                (clean_code,),
+            )
+            if cur.rowcount != 1:
+                return False
+
+            cur.execute(
+                f"""
+                INSERT INTO discount_redemptions (
+                    code, phone, order_type, order_id, original_toman, discount_toman, final_toman, created_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (
+                    clean_code,
+                    clean_phone_val,
+                    clean_type,
+                    clean_order_id,
+                    int(original_toman),
+                    int(discount_toman),
+                    int(final_toman),
+                    now_iso,
+                ),
+            )
+            return True
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    ok = _run_in_tx(cur)
+                    conn.commit()
+                    return ok
+                except sqlite3.IntegrityError:
+                    conn.rollback()
+                    return False
+                except Exception:
+                    conn.rollback()
+                    raise
+
+    # ------------------------------------------------------------------
+    # Telegram Support Tickets
+    # ------------------------------------------------------------------
+    def create_support_ticket(
+        self,
+        coach_chat_id: int,
+        coach_phone: str,
+        coach_name: str,
+        admin_chat_id: int,
+        admin_message_id: int,
+        status: str = "open",
+    ) -> dict:
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        clean_p = self._normalize_phone_db(coach_phone) if coach_phone else ""
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if self.use_pg:
+                cur.execute(
+                    f"""
+                    INSERT INTO telegram_support_tickets (
+                        coach_chat_id, coach_phone, coach_name, admin_chat_id, admin_message_id, status, created_at
+                    )
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    RETURNING id
+                    """,
+                    (
+                        int(coach_chat_id),
+                        clean_p,
+                        str(coach_name or ""),
+                        int(admin_chat_id),
+                        int(admin_message_id),
+                        str(status or "open"),
+                        now_iso,
+                    ),
+                )
+                row = cur.fetchone()
+                tid = int(row["id"] if isinstance(row, dict) else row[0])
+            else:
+                cur.execute(
+                    f"""
+                    INSERT INTO telegram_support_tickets (
+                        coach_chat_id, coach_phone, coach_name, admin_chat_id, admin_message_id, status, created_at
+                    )
+                    VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                    """,
+                    (
+                        int(coach_chat_id),
+                        clean_p,
+                        str(coach_name or ""),
+                        int(admin_chat_id),
+                        int(admin_message_id),
+                        str(status or "open"),
+                        now_iso,
+                    ),
+                )
+                tid = int(cur.lastrowid)
+                conn.commit()
+        return {
+            "id": tid,
+            "coach_chat_id": int(coach_chat_id),
+            "coach_phone": clean_p,
+            "coach_name": str(coach_name or ""),
+            "admin_chat_id": int(admin_chat_id),
+            "admin_message_id": int(admin_message_id),
+            "status": str(status or "open"),
+            "created_at": now_iso,
+        }
+
+    def find_support_ticket_by_admin_msg(
+        self,
+        admin_chat_id: int,
+        admin_message_id: int,
+    ) -> dict | None:
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM telegram_support_tickets
+                WHERE admin_chat_id = {ph} AND admin_message_id = {ph}
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (int(admin_chat_id), int(admin_message_id)),
+            )
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    # ------------------------------------------------------------------
+    # Telegram Auto-Reminder Deduplication Logs
+    # ------------------------------------------------------------------
+    def has_reminder_been_sent(self, reminder_key: str) -> bool:
+        clean_key = str(reminder_key or "").strip()
+        if not clean_key:
+            return False
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT 1 FROM telegram_reminder_logs WHERE reminder_key = {ph}",
+                (clean_key,),
+            )
+            return cur.fetchone() is not None
+
+    def mark_reminder_sent(self, reminder_key: str, phone: str, kind: str) -> None:
+        clean_key = str(reminder_key or "").strip()
+        if not clean_key:
+            return
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO telegram_reminder_logs (reminder_key, phone, kind, sent_at)
+                VALUES ({ph}, {ph}, {ph}, {ph})
+                ON CONFLICT (reminder_key) DO NOTHING
+                """,
+                (clean_key, self._normalize_phone_db(phone), str(kind or ""), now_iso),
             )
             if not self.use_pg:
                 conn.commit()

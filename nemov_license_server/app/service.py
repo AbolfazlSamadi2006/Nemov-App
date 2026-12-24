@@ -870,6 +870,22 @@ def _plan_and_period_metadata(session: Session) -> dict[str, Plan]:
     return {p.code: p for p in plans}
 
 
+def _get_telegram_hooks() -> Any:
+    """Loads shared telegram_hooks module without circular imports (works standalone or under Runflare)."""
+    import sys
+
+    for mod_name in ("telegram_hooks", "nemov_cloud_server.runflare_app.telegram_hooks"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            return mod
+    for mod_name in ("telegram_hooks", "nemov_cloud_server.runflare_app.telegram_hooks"):
+        try:
+            return __import__(mod_name, fromlist=["*"])
+        except Exception:
+            continue
+    return None
+
+
 def serialize_payment(pay: Payment, plans_by_code: Optional[dict[str, Plan]] = None) -> dict[str, Any]:
     """Serializes a Payment transaction row for receipts and account history."""
     plan = (plans_by_code or {}).get(pay.plan_code)
@@ -884,6 +900,9 @@ def serialize_payment(pay: Payment, plans_by_code: Optional[dict[str, Plan]] = N
         "period_title_fa": period_meta.get("title_fa", pay.period_code),
         "amount_toman": pay.amount_toman,
         "amount_rial": pay.amount_rial,
+        "discount_code": pay.discount_code or "",
+        "original_amount_toman": int(pay.original_amount_toman if pay.original_amount_toman is not None else pay.amount_toman),
+        "discount_amount_toman": int(pay.discount_amount_toman or 0),
         "authority": pay.authority or "",
         "ref_id": pay.ref_id or "",
         "status": pay.status,
@@ -903,6 +922,8 @@ def create_checkout(
     settings: Settings,
     gateway: PaymentGateway,
     now: Optional[datetime] = None,
+    discount_code: Optional[str] = None,
+    discount_validator: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Validates plan/period pricing from DB, requests Zibal trackId, and records pending Payment."""
     ts_now = as_utc(now) or utc_now()
@@ -925,7 +946,30 @@ def create_checkout(
     if price_row is None:
         raise ServiceError(404, "PERIOD_NOT_FOUND", "دوره زمانی انتخاب‌شده برای این پلن فعال نیست.")
 
-    amount_toman = int(price_row.price_toman)
+    original_amount_toman = int(price_row.price_toman)
+    amount_toman = original_amount_toman
+    applied_discount_code = ""
+    discount_amount_toman = 0
+
+    clean_disc = (discount_code or "").strip()
+    if clean_disc:
+        if discount_validator is not None:
+            dres = discount_validator(clean_disc, account.phone, "license", original_amount_toman)
+        else:
+            hooks = _get_telegram_hooks()
+            dres = (
+                hooks.validate_discount_sync(clean_disc, account.phone, "license", original_amount_toman)
+                if hooks is not None
+                else None
+            )
+        if dres is None:
+            raise ServiceError(400, "DISCOUNT_UNAVAILABLE", "سرویس بررسی کد تخفیف در دسترس نیست.")
+        if not dres.get("valid"):
+            raise ServiceError(400, "INVALID_DISCOUNT", str(dres.get("message") or "کد تخفیف معتبر نیست."))
+        applied_discount_code = str(dres.get("code") or "").strip().upper()
+        discount_amount_toman = int(dres.get("discount_toman") or 0)
+        amount_toman = int(dres.get("final_toman") or original_amount_toman)
+
     amount_rial = amount_toman * 10
     invoice_no = f"NMV-{ts_now.strftime('%Y%m%d')}-{secrets.token_hex(3).upper()}"
     description = f"خرید اشتراک {plan.title_fa} ({price_row.title_fa}) نرم‌افزار نِمو - فاکتور {invoice_no}"
@@ -949,6 +993,9 @@ def create_checkout(
         authority=authority,
         status="pending",
         invoice_no=invoice_no,
+        discount_code=applied_discount_code or None,
+        original_amount_toman=original_amount_toman,
+        discount_amount_toman=discount_amount_toman,
         created_at=ts_now,
     )
     session.add(pay)
@@ -962,6 +1009,9 @@ def create_checkout(
         "payment_url": payment_url,
         "amount_toman": amount_toman,
         "amount_rial": amount_rial,
+        "discount_code": applied_discount_code,
+        "original_amount_toman": original_amount_toman,
+        "discount_amount_toman": discount_amount_toman,
         "plan_code": plan.code,
         "plan_title_fa": plan.title_fa,
         "period_code": price_row.period_code,
@@ -1034,6 +1084,61 @@ def _activate_subscription_after_payment(
     return new_sub
 
 
+def _finalize_paid_license_hooks(
+    pay: Payment,
+    account: Optional[Account],
+    plan: Optional[Plan],
+    exp_shamsi: str,
+    discount_redeemer: Optional[Any] = None,
+    notifier: Optional[Any] = None,
+) -> None:
+    """Redeem discount atomically & notify Telegram after commit (never breaks payment flow)."""
+    hooks = _get_telegram_hooks()
+    phone = account.phone if account else ""
+    trainer_name = (account.full_name if account else "") or "مربی"
+    period_meta = PERIOD_CATALOG.get(pay.period_code, {})
+    disc_code = (pay.discount_code or "").strip()
+    orig_toman = int(pay.original_amount_toman if pay.original_amount_toman is not None else pay.amount_toman)
+    disc_toman = int(pay.discount_amount_toman or 0)
+    final_toman = int(pay.amount_toman)
+
+    if disc_code:
+        try:
+            if discount_redeemer is not None:
+                discount_redeemer(disc_code, phone, "license", pay.invoice_no, orig_toman, disc_toman, final_toman)
+            elif hooks is not None:
+                hooks.redeem_discount_sync(disc_code, phone, "license", pay.invoice_no, orig_toman, disc_toman, final_toman)
+        except Exception:
+            pass
+
+    event = {
+        "kind": "license",
+        "phone": phone,
+        "trainer_name": trainer_name,
+        "invoice_no": pay.invoice_no,
+        "order_id": pay.invoice_no,
+        "track_id": pay.authority or "",
+        "ref_id": pay.ref_id or "",
+        "plan_code": pay.plan_code,
+        "plan_title_fa": plan.title_fa if plan else pay.plan_code,
+        "period_code": pay.period_code,
+        "period_title_fa": period_meta.get("title_fa", pay.period_code),
+        "amount_toman": final_toman,
+        "original_amount_toman": orig_toman,
+        "discount_amount_toman": disc_toman,
+        "discount_code": disc_code,
+        "expires_at_shamsi": exp_shamsi,
+        "paid_at_shamsi": to_shamsi(pay.verified_at) if pay.verified_at else "",
+    }
+    try:
+        if notifier is not None:
+            notifier(event)
+        elif hooks is not None:
+            hooks.notify_sale_event_sync(**event)
+    except Exception:
+        pass
+
+
 def complete_payment_callback(
     session: Session,
     authority: str,
@@ -1041,6 +1146,8 @@ def complete_payment_callback(
     settings: Settings,
     gateway: PaymentGateway,
     now: Optional[datetime] = None,
+    discount_redeemer: Optional[Any] = None,
+    notifier: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Idempotently handles Zibal return callback, verifies payment, and activates subscription."""
     ts_now = as_utc(now) or utc_now()
@@ -1134,6 +1241,14 @@ def complete_payment_callback(
         exp_shamsi = ""
 
     session.commit()
+    _finalize_paid_license_hooks(
+        pay=pay,
+        account=account,
+        plan=plan,
+        exp_shamsi=exp_shamsi,
+        discount_redeemer=discount_redeemer,
+        notifier=notifier,
+    )
     sub_state = compute_subscription_state(session, account, settings, now=ts_now) if account else None
     return {
         "ok": True,
@@ -1203,6 +1318,7 @@ def reconcile_pending_payments(
             pay.ref_id = str(inq.get("ref_id") or "")
             pay.verified_at = ts_now
             plan = plans_by_code.get(pay.plan_code)
+            exp_shamsi = ""
             if plan:
                 price_row = session.scalar(
                     select(PlanPrice).where(
@@ -1210,7 +1326,7 @@ def reconcile_pending_payments(
                         PlanPrice.period_code == pay.period_code,
                     )
                 )
-                _activate_subscription_after_payment(
+                new_sub = _activate_subscription_after_payment(
                     session=session,
                     account=account,
                     plan=plan,
@@ -1220,7 +1336,9 @@ def reconcile_pending_payments(
                     now=ts_now,
                     source=gw_source,
                 )
+                exp_shamsi = to_shamsi(new_sub.expires_at, include_time=False)
             session.commit()
+            _finalize_paid_license_hooks(pay=pay, account=account, plan=plan, exp_shamsi=exp_shamsi)
             reconciled += 1
     return reconciled
 

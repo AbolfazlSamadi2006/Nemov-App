@@ -1,0 +1,699 @@
+"""Comprehensive tests for Dual-Purpose Telegram Bot, synced discount codes,
+webhook security, S3 backup delivery, 2-way support tickets, broadcast & auto-reminders."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import importlib
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+import config
+from nemov_license_server.app import service as lic_service
+from nemov_license_server.app.config import Settings
+from nemov_license_server.app.crypto import Ed25519KeyManager
+from nemov_license_server.app.main import create_app
+from nemov_license_server.app.models import Account, Payment, Subscription
+
+
+ADMIN_CHAT_ID = 1371734459
+COACH_CHAT_ID = 5500112233
+COACH2_CHAT_ID = 5500112244
+WEBHOOK_SECRET = "test_tg_webhook_secret_xyz"
+
+
+class FakeSmsSender:
+    def __init__(self):
+        self.sent: list[tuple[str, str]] = []
+
+    def send_otp(self, phone: str, code: str) -> tuple[bool, str]:
+        self.sent.append((phone, code))
+        return True, "ok"
+
+
+class FakeZibal:
+    def __init__(self):
+        self.seq = 0
+        self.requests: list[dict] = []
+        self.verifies: list[dict] = []
+
+    def request_payment(
+        self,
+        amount_rial: int,
+        callback_url: str,
+        description: str,
+        mobile: str = "",
+        email: str = "",
+    ) -> tuple[bool, str, str, str]:
+        self.seq += 1
+        tid = f"88000{self.seq}"
+        self.requests.append({
+            "track_id": tid,
+            "amount_rial": amount_rial,
+            "callback_url": callback_url,
+            "description": description,
+            "mobile": mobile,
+        })
+        return True, tid, f"https://gateway.zibal.ir/start/{tid}", ""
+
+    def verify_payment(self, authority: str = "", amount_rial: int = 0, track_id: str = "") -> dict:
+        tid = authority or track_id
+        self.verifies.append({"track_id": tid, "amount_rial": amount_rial})
+        return {
+            "ok": True,
+            "code": 100,
+            "ref_id": f"REF-{tid}",
+            "card_pan": "6037-99**-****-1234",
+            "message": "verified",
+        }
+
+    def inquiry_payment(self, track_id: str) -> dict:
+        return {"ok": False, "paid": False}
+
+
+class FakeTelegramClient:
+    """In-memory async TelegramClient test double recording every outbound call."""
+
+    def __init__(self, configured: bool = True):
+        self._configured = configured
+        self.next_msg_id = 100
+        self.messages: list[dict] = []
+        self.documents: list[dict] = []
+        self.photos: list[dict] = []
+        self.callbacks: list[dict] = []
+        self.webhooks: list[dict] = []
+        self.commands: list[dict] = []
+
+    def is_configured(self) -> bool:
+        return self._configured
+
+    async def send_message(self, chat_id, text, reply_markup=None, parse_mode="HTML", disable_web_page_preview=True, reply_to_message_id=None):
+        self.next_msg_id += 1
+        rec = {
+            "chat_id": int(chat_id),
+            "text": str(text),
+            "reply_markup": reply_markup,
+            "reply_to_message_id": reply_to_message_id,
+            "message_id": self.next_msg_id,
+        }
+        self.messages.append(rec)
+        return {"ok": True, "result": {"message_id": self.next_msg_id}}
+
+    async def edit_message_text(self, chat_id, message_id, text, reply_markup=None, parse_mode="HTML", disable_web_page_preview=True):
+        self.messages.append({"chat_id": int(chat_id), "message_id": int(message_id), "text": str(text), "reply_markup": reply_markup, "edited": True})
+        return {"ok": True, "result": {"message_id": int(message_id)}}
+
+    async def answer_callback_query(self, callback_query_id, text="", show_alert=False):
+        self.callbacks.append({"id": callback_query_id, "text": text, "show_alert": show_alert})
+        return {"ok": True}
+
+    async def send_document(self, chat_id, filename, file_bytes, caption="", reply_markup=None, parse_mode="HTML"):
+        self.next_msg_id += 1
+        self.documents.append({
+            "chat_id": int(chat_id),
+            "filename": filename,
+            "size": len(file_bytes),
+            "bytes": file_bytes,
+            "caption": caption,
+            "reply_markup": reply_markup,
+        })
+        return {"ok": True, "result": {"message_id": self.next_msg_id}}
+
+    async def send_photo(self, chat_id, photo, caption="", reply_markup=None, parse_mode="HTML", filename="photo.jpg"):
+        self.next_msg_id += 1
+        self.photos.append({"chat_id": int(chat_id), "photo": photo, "caption": caption, "message_id": self.next_msg_id})
+        return {"ok": True, "result": {"message_id": self.next_msg_id}}
+
+    async def set_webhook(self, url, secret_token="", allowed_updates=None):
+        self.webhooks.append({"url": url, "secret_token": secret_token})
+        return {"ok": True}
+
+    async def set_my_commands(self, commands, scope=None):
+        self.commands.append({"commands": commands, "scope": scope})
+        return {"ok": True}
+
+
+class FakeS3Storage:
+    def __init__(self):
+        self.backups: dict[str, bytes] = {}
+        self.presigned_calls: list[tuple[str, int]] = []
+
+    def download_backup(self, phone: str) -> bytes | None:
+        return self.backups.get(phone)
+
+    def generate_presigned_download_url(self, phone: str, expires_in: int = 900) -> str | None:
+        if phone not in self.backups:
+            return None
+        self.presigned_calls.append((phone, expires_in))
+        return f"https://s3.example.invalid/presigned/{phone}?exp={expires_in}"
+
+
+def _msg_update(chat_id: int, text: str = "", username: str = "coach", first_name: str = "مربی", reply_to_message_id: int | None = None, photo_id: str | None = None, caption: str = "") -> dict:
+    msg: dict = {
+        "message_id": 1,
+        "chat": {"id": chat_id},
+        "from": {"id": chat_id, "username": username, "first_name": first_name},
+    }
+    if text:
+        msg["text"] = text
+    if caption:
+        msg["caption"] = caption
+    if photo_id:
+        msg["photo"] = [{"file_id": photo_id}]
+    if reply_to_message_id is not None:
+        msg["reply_to_message"] = {"message_id": reply_to_message_id}
+    return {"message": msg}
+
+
+def _cb_update(chat_id: int, data: str, cb_id: str = "cb1") -> dict:
+    return {
+        "callback_query": {
+            "id": cb_id,
+            "data": data,
+            "message": {"chat": {"id": chat_id}, "message_id": 1},
+        }
+    }
+
+
+class TelegramBotAndDiscountsTest(unittest.TestCase):
+    """End-to-end verification of Telegram bot, synced discounts, webhook, scheduler & relay client."""
+
+    def setUp(self):
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_tg_bot_"))
+        self.srv_root = str(config.BASE_DIR / "nemov_cloud_server" / "runflare_app")
+        self._added_path = False
+        if self.srv_root not in sys.path:
+            sys.path.insert(0, self.srv_root)
+            self._added_path = True
+
+        self._env_backup = {
+            k: os.environ.get(k)
+            for k in (
+                "NEMOV_LOCAL_SQLITE",
+                "S3_LOCAL_FALLBACK_DIR",
+                "ADMIN_TELEGRAM_IDS",
+                "TELEGRAM_WEBHOOK_SECRET",
+                "TELEGRAM_BOT_TOKEN",
+            )
+        }
+        os.environ["NEMOV_LOCAL_SQLITE"] = str(self.tmp_dir / "cloud.db")
+        os.environ["S3_LOCAL_FALLBACK_DIR"] = str(self.tmp_dir / "s3")
+        os.environ["ADMIN_TELEGRAM_IDS"] = str(ADMIN_CHAT_ID)
+        os.environ["TELEGRAM_WEBHOOK_SECRET"] = WEBHOOK_SECRET
+        os.environ["TELEGRAM_BOT_TOKEN"] = ""
+
+        for mod_name in ("main", "db", "s3_storage", "templates_renderer", "telegram_hooks", "telegram_client", "telegram_bot", "telegram_scheduler"):
+            sys.modules.pop(mod_name, None)
+
+        self.cloud_main = importlib.import_module("main")
+        self.tg_hooks = importlib.import_module("telegram_hooks")
+        self.tg_bot_mod = importlib.import_module("telegram_bot")
+        self.tg_client_mod = importlib.import_module("telegram_client")
+        self.tg_sched_mod = importlib.import_module("telegram_scheduler")
+        self.cloud_main.db.safe_init_and_seed()
+
+        # Spin up isolated license app
+        self.fake_sms = FakeSmsSender()
+        self.fake_zibal = FakeZibal()
+        self.lic_settings = Settings(
+            database_url=f"sqlite:///{self.tmp_dir / 'lic.db'}",
+            ed25519_private_key_b64="",
+            dev_key_path=self.tmp_dir / ".dev_key",
+            session_secret_key="tg_test_secret_key",
+            sms_api_key="",
+            sms_otp_template_id=585804,
+            otp_dev_echo=True,
+            zibal_merchant_id="zibal",
+            zibal_sandbox=True,
+            public_base_url="https://nemovapp.ir/license",
+            main_site_url="https://nemovapp.ir",
+        )
+        self.lic_app = create_app(
+            key_manager=Ed25519KeyManager.generate(),
+            sms_sender=self.fake_sms,
+            payment_gateway=self.fake_zibal,
+            settings=self.lic_settings,
+        )
+
+        self.fake_tg = FakeTelegramClient(configured=True)
+        self.fake_s3 = FakeS3Storage()
+        self.bot = self.tg_bot_mod.TelegramBotService(
+            db=self.cloud_main.db,
+            s3=self.fake_s3,
+            client=self.fake_tg,
+            license_context_provider=lambda: self.lic_app,
+            zibal_client_factory=lambda: self.fake_zibal,
+            main_site_url="https://nemovapp.ir",
+        )
+        self.cloud_main.telegram_bot = self.bot
+        self.tg_hooks.register_telegram_notifier(self.bot.notify_sale_event_sync_bridge)
+        self.tg_hooks.register_discount_validator(self.cloud_main.db.validate_discount_code)
+        self.tg_hooks.register_discount_redeemer(self.cloud_main.db.redeem_discount_code_atomic)
+
+        self.cloud_client = TestClient(self.cloud_main.cloud_app)
+        self.lic_client = TestClient(self.lic_app)
+        self.api_headers = {"X-API-Key": self.cloud_main.PRIMARY_SECRET_API_KEY}
+
+    def tearDown(self):
+        self.tg_hooks.clear_hooks()
+        try:
+            self.lic_app.state.engine.dispose()
+        except Exception:
+            pass
+        for k, v in self._env_backup.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if self._added_path and self.srv_root in sys.path:
+            sys.path.remove(self.srv_root)
+        for mod_name in ("main", "db", "s3_storage", "templates_renderer", "telegram_hooks", "telegram_client", "telegram_bot", "telegram_scheduler"):
+            sys.modules.pop(mod_name, None)
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def _run(self, coro):
+        return asyncio.run(coro)
+
+    def _link_coach(self, chat_id: int, phone: str, name: str = "مربی تست") -> None:
+        self.cloud_main.db.upsert_telegram_link(
+            chat_id=chat_id, phone=phone, full_name=name, role_mode="coach", state_dict={}
+        )
+
+    def _seed_account_with_sub(self, phone: str, name: str, plan_code: str, days_left: int) -> Account:
+        now = datetime.now(timezone.utc)
+        with self.lic_app.state.session_factory() as sess:
+            acc = sess.scalar(select(Account).where(Account.phone == phone))
+            if acc is None:
+                acc = Account(phone=phone, full_name=name, trial_used=True)
+                sess.add(acc)
+                sess.flush()
+            sess.add(Subscription(
+                account_id=acc.id,
+                plan_code=plan_code,
+                period_code="monthly",
+                status="active",
+                starts_at=now - timedelta(days=30 - days_left),
+                expires_at=now + timedelta(days=days_left),
+                grace_until=now + timedelta(days=days_left + 1),
+                source="zibal",
+            ))
+            sess.commit()
+            sess.refresh(acc)
+            return acc
+
+    def test_01_webhook_secret_enforcement_and_admin_guard(self):
+        # Missing secret header -> 403
+        r_miss = self.cloud_client.post("/api/telegram/webhook", json=_msg_update(COACH_CHAT_ID, "/start"))
+        self.assertEqual(r_miss.status_code, 403)
+
+        # Wrong secret header -> 403
+        r_bad = self.cloud_client.post(
+            "/api/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wrong_secret"},
+            json=_msg_update(COACH_CHAT_ID, "/start"),
+        )
+        self.assertEqual(r_bad.status_code, 403)
+
+        # Valid secret -> 200
+        r_ok = self.cloud_client.post(
+            "/api/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+            json=_msg_update(COACH_CHAT_ID, "/admin"),
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertTrue(r_ok.json()["denied"])
+        self.assertIn("دسترسی", self.fake_tg.messages[-1]["text"])
+
+        # Non-admin calling admin callback -> denied
+        res_cb = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "a:stats")))
+        self.assertTrue(res_cb["denied"])
+
+        # Admin unconfigured webhook secret -> 403
+        with patch.dict(os.environ, {"TELEGRAM_WEBHOOK_SECRET": ""}):
+            r_unconf = self.cloud_client.post(
+                "/api/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+                json=_msg_update(ADMIN_CHAT_ID, "/admin"),
+            )
+            self.assertEqual(r_unconf.status_code, 403)
+
+    def test_02_otp_linking_flow_and_logout(self):
+        self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "/start")))
+        self.assertEqual(self.cloud_main.db.get_telegram_link(COACH_CHAT_ID)["state"]["step"], "await_phone")
+
+        # Invalid phone rejected
+        r_inv = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "12345")))
+        self.assertEqual(r_inv["action"], "invalid_phone")
+
+        # Valid Persian-digit phone triggers OTP SMS
+        r_sent = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "۰۹۱۲۳۴۵۶۷۸۹")))
+        self.assertEqual(r_sent["action"], "otp_sent")
+        self.assertEqual(len(self.fake_sms.sent), 1)
+        otp_code = self.fake_sms.sent[-1][1]
+
+        # Wrong OTP rejected
+        r_bad = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "00000")))
+        self.assertEqual(r_bad["action"], "otp_verify_failed")
+
+        # Correct OTP (Persian digits) links account
+        persian_otp = otp_code.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+        r_ok = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, persian_otp)))
+        self.assertEqual(r_ok["action"], "linked")
+        self.assertEqual(self.cloud_main.db.get_telegram_link(COACH_CHAT_ID)["phone"], "09123456789")
+
+        # Logout unlinks phone
+        r_out = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:logout")))
+        self.assertEqual(r_out["action"], "logout")
+        self.assertEqual(self.cloud_main.db.get_telegram_link(COACH_CHAT_ID)["phone"], "")
+
+    def test_03_discount_lifecycle_preview_and_server_side_zibal_reduction(self):
+        db = self.cloud_main.db
+        db.create_discount_code("SAVE20", percent=20, scope="both", max_uses=2, per_user_limit=1, created_by="admin")
+        db.create_discount_code("SMSONLY", percent=50, scope="sms", max_uses=5, per_user_limit=1)
+        db.create_discount_code("LICONLY", percent=10, scope="license", max_uses=5, per_user_limit=1)
+        db.create_discount_code(
+            "EXPIRED10", percent=10, scope="both",
+            expires_at=(datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+        )
+        with self.assertRaises(ValueError):
+            db.create_discount_code("BIG99", percent=99, scope="both")
+        db.create_discount_code("BIG90", percent=90, scope="both")
+
+        # Scope & expiry checks
+        self.assertFalse(db.validate_discount_code("SMSONLY", "09120000001", "license", 999_000)["valid"])
+        self.assertFalse(db.validate_discount_code("LICONLY", "09120000001", "sms", 30_000)["valid"])
+        self.assertFalse(db.validate_discount_code("EXPIRED10", "09120000001", "sms", 30_000)["valid"])
+
+        # Preview endpoint (lowercase + Persian digits)
+        r_prev = self.cloud_client.post(
+            "/api/discount/preview",
+            json={"code": "save۲۰", "phone": "۰۹۱۲۳۳۳۴۴۵۵", "order_type": "sms", "original_toman": 100_000},
+        )
+        self.assertEqual(r_prev.status_code, 200)
+        pv = r_prev.json()
+        self.assertTrue(pv["valid"])
+        self.assertEqual(pv["code"], "SAVE20")
+        self.assertEqual(pv["discount_toman"], 20_000)
+        self.assertEqual(pv["final_toman"], 80_000)
+
+        # Min payable floor (1,000 Toman): 90% off 1,500 would be 150 -> clamped to 1,000
+        floor_res = db.validate_discount_code("BIG90", "09129999999", "sms", 1500)
+        self.assertTrue(floor_res["valid"])
+        self.assertEqual(floor_res["final_toman"], 1000)
+
+        # SMS recharge with discount code charges discounted Rial on Zibal & redeems atomically on callback
+        self._link_coach(COACH_CHAT_ID, "09123334455", "سهراب")
+        with patch.object(self.cloud_main, "_get_zibal_client", return_value=self.fake_zibal):
+            r_sms = self.cloud_client.post(
+                "/api/sms/recharge/create",
+                headers=self.api_headers,
+                json={"phone": "09123334455", "sms_count": 100, "trainer_name": "سهراب", "discount_code": "save۲۰"},
+            )
+            self.assertEqual(r_sms.status_code, 200, r_sms.text)
+            ord_sms = r_sms.json()
+            self.assertEqual(ord_sms["amount_toman"], 24_000)
+            self.assertEqual(ord_sms["amount_rial"], 240_000)
+            self.assertEqual(self.fake_zibal.requests[-1]["amount_rial"], 240_000)
+
+            cb = self.cloud_client.get(f"/sms/payment/callback?trackId={ord_sms['track_id']}&success=1&status=2")
+            self.assertEqual(cb.status_code, 200)
+
+        # Idempotent double redemption fails silently without double-incrementing used_count
+        self.assertEqual(db.get_discount_code("SAVE20")["used_count"], 1)
+        self.assertFalse(db.redeem_discount_code_atomic("SAVE20", "09123334455", "sms", ord_sms["order_id"], 30_000, 6_000, 24_000))
+        self.assertEqual(db.get_discount_code("SAVE20")["used_count"], 1)
+
+        # per_user_limit=1 blocks same phone from reusing SAVE20
+        self.assertFalse(db.validate_discount_code("SAVE20", "09123334455", "sms", 30_000)["valid"])
+
+        # Coach receipt & admin sale alert fired
+        coach_msgs = [m["text"] for m in self.fake_tg.messages if m["chat_id"] == COACH_CHAT_ID]
+        admin_msgs = [m["text"] for m in self.fake_tg.messages if m["chat_id"] == ADMIN_CHAT_ID]
+        self.assertTrue(any("رسید شارژ بسته پیامکی" in t for t in coach_msgs))
+        self.assertTrue(any("فروش جدید بسته پیامکی" in t and "SAVE20" in t for t in admin_msgs))
+
+        # License checkout with SAVE20 (2nd user uses final slot -> max_uses=2 exhausted)
+        acc2 = self._seed_account_with_sub("09127770002", "کاوه", "bronze", 20)
+        with self.lic_app.state.session_factory() as sess:
+            co = lic_service.create_checkout(
+                sess,
+                account=sess.get(Account, acc2.id),
+                plan_code="silver",
+                period_code="monthly",
+                callback_url="https://nemovapp.ir/license/payment/callback",
+                settings=self.lic_settings,
+                gateway=self.fake_zibal,
+                discount_code="SAVE20",
+            )
+            self.assertEqual(co["amount_toman"], 1_039_200)  # 1,299,000 * 0.8
+            self.assertEqual(co["amount_rial"], 10_392_000)
+
+            lic_service.complete_payment_callback(
+                sess,
+                authority=co["authority"],
+                status_param="OK",
+                settings=self.lic_settings,
+                gateway=self.fake_zibal,
+            )
+
+        self.assertEqual(db.get_discount_code("SAVE20")["used_count"], 2)
+        self.assertFalse(db.validate_discount_code("SAVE20", "09129998877", "license", 999_000)["valid"])
+        admin_msgs_after = [m["text"] for m in self.fake_tg.messages if m["chat_id"] == ADMIN_CHAT_ID]
+        self.assertTrue(any("فروش جدید اشتراک" in t for t in admin_msgs_after))
+
+        # Verify admin stats actually counts verified license revenue (no AttributeError on paid_at!)
+        r_st_rev = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:stats")))
+        self.assertEqual(r_st_rev["sms_30"], 24_000)
+        self.assertEqual(r_st_rev["lic_30"], 1_039_200)
+
+        # Verify coach history marks verified license payment as موفق ✅
+        self._link_coach(COACH2_CHAT_ID, "09127770002", "کاوه")
+        self._run(self.bot.handle_update(_cb_update(COACH2_CHAT_ID, "c:history")))
+        self.assertIn("موفق ✅", self.fake_tg.messages[-1]["text"])
+
+        # Checkout page renders discount input & apply button
+        r_co_html = self.lic_client.get("/checkout")
+        self.assertEqual(r_co_html.status_code, 200)
+        self.assertIn("کد تخفیف", r_co_html.text)
+        self.assertIn("/api/discount/preview", r_co_html.text)
+
+    def test_04_coach_flows_status_no_device_count_sms_history_backup_download(self):
+        phone = "09126661122"
+        other_phone = "09129999988"
+        self._link_coach(COACH_CHAT_ID, phone, "آرش")
+        self._seed_account_with_sub(phone, "آرش", "gold", 15)
+        self.cloud_main.db.upsert_sms_account({
+            "phone": phone, "trainer_name": "آرش", "remaining": 85, "total_credited": 100, "total_used": 15, "status": "active", "last_recharge_shamsi": "1405/10/01"
+        })
+
+        # 1) Status: MUST NOT mention device/HWID count anywhere!
+        r_st = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:status")))
+        self.assertEqual(r_st["action"], "coach_status")
+        st_txt = self.fake_tg.messages[-1]["text"]
+        self.assertIn("طلایی", st_txt)
+        self.assertIn("🟩", st_txt)
+        for forbidden in ("دستگاه", "HWID", "hwid", "دیوایس", "اسلات"):
+            self.assertNotIn(forbidden, st_txt)
+
+        # 2) SMS menu + custom validation (<50, >1000, "abc", Persian ۷۳)
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:sms_menu")))
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:sp_custom")))
+        for bad in ("49", "1001", "abc"):
+            res = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, bad)))
+            self.assertEqual(res["action"], "invalid_sms_count")
+        res_ok = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "۷۳")))
+        self.assertEqual(res_ok["action"], "sms_discount_prompt")
+        self.assertEqual(res_ok["sms_count"], 73)
+        res_pay = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:sp_pay:73")))
+        self.assertEqual(res_pay["action"], "sms_checkout_created")
+        self.assertEqual(res_pay["amount_toman"], 73 * 300)
+
+        # 3) License checkout link from bot
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:buy_lic")))
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:lp:silver")))
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:ld:silver:monthly")))
+        r_lic = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:ld_pay:silver:monthly")))
+        self.assertEqual(r_lic["action"], "lic_checkout_created")
+        self.assertTrue(r_lic["payment_url"].startswith("https://gateway.zibal.ir/start/"))
+
+        # 4) Combined history shows orders
+        r_hist = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:history")))
+        self.assertEqual(r_hist["action"], "coach_history")
+        self.assertGreaterEqual(r_hist["count"], 2)
+
+        # 5) Backup: missing -> small (sendDocument) -> >50MB (presigned URL) & own-phone isolation
+        self.fake_s3.backups[other_phone] = b"OTHER_COACH_DB"
+        r_b0 = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:backup")))
+        self.assertEqual(r_b0["action"], "backup_not_found")
+        self.assertEqual(len(self.fake_tg.documents), 0)
+
+        self.fake_s3.backups[phone] = b"SMALL_DB_BYTES"
+        r_b1 = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:backup")))
+        self.assertEqual(r_b1["action"], "backup_sent_document")
+        self.assertEqual(self.fake_tg.documents[-1]["bytes"], b"SMALL_DB_BYTES")
+
+        self.fake_s3.backups[phone] = b"x" * (50 * 1024 * 1024 + 10)
+        r_b2 = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:backup")))
+        self.assertEqual(r_b2["action"], "backup_sent_presigned")
+        self.assertEqual(self.fake_s3.presigned_calls[-1], (phone, 900))
+        self.assertIn("s3.example.invalid/presigned/", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        # 6) Download link
+        r_dl = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:download")))
+        self.assertEqual(r_dl["action"], "download")
+        self.assertIn("3.4.8", self.fake_tg.messages[-1]["text"])
+
+    def test_05_admin_stats_search_manage_discount_wizard_broadcast_tickets_and_mode_switch(self):
+        phone_exp = "09120001111"
+        phone_ok = "09120002222"
+        self._link_coach(COACH_CHAT_ID, phone_exp, "فرهاد")
+        self._link_coach(COACH2_CHAT_ID, phone_ok, "مهدی")
+        self._seed_account_with_sub(phone_exp, "فرهاد", "silver", 5)  # <= 7 days!
+        self._seed_account_with_sub(phone_ok, "مهدی", "gold", 25)
+
+        # Stats show expiring <= 7 days
+        r_stats = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:stats")))
+        self.assertEqual(r_stats["action"], "admin_stats")
+        self.assertEqual(r_stats["active_coaches"], 2)
+        self.assertEqual(r_stats["expiring_7d_count"], 1)
+        self.assertIn(phone_exp, self.fake_tg.messages[-1]["text"])
+
+        # Search + extend + change plan + SMS adjust + block/unblock
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:search")))
+        r_srch = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "فرهاد")))
+        self.assertEqual(r_srch["phones"], [phone_exp])
+
+        r_ext = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:ext:{phone_exp}:7")))
+        self.assertEqual(r_ext["action"], "extended")
+
+        r_plan = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:setplan:{phone_exp}:gold")))
+        self.assertEqual(r_plan["plan_code"], "gold")
+
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:smsadj:{phone_exp}")))
+        r_sms1 = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "+100")))
+        self.assertEqual(r_sms1["new_remaining"], 100)
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:smsadj:{phone_exp}")))
+        r_sms2 = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "-30")))
+        self.assertEqual(r_sms2["new_remaining"], 70)
+
+        r_blk = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:blk:{phone_exp}:1")))
+        self.assertTrue(r_blk["blocked"])
+        r_unblk = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:blk:{phone_exp}:0")))
+        self.assertFalse(r_unblk["blocked"])
+
+        # Discount wizard + 1-click Broadcast + toggle active
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:dnew")))
+        self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "YELDA25")))
+        self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "25")))
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:dscope:both")))
+        self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "10")))
+        r_dc = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "7")))
+        self.assertEqual(r_dc["action"], "disc_created")
+        self.assertEqual(r_dc["code"], "YELDA25")
+
+        r_bc_disc = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:dbcast:YELDA25")))
+        self.assertEqual(r_bc_disc["sent"], 2)
+
+        self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:dtog:YELDA25")))
+        self.assertEqual(int(self.cloud_main.db.get_discount_code("YELDA25")["is_active"]), 0)
+
+        # 2-way ticket forwarding & Reply routing
+        self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "c:support")))
+        r_tk = self._run(self.bot.handle_update(_msg_update(COACH_CHAT_ID, "سلام، راهنمایی می‌خواستم")))
+        self.assertEqual(r_tk["action"], "support_forwarded")
+        forwarded = next(m for m in reversed(self.fake_tg.messages) if m["chat_id"] == ADMIN_CHAT_ID)
+        admin_msg_id = forwarded["message_id"]
+
+        r_rep = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "پاسخ پشتیبانی: حتماً!", reply_to_message_id=admin_msg_id)))
+        self.assertEqual(r_rep["action"], "ticket_reply_sent")
+        coach_last = next(m for m in reversed(self.fake_tg.messages) if m["chat_id"] == COACH_CHAT_ID)
+        self.assertIn("پاسخ پشتیبانی: حتماً!", coach_last["text"])
+
+        # Switch-to-Coach test mode & return
+        r_sw = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:as_coach")))
+        self.assertEqual(r_sw["action"], "admin_as_coach")
+        self.assertEqual(self.cloud_main.db.get_telegram_link(ADMIN_CHAT_ID)["role_mode"], "admin_as_coach")
+        r_back = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:menu")))
+        self.assertEqual(r_back["action"], "admin_menu")
+        self.assertEqual(self.cloud_main.db.get_telegram_link(ADMIN_CHAT_ID)["role_mode"], "admin")
+
+    def test_06_auto_reminders_deduplication_and_button_style_fallback(self):
+        p3 = "09121110003"
+        p1 = "09121110001"
+        p_ok = "09121110099"
+        self._link_coach(1003, p3, "مربی سه روزه")
+        self._link_coach(1001, p1, "مربی یک روزه")
+        self._link_coach(1099, p_ok, "مربی سالم")
+
+        self._seed_account_with_sub(p3, "مربی سه روزه", "bronze", 3)
+        self._seed_account_with_sub(p1, "مربی یک روزه", "silver", 1)
+        self._seed_account_with_sub(p_ok, "مربی سالم", "gold", 20)
+
+        self.cloud_main.db.upsert_sms_account({"phone": p3, "trainer_name": "سه", "remaining": 5, "total_credited": 50, "total_used": 45, "status": "active", "last_recharge_shamsi": "-"})
+        self.cloud_main.db.upsert_sms_account({"phone": p_ok, "trainer_name": "سالم", "remaining": 50, "total_credited": 50, "total_used": 0, "status": "active", "last_recharge_shamsi": "-"})
+
+        r1 = self._run(self.tg_sched_mod.run_reminder_check_once(self.bot))
+        self.assertEqual(r1["expiry_sent"], 2)
+        self.assertEqual(r1["low_sms_sent"], 1)
+        self.assertEqual([m["chat_id"] for m in self.fake_tg.messages if m["chat_id"] == 1099], [])
+
+        # Second run is 100% deduplicated
+        r2 = self._run(self.tg_sched_mod.run_reminder_check_once(self.bot))
+        self.assertEqual(r2["expiry_sent"], 0)
+        self.assertEqual(r2["low_sms_sent"], 0)
+
+        # TelegramClient strips button `style` on fallback retry
+        markup = self.tg_client_mod.inline_keyboard([
+            [self.tg_client_mod.inline_button("OK", callback_data="x", style="success")]
+        ])
+        stripped = self.tg_client_mod.strip_button_styles(markup)
+        self.assertIn("style", markup["inline_keyboard"][0][0])
+        self.assertNotIn("style", stripped["inline_keyboard"][0][0])
+
+        calls = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._p = payload
+                self.content = b"{}"
+                self.is_success = True
+
+            def json(self):
+                return self._p
+
+        class _FakeAsyncClient:
+            def __init__(self, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                calls.append({"json": json, "headers": headers})
+                if len(calls) == 1:
+                    return _FakeResp({"ok": False, "description": "Bad Request: style unsupported"})
+                return _FakeResp({"ok": True, "result": {"message_id": 7}})
+
+        client = self.tg_client_mod.TelegramClient(token="123:ABC", api_base_url="https://relay.example", relay_secret="rel_sec")
+        with patch.object(self.tg_client_mod.httpx, "AsyncClient", _FakeAsyncClient):
+            out = self._run(client.send_message(100, "hello", reply_markup=markup))
+        self.assertTrue(out["ok"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["headers"]["X-Relay-Secret"], "rel_sec")
+        self.assertNotIn("style", calls[1]["json"]["reply_markup"]["inline_keyboard"][0][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

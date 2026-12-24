@@ -171,6 +171,9 @@ class Payment(Base):
     ref_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False, index=True)
     invoice_no: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    discount_code: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    original_amount_toman: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    discount_amount_toman: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
