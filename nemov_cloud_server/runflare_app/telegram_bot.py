@@ -1140,6 +1140,9 @@ class TelegramBotService:
             phone = data.split(":", 2)[2]
             await self._send_admin_coach_card(chat_id, phone)
             return {"ok": True, "action": "admin_coach_card", "phone": phone}
+        if data.startswith("a:tx:"):
+            phone = data.split(":", 2)[2]
+            return await self._admin_coach_transactions(chat_id, phone)
         if data == "a:search":
             self._set_state(chat_id, {"step": "admin_await_search"})
             await self.client.send_message(
@@ -1520,6 +1523,127 @@ class TelegramBotService:
             "phones": [c["phone"] for c in chunk],
         }
 
+    async def _admin_coach_transactions(self, chat_id: int, phone: str) -> dict[str, Any]:
+        norm_p = normalize_phone(phone) or str(phone or "").strip()
+        source_labels = {
+            "zibal": "درگاه زیبال (zibal)",
+            "trial": "تست رایگان (trial)",
+            "admin_grant": "اعطای دستی ادمین (admin_grant)",
+            "admin": "ادمین (admin)",
+            "telegram_admin": "تمدید از پنل ادمین تلگرام (telegram_admin)",
+            "telegram": "ربات تلگرام (telegram)",
+        }
+        status_labels = {
+            "verified": "موفق ✅",
+            "paid": "موفق ✅",
+            "pending": "در انتظار ⏳",
+            "failed": "ناموفق ❌",
+            "cancelled": "لغو شده 🚫",
+        }
+        plan_labels = {
+            "bronze": "برنزی",
+            "silver": "نقره‌ای",
+            "gold": "طلایی",
+        }
+        period_labels = {
+            "monthly": "ماهانه",
+            "quarterly": "سه‌ماهه",
+            "semiannual": "شش‌ماهه",
+            "annual": "سالانه",
+            "yearly": "سالانه",
+            "trial": "تست",
+        }
+
+        subs_lines: list[str] = []
+        pay_lines: list[str] = []
+        sms_lines: list[str] = []
+        full_name = "مربی"
+        sub_count = 0
+        pay_count = 0
+
+        try:
+            _ensure_license_package_on_path()
+            from nemov_license_server.app.models import Account, Payment, Subscription
+
+            ctx = self._get_license_ctx()
+            with ctx["session_factory"]() as sess:
+                acc = sess.scalar(select(Account).where(Account.phone == norm_p))
+                if acc is not None:
+                    full_name = acc.full_name or "مربی"
+                    subs = sess.scalars(
+                        select(Subscription)
+                        .where(Subscription.account_id == acc.id)
+                        .order_by(Subscription.created_at.desc(), Subscription.id.desc())
+                    ).all()[:5]
+                    sub_count = len(subs)
+                    for s in subs:
+                        p_fa = plan_labels.get(str(s.plan_code), str(s.plan_code))
+                        per_fa = period_labels.get(str(s.period_code), str(s.period_code))
+                        src_raw = str(s.source or "unknown")
+                        src_fa = source_labels.get(src_raw, src_raw)
+                        st_s = _format_shamsi_from_iso(s.starts_at.isoformat() if s.starts_at else None)
+                        ex_s = _format_shamsi_from_iso(s.expires_at.isoformat() if s.expires_at else None)
+                        note_line = f"\n  یادداشت: <i>{esc(s.note)}</i>" if (s.note or "").strip() else ""
+                        subs_lines.append(
+                            f"• <b>{esc(p_fa)} ({esc(per_fa)})</b> — وضعیت: <code>{esc(s.status)}</code>\n"
+                            f"  منبع: {esc(src_fa)}\n"
+                            f"  اعتبار: {esc(st_s)} تا {esc(ex_s)}{note_line}"
+                        )
+
+                    pays = sess.scalars(
+                        select(Payment)
+                        .where(Payment.account_id == acc.id)
+                        .order_by(Payment.created_at.desc(), Payment.id.desc())
+                    ).all()[:10]
+                    pay_count = len(pays)
+                    for p in pays:
+                        st_fa = status_labels.get(str(p.status), str(p.status))
+                        dt_iso = (p.verified_at or p.created_at).isoformat() if (p.verified_at or p.created_at) else None
+                        dt_fa = _format_shamsi_from_iso(dt_iso)
+                        disc_txt = f" | تخفیف: <code>{esc(p.discount_code)}</code>" if p.discount_code else ""
+                        auth_txt = str(p.authority or "-")
+                        ref_txt = str(p.ref_id or "-")
+                        pay_lines.append(
+                            f"• فاکتور <code>{esc(p.invoice_no)}</code> — <b>{fmt_toman(p.amount_toman or 0)} ت</b> ({st_fa}){disc_txt}\n"
+                            f"  تاریخ: {esc(dt_fa)} | پیگیری: <code>{esc(auth_txt)}</code> | رسید: <code>{esc(ref_txt)}</code>"
+                        )
+        except Exception as exc:
+            logger.warning("Failed to fetch admin coach license tx for %s: %s", norm_p, exc)
+
+        sms_orders = self.db.list_sms_recharge_orders(limit=10, phone=norm_p) or []
+        for o in sms_orders:
+            st_fa = status_labels.get(str(o.get("status") or ""), str(o.get("status") or "-"))
+            dt_fa = o.get("paid_at_shamsi") if o.get("status") == "paid" else (o.get("created_at_shamsi") or "-")
+            disc_txt = f" | تخفیف: <code>{esc(o.get('discount_code'))}</code>" if o.get("discount_code") else ""
+            sms_lines.append(
+                f"• شارژ <b>{fmt_toman(o.get('sms_count') or 0)} پیامک</b> — <b>{fmt_toman(o.get('amount_toman') or 0)} ت</b> ({st_fa}){disc_txt}\n"
+                f"  تاریخ: {esc(dt_fa)} | پیگیری: <code>{esc(o.get('track_id') or '-')}</code> | رسید: <code>{esc(o.get('ref_id') or '-')}</code>"
+            )
+
+        sections = [
+            f"🧾 <b>تراکنش‌ها و جزئیات خرید مربی</b>\n👤 <b>{esc(full_name)}</b> — <code>{esc(norm_p)}</code>",
+            "📌 <b>سوابق اشتراک (۵ مورد آخر):</b>\n" + ("\n".join(subs_lines) if subs_lines else "ثبت نشده"),
+            "💎 <b>تراکنش‌های لایسنس (۱۰ مورد آخر):</b>\n" + ("\n".join(pay_lines) if pay_lines else "ثبت نشده"),
+            "💬 <b>شارژ بسته پیامکی (۱۰ مورد آخر):</b>\n" + ("\n".join(sms_lines) if sms_lines else "ثبت نشده"),
+        ]
+        text = "\n\n".join(sections)
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{norm_p}", style="primary")],
+                [inline_button("🔙 پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {
+            "ok": True,
+            "action": "admin_coach_transactions",
+            "phone": norm_p,
+            "subscription_count": sub_count,
+            "payment_count": pay_count,
+            "sms_order_count": len(sms_orders),
+        }
+
     async def _send_admin_coach_card(self, chat_id: int, phone: str) -> None:
         sub = self._get_coach_subscription_info(phone)
         sms_acc = self.db.get_sms_account(phone) or {}
@@ -1552,6 +1676,9 @@ class TelegramBotService:
                 [
                     inline_button("🔄 تغییر پلن", callback_data=f"a:planmenu:{phone}", style="primary"),
                     inline_button("💬 شارژ/کسر پیامک", callback_data=f"a:smsadj:{phone}", style="primary"),
+                ],
+                [
+                    inline_button("🧾 تراکنش‌ها و جزئیات خرید", callback_data=f"a:tx:{phone}", style="primary"),
                 ],
                 [block_btn],
                 [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],

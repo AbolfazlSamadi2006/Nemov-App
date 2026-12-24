@@ -685,6 +685,60 @@ class TelegramBotAndDiscountsTest(unittest.TestCase):
         self.assertEqual(r_card["action"], "admin_coach_card")
         self.assertIn("09121110001", self.fake_tg.messages[-1]["text"])
         self.assertIn("تمدید ۳۰ روز", str(self.fake_tg.messages[-1]["reply_markup"]))
+        self.assertIn("a:tx:09121110001", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        # Seed a license Payment and SMS recharge order for 09121110001
+        from nemov_license_server.app.models import Payment
+        with self.lic_app.state.session_factory() as sess:
+            acc1 = sess.scalar(select(Account).where(Account.phone == "09121110001"))
+            sess.add(Payment(
+                account_id=acc1.id,
+                plan_code="gold",
+                period_code="monthly",
+                amount_toman=1599000,
+                amount_rial=15990000,
+                authority="TRACK-LIC-777",
+                ref_id="REF-LIC-888",
+                status="verified",
+                invoice_no="INV-TEST-001",
+                discount_code="VIP10",
+                verified_at=datetime.now(timezone.utc),
+            ))
+            sess.commit()
+        sms_ord = self.cloud_main.db.create_sms_recharge_order({
+            "order_id": "SMS-ORD-TX1",
+            "phone": "09121110001",
+            "trainer_name": "سارا طلایی",
+            "sms_count": 100,
+            "amount_toman": 30000,
+            "amount_rial": 300000,
+            "track_id": "TRK-SMS-111",
+            "status": "pending",
+        })
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self.cloud_main.db.mark_sms_recharge_paid_atomic(
+            order_id=sms_ord["order_id"],
+            ref_id="REF-SMS-222",
+            card_pan="6037****1234",
+            paid_at=now_iso,
+            paid_at_shamsi="1405/10/04 00:50",
+        )
+
+        # Non-admin denied on a:tx
+        r_tx_deny = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, "a:tx:09121110001")))
+        self.assertTrue(r_tx_deny["denied"])
+
+        # Admin sees full origin, license payment, and SMS recharge details with NO device/HWID count
+        r_tx = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:tx:09121110001")))
+        self.assertEqual(r_tx["action"], "admin_coach_transactions")
+        self.assertEqual(r_tx["subscription_count"], 1)
+        self.assertEqual(r_tx["payment_count"], 1)
+        self.assertEqual(r_tx["sms_order_count"], 1)
+        tx_txt = self.fake_tg.messages[-1]["text"]
+        for expected in ("zibal", "INV-TEST-001", "REF-LIC-888", "TRACK-LIC-777", "VIP10", "TRK-SMS-111", "REF-SMS-222"):
+            self.assertIn(expected, tx_txt)
+        for forbidden_word in ("دستگاه", "HWID", "hwid", "اسلات"):
+            self.assertNotIn(forbidden_word, tx_txt)
 
         # Switch-to-Coach test mode & return
         r_sw = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:as_coach")))
