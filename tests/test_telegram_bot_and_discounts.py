@@ -4,8 +4,10 @@ webhook security, S3 backup delivery, 2-way support tickets, broadcast & auto-re
 from __future__ import annotations
 
 import asyncio
+import csv
 from datetime import datetime, timedelta, timezone
 import importlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -815,6 +817,172 @@ class TelegramBotAndDiscountsTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["headers"]["X-Relay-Secret"], "rel_sec")
         self.assertNotIn("style", calls[1]["json"]["reply_markup"]["inline_keyboard"][0][0])
+
+    def test_09_admin_suite_v2_recent_tx_csv_dm_backup_and_delete(self):
+        # Non-admin MUST be rejected on ALL new v2 admin callbacks
+        for cb in (
+            "a:recent",
+            "a:rtx:all",
+            "a:rtx:paid",
+            "a:export",
+            "a:exp:coaches",
+            "a:exp:sales",
+            "a:dm:09128881111",
+            "a:abackup:09128881111",
+            "a:del:09128881111",
+            "a:delok:09128881111",
+        ):
+            r_deny = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, cb)))
+            self.assertTrue(r_deny["denied"], f"Expected denied for {cb}")
+
+        # Seed coaches: 1 linked with mixed license+SMS orders, 1 unlinked
+        phone_linked = "09128881111"
+        phone_unlinked = "09128882222"
+        acc1 = self._seed_account_with_sub(phone_linked, "پارسا تستی", "gold", 20)
+        self._seed_account_with_sub(phone_unlinked, "سهیل بدون‌تلگرام", "bronze", 10)
+        self._link_coach(COACH_CHAT_ID, phone_linked, "پارسا تستی")
+        self.cloud_main.db.upsert_sms_account({
+            "phone": phone_linked, "trainer_name": "پارسا تستی", "remaining": 120,
+            "total_credited": 150, "total_used": 30, "status": "active", "last_recharge_shamsi": "1405/10/01",
+        })
+
+        now = datetime.now(timezone.utc)
+        with self.lic_app.state.session_factory() as sess:
+            sess.add_all([
+                Payment(
+                    account_id=acc1.id, plan_code="gold", period_code="monthly",
+                    amount_toman=1_279_200, amount_rial=12_792_000, original_amount_toman=1_599_000,
+                    discount_code="SAVE20", discount_amount_toman=319_800,
+                    authority="AUTH-PAID-1", ref_id="REF-PAID-1", status="verified",
+                    invoice_no="NMV-V2-PAID", created_at=now - timedelta(hours=3), verified_at=now - timedelta(hours=2),
+                ),
+                Payment(
+                    account_id=acc1.id, plan_code="silver", period_code="monthly",
+                    amount_toman=1_299_000, amount_rial=12_990_000,
+                    authority="AUTH-FAIL-1", ref_id="", status="failed",
+                    invoice_no="NMV-V2-FAIL", created_at=now - timedelta(hours=4),
+                ),
+            ])
+            sess.commit()
+
+        self.cloud_main.db.create_sms_recharge_order({
+            "order_id": "sms_v2_paid", "phone": phone_linked, "trainer_name": "پارسا تستی",
+            "sms_count": 100, "unit_price_toman": 300, "amount_toman": 30_000, "amount_rial": 300_000,
+            "track_id": "TRK-SMS-PAID", "ref_id": "REF-SMS-PAID", "status": "paid", "credited": 1,
+            "created_at": (now - timedelta(hours=1)).isoformat(), "paid_at": (now - timedelta(minutes=30)).isoformat(),
+            "created_at_shamsi": "1405/10/03 00:00", "paid_at_shamsi": "1405/10/03 00:30",
+        })
+        self.cloud_main.db.create_sms_recharge_order({
+            "order_id": "sms_v2_pend", "phone": phone_linked, "trainer_name": "پارسا تستی",
+            "sms_count": 50, "unit_price_toman": 300, "amount_toman": 15_000, "amount_rial": 150_000,
+            "track_id": "TRK-SMS-PEND", "ref_id": "", "status": "pending", "credited": 0,
+            "created_at": now.isoformat(), "paid_at": "",
+            "created_at_shamsi": "1405/10/03 01:00", "paid_at_shamsi": "-",
+        })
+        self.cloud_main.db.mark_reminder_sent(f"exp:{phone_linked}:2026-12-30:3", phone_linked, "expiry_3d")
+        self.cloud_main.db.create_discount_code("V2DEL", percent=10, scope="both")
+        self.cloud_main.db.redeem_discount_code_atomic("V2DEL", phone_linked, "sms", "sms_v2_paid", 30_000, 3_000, 27_000)
+
+        # Feature 1: Recent transactions + filters (all, paid, failed, pending)
+        r_all = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:recent")))
+        self.assertEqual(r_all["action"], "admin_recent_transactions")
+        self.assertEqual(r_all["filter"], "all")
+        self.assertEqual(r_all["count"], 4)
+
+        r_paid = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:rtx:paid")))
+        self.assertEqual(r_paid["count"], 2)
+        self.assertEqual({t["ref_id"] for t in r_paid["items"]}, {"REF-PAID-1", "REF-SMS-PAID"})
+
+        r_fail = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:rtx:failed")))
+        self.assertEqual(r_fail["count"], 1)
+        self.assertEqual(r_fail["items"][0]["track_id"], "AUTH-FAIL-1")
+
+        r_pend = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:rtx:pending")))
+        self.assertEqual(r_pend["count"], 1)
+        self.assertEqual(r_pend["items"][0]["track_id"], "TRK-SMS-PEND")
+
+        # Feature 2: Export submenu + Coaches & Sales UTF-8 BOM CSVs (zero device/HWID columns)
+        r_expm = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:export")))
+        self.assertEqual(r_expm["action"], "admin_export_menu")
+
+        r_ccsv = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:exp:coaches")))
+        self.assertEqual(r_ccsv["action"], "admin_export_coaches")
+        doc_c = self.fake_tg.documents[-1]
+        self.assertTrue(doc_c["bytes"].startswith(b"\xef\xbb\xbf"))
+        c_rows = list(csv.reader(io.StringIO(doc_c["bytes"].decode("utf-8-sig"))))
+        self.assertEqual(c_rows[0], ["نام", "موبایل", "پلن", "وضعیت", "روز باقی‌مانده", "موجودی پیامک", "آخرین بکاپ ابری"])
+        for forbidden in ("دستگاه", "HWID", "hwid", "دیوایس", "اسلات"):
+            self.assertNotIn(forbidden, " ".join(c_rows[0]))
+        self.assertTrue(any(r[1] == phone_linked and r[5] == "120" for r in c_rows[1:]))
+
+        r_scsv = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:exp:sales")))
+        self.assertEqual(r_scsv["action"], "admin_export_sales")
+        doc_s = self.fake_tg.documents[-1]
+        self.assertTrue(doc_s["bytes"].startswith(b"\xef\xbb\xbf"))
+        s_rows = list(csv.reader(io.StringIO(doc_s["bytes"].decode("utf-8-sig"))))
+        self.assertEqual(
+            s_rows[0],
+            ["نوع", "موبایل", "شرح", "مبلغ اصلی (تومان)", "کد تخفیف", "مبلغ تخفیف (تومان)", "مبلغ نهایی (تومان)", "وضعیت", "تاریخ شمسی", "کد پیگیری", "رسید بانکی"],
+        )
+        self.assertEqual(len(s_rows) - 1, 4)
+        self.assertTrue(any(r[4] == "SAVE20" and r[6] == "1279200" for r in s_rows[1:]))
+
+        # Feature 3: Direct Message (unlinked notice + linked text delivery)
+        r_dm_un = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:dm:{phone_unlinked}")))
+        self.assertEqual(r_dm_un["action"], "admin_dm_not_linked")
+        self.assertIn("متصل نکرده", self.fake_tg.messages[-1]["text"])
+
+        r_dm_pr = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:dm:{phone_linked}")))
+        self.assertEqual(r_dm_pr["action"], "admin_dm_prompt")
+        r_dm_ok = self._run(self.bot.handle_update(_msg_update(ADMIN_CHAT_ID, "سلام پارسا جان!")))
+        self.assertEqual(r_dm_ok["action"], "admin_dm_sent")
+        self.assertEqual(r_dm_ok["sent"], 1)
+        coach_dm = next(m for m in reversed(self.fake_tg.messages) if m["chat_id"] == COACH_CHAT_ID)
+        self.assertIn("پیام از مدیریت نِمو", coach_dm["text"])
+        self.assertIn("سلام پارسا جان!", coach_dm["text"])
+
+        # Feature 4: Admin backup download (missing -> <=50MB document -> >50MB presigned URL)
+        r_b0 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:abackup:{phone_linked}")))
+        self.assertEqual(r_b0["action"], "admin_backup_not_found")
+
+        self.fake_s3.backups[phone_linked] = b"ADMIN_SMALL_DB"
+        r_b1 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:abackup:{phone_linked}")))
+        self.assertEqual(r_b1["action"], "admin_backup_sent_document")
+        self.assertEqual(self.fake_tg.documents[-1]["chat_id"], ADMIN_CHAT_ID)
+        self.assertEqual(self.fake_tg.documents[-1]["bytes"], b"ADMIN_SMALL_DB")
+
+        self.fake_s3.backups[phone_linked] = b"Z" * (50 * 1024 * 1024 + 5)
+        r_b2 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:abackup:{phone_linked}")))
+        self.assertEqual(r_b2["action"], "admin_backup_sent_presigned")
+        self.assertEqual(self.fake_s3.presigned_calls[-1], (phone_linked, 900))
+        self.assertIn("s3.example.invalid/presigned/", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        # Feature 5: 2-step delete confirmation -> permanent purge across license + cloud DB
+        r_del1 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:del:{phone_linked}")))
+        self.assertEqual(r_del1["action"], "admin_delete_confirm_prompt")
+        self.assertIn(f"a:delok:{phone_linked}", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        r_del2 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:delok:{phone_linked}")))
+        self.assertEqual(r_del2["action"], "admin_coach_deleted")
+        self.assertEqual(r_del2["license_deleted"], 1)
+        self.assertEqual(r_del2["cloud_counts"]["sms_accounts"], 1)
+        self.assertEqual(r_del2["cloud_counts"]["sms_recharge_payments"], 2)
+        self.assertEqual(r_del2["cloud_counts"]["telegram_links"], 1)
+        self.assertEqual(r_del2["cloud_counts"]["telegram_reminder_logs"], 1)
+        self.assertEqual(r_del2["cloud_counts"]["discount_redemptions"], 1)
+
+        # Verify coach is gone from DB, directory list, and active stats
+        with self.lic_app.state.session_factory() as sess:
+            self.assertIsNone(sess.scalar(select(Account).where(Account.phone == phone_linked)))
+        self.assertIsNone(self.cloud_main.db.get_sms_account(phone_linked))
+        self.assertEqual(self.cloud_main.db.get_telegram_links_by_phone(phone_linked), [])
+
+        r_dir = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:clist:all:0")))
+        self.assertNotIn(phone_linked, r_dir["phones"])
+        self.assertIn(phone_unlinked, r_dir["phones"])
+
+        r_st = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:stats")))
+        self.assertEqual(r_st["active_coaches"], 1)
 
 
 if __name__ == "__main__":
