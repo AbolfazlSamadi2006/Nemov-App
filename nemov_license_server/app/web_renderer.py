@@ -850,6 +850,25 @@ def render_checkout_page(
               <strong id="sum-gateway">{_gateway_label_fa(settings)} (پرداخت امن شتاب)</strong>
             </div>
             <hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);" />
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="co-discount-code" style="font-size:0.84rem;color:#cbd5e1;">کد تخفیف (اختیاری)</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input id="co-discount-code" type="text" class="form-control" placeholder="مثال: NEMOV20" maxlength="64" style="direction:ltr;text-align:center;text-transform:uppercase;flex:1;" />
+                <button type="button" id="apply-discount-btn" class="btn btn-secondary" style="white-space:nowrap;padding:0 16px;min-height:42px;">اعمال</button>
+              </div>
+              <div id="discount-msg" style="font-size:0.8rem;margin-top:6px;display:none;"></div>
+            </div>
+            <div id="discount-breakdown" style="display:none;flex-direction:column;gap:6px;font-size:0.86rem;">
+              <div style="display:flex;justify-content:space-between;color:#94a3b8;">
+                <span>مبلغ اصلی:</span>
+                <span style="text-decoration:line-through;"><span id="sum-original-amount">۰</span> تومان</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;color:#f59e0b;">
+                <span>تخفیف (<span id="sum-discount-label"></span>):</span>
+                <span>− <span id="sum-discount-amount">۰</span> تومان</span>
+              </div>
+            </div>
+            <hr style="border:none;border-top:1px solid rgba(255,255,255,0.08);" />
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:1.1rem;">
               <span>مبلغ قابل پرداخت:</span>
               <strong style="color:#4ade80;"><span id="sum-amount">۰</span> تومان</strong>
@@ -902,8 +921,28 @@ def render_checkout_page(
       const periodSel = document.getElementById('co-period');
       const termsCb = document.getElementById('co-accept-terms');
       let isAccountAuthed = false;
+      let loggedPhoneRaw = '';
+      let currentOriginalToman = 0;
+      let appliedDiscountCode = '';
+      let appliedDiscountToman = 0;
+      let appliedFinalToman = 0;
       planSel.value = {json.dumps(safe_plan)};
       periodSel.value = {json.dumps(safe_period)};
+
+      function resetDiscount(hideMsg=true) {{
+        appliedDiscountCode = '';
+        appliedDiscountToman = 0;
+        appliedFinalToman = currentOriginalToman;
+        const bd = document.getElementById('discount-breakdown');
+        if (bd) bd.style.display = 'none';
+        const msg = document.getElementById('discount-msg');
+        if (msg && hideMsg) {{
+          msg.style.display = 'none';
+          msg.textContent = '';
+        }}
+        const sumAmt = document.getElementById('sum-amount');
+        if (sumAmt) sumAmt.textContent = formatTomanFa(currentOriginalToman);
+      }}
 
       function syncPayButtonState() {{
         const payBtn = document.getElementById('pay-btn');
@@ -944,7 +983,8 @@ def render_checkout_page(
         }}
         document.getElementById('sum-period').textContent = pr ? (pr.title_fa + ' (' + toFaDigits(pr.duration_days) + ' روز + ۱ روز ارفاقی)') : '-';
         document.getElementById('sum-devices').textContent = toFaDigits(p.max_devices) + ' دستگاه هم‌زمان';
-        document.getElementById('sum-amount').textContent = pr ? formatTomanFa(pr.price_toman) : '۰';
+        currentOriginalToman = pr ? Number(pr.price_toman || 0) : 0;
+        resetDiscount(true);
       }}
 
       async function refreshAccountState() {{
@@ -968,6 +1008,7 @@ def render_checkout_page(
           return;
         }}
         const data = await res.json();
+        loggedPhoneRaw = data.account.phone || '';
         document.getElementById('logged-phone').textContent = toFaDigits(data.account.phone);
         document.getElementById('logged-sub-summary').textContent = 'وضعیت فعلی: ' + data.subscription.plan_title_fa + ' (' + toFaDigits(data.subscription.days_remaining) + ' روز باقیمانده)';
         isAccountAuthed = true;
@@ -1008,8 +1049,73 @@ def render_checkout_page(
 
       document.getElementById('logout-btn').onclick = () => {{
         localStorage.removeItem(TOKEN_KEY);
+        loggedPhoneRaw = '';
         refreshAccountState();
       }};
+
+      const applyDiscBtn = document.getElementById('apply-discount-btn');
+      if (applyDiscBtn) {{
+        applyDiscBtn.onclick = async () => {{
+          const codeInput = document.getElementById('co-discount-code');
+          const msgEl = document.getElementById('discount-msg');
+          const codeVal = (codeInput ? codeInput.value : '').trim();
+          if (!codeVal) {{
+            resetDiscount(false);
+            if (msgEl) {{
+              msgEl.textContent = 'لطفاً کد تخفیف را وارد کنید.';
+              msgEl.style.color = '#f87171';
+              msgEl.style.display = 'block';
+            }}
+            return;
+          }}
+          const phoneVal = loggedPhoneRaw || (document.getElementById('co-phone').value || '').trim();
+          applyDiscBtn.disabled = true;
+          try {{
+            const res = await fetch('/api/discount/preview', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify({{
+                code: codeVal,
+                phone: phoneVal,
+                order_type: 'license',
+                original_toman: currentOriginalToman
+              }})
+            }});
+            const data = await res.json();
+            if (!data.valid) {{
+              resetDiscount(false);
+              if (msgEl) {{
+                msgEl.textContent = data.message || 'کد تخفیف معتبر نیست.';
+                msgEl.style.color = '#f87171';
+                msgEl.style.display = 'block';
+              }}
+              return;
+            }}
+            appliedDiscountCode = data.code || codeVal.toUpperCase();
+            appliedDiscountToman = Number(data.discount_toman || 0);
+            appliedFinalToman = Number(data.final_toman || currentOriginalToman);
+            document.getElementById('sum-original-amount').textContent = formatTomanFa(currentOriginalToman);
+            document.getElementById('sum-discount-label').textContent = appliedDiscountCode + ' • ' + toFaDigits(data.percent || 0) + '٪';
+            document.getElementById('sum-discount-amount').textContent = formatTomanFa(appliedDiscountToman);
+            document.getElementById('sum-amount').textContent = formatTomanFa(appliedFinalToman);
+            document.getElementById('discount-breakdown').style.display = 'flex';
+            if (msgEl) {{
+              msgEl.textContent = data.message || 'کد تخفیف با موفقیت اعمال شد.';
+              msgEl.style.color = '#4ade80';
+              msgEl.style.display = 'block';
+            }}
+          }} catch (e) {{
+            resetDiscount(false);
+            if (msgEl) {{
+              msgEl.textContent = 'خطا در بررسی کد تخفیف. لطفاً دوباره تلاش کنید.';
+              msgEl.style.color = '#f87171';
+              msgEl.style.display = 'block';
+            }}
+          }} finally {{
+            applyDiscBtn.disabled = false;
+          }}
+        }};
+      }}
 
       document.getElementById('pay-btn').onclick = async () => {{
         const tok = localStorage.getItem(TOKEN_KEY);
@@ -1020,10 +1126,12 @@ def render_checkout_page(
         const btn = document.getElementById('pay-btn');
         btn.disabled = true;
         btn.textContent = 'در حال اتصال به درگاه پرداخت...';
+        const checkoutPayload = {{ plan_code: planSel.value, period_code: periodSel.value }};
+        if (appliedDiscountCode) checkoutPayload.discount_code = appliedDiscountCode;
         const res = await fetch(BASE_PATH + '/api/v1/payments/checkout', {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok }},
-          body: JSON.stringify({{ plan_code: planSel.value, period_code: periodSel.value }})
+          body: JSON.stringify(checkoutPayload)
         }});
         const data = await res.json();
         if (!res.ok) {{

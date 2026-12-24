@@ -110,6 +110,27 @@ class ArvanS3Storage:
                 continue
         return None
 
+    def generate_presigned_download_url(self, phone: str, expires_in: int = 900) -> str | None:
+        """Generates a short-lived presigned GET URL for a coach's private backup file."""
+        key = f"backups/{phone}/nemov.db"
+        if not self.client:
+            return None
+        for bucket_name in self._backup_read_buckets():
+            try:
+                self.client.head_object(Bucket=bucket_name, Key=key)
+            except ClientError:
+                continue
+            try:
+                return self.client.generate_presigned_url(
+                    "get_object",
+                    Params={"Bucket": bucket_name, "Key": key},
+                    ExpiresIn=int(expires_in),
+                    HttpMethod="GET",
+                )
+            except Exception:
+                continue
+        return None
+
     def delete_backup(self, phone: str):
         keys = (
             f"backups/{phone}/nemov.db",

@@ -55,6 +55,7 @@ class HeartbeatBody(BaseModel):
 class CheckoutBody(BaseModel):
     plan_code: str = Field(..., max_length=32)
     period_code: str = Field(..., max_length=32)
+    discount_code: Optional[str] = Field(default=None, max_length=64)
 
 
 class UpdatePlanPriceBody(BaseModel):
@@ -336,6 +337,7 @@ def create_app(
             callback_url=callback_url,
             settings=cfg,
             gateway=gateway,
+            discount_code=body.discount_code,
         )
 
     @app.get("/api/v1/payments/history")
