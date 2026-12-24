@@ -288,7 +288,7 @@ class TelegramBotAndDiscountsTest(unittest.TestCase):
             chat_id=chat_id, phone=phone, full_name=name, role_mode="coach", state_dict={}
         )
 
-    def _seed_account_with_sub(self, phone: str, name: str, plan_code: str, days_left: int) -> Account:
+    def _seed_account_with_sub(self, phone: str, name: str, plan_code: str, days_left: int, status: str = "active") -> Account:
         now = datetime.now(timezone.utc)
         with self.lic_app.state.session_factory() as sess:
             acc = sess.scalar(select(Account).where(Account.phone == phone))
@@ -300,7 +300,7 @@ class TelegramBotAndDiscountsTest(unittest.TestCase):
                 account_id=acc.id,
                 plan_code=plan_code,
                 period_code="monthly",
-                status="active",
+                status=status,
                 starts_at=now - timedelta(days=30 - days_left),
                 expires_at=now + timedelta(days=days_left),
                 grace_until=now + timedelta(days=days_left + 1),
@@ -617,6 +617,74 @@ class TelegramBotAndDiscountsTest(unittest.TestCase):
         self.assertEqual(r_rep["action"], "ticket_reply_sent")
         coach_last = next(m for m in reversed(self.fake_tg.messages) if m["chat_id"] == COACH_CHAT_ID)
         self.assertIn("پاسخ پشتیبانی: حتماً!", coach_last["text"])
+
+    def test_07_admin_coach_directory_filters_pagination_and_security(self):
+        # Seed diverse coaches: 1 gold, 1 silver, 1 bronze, 1 trial, 1 expired/blocked, plus extra to test pagination (>8)
+        self._seed_account_with_sub("09121110001", "سارا طلایی", "gold", 20)
+        self._seed_account_with_sub("09121110002", "رضا نقره‌ای", "silver", 12)
+        self._seed_account_with_sub("09121110003", "امیر برنزی", "bronze", 8)
+        self._seed_account_with_sub("09121110004", "نیما تست", "gold", 4, status="trial")
+        acc_exp = self._seed_account_with_sub("09121110005", "کاوه منقضی", "silver", 0)
+        with self.lic_app.state.session_factory() as sess:
+            a = sess.get(Account, acc_exp.id)
+            a.is_blocked = True
+            sess.commit()
+
+        for i in range(6, 11):
+            self._seed_account_with_sub(f"091211100{i:02d}", f"مربی {i}", "silver", 10 + i)
+
+        # Non-admin must be rejected on all directory callbacks
+        for cb in ("a:coaches", "a:clist:all:0", "a:card:09121110001"):
+            r_deny = self._run(self.bot.handle_update(_cb_update(COACH_CHAT_ID, cb)))
+            self.assertTrue(r_deny["denied"])
+
+        # Filter summary counts (include any seeded SMS-only accounts in baseline 'expired' count)
+        baseline_sms_only = len(self.cloud_main.db.get_all_sms_accounts() or [])
+        r_flt = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:coaches")))
+        self.assertEqual(r_flt["action"], "admin_coaches_filter")
+        self.assertEqual(r_flt["counts"], {
+            "all": 10 + baseline_sms_only,
+            "gold": 1,
+            "silver": 6,
+            "bronze": 1,
+            "trial": 1,
+            "expired": 1 + baseline_sms_only,
+        })
+
+        # Individual plan filters & NO device/HWID count text
+        for bucket, expected_phone in [
+            ("gold", "09121110001"),
+            ("bronze", "09121110003"),
+            ("trial", "09121110004"),
+        ]:
+            r_b = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, f"a:clist:{bucket}:0")))
+            self.assertEqual(r_b["action"], "admin_coaches_list")
+            self.assertEqual(r_b["phones"], [expected_phone])
+            msg_txt = self.fake_tg.messages[-1]["text"]
+            for forbidden_word in ("دستگاه", "HWID", "hwid", "اسلات"):
+                self.assertNotIn(forbidden_word, msg_txt)
+
+        r_exp = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:clist:expired:0")))
+        self.assertEqual(r_exp["action"], "admin_coaches_list")
+        self.assertIn("09121110005", r_exp["phones"])
+        self.assertEqual(r_exp["total"], 1 + baseline_sms_only)
+
+        # Pagination on 'all' (page size 8 -> page 0 has 8, page 1 has remainder)
+        expected_total = 10 + baseline_sms_only
+        r_p0 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:clist:all:0")))
+        self.assertEqual(r_p0["total"], expected_total)
+        self.assertEqual(len(r_p0["phones"]), 8)
+        self.assertIn("صفحه بعد", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        r_p1 = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:clist:all:1")))
+        self.assertEqual(len(r_p1["phones"]), min(8, expected_total - 8))
+        self.assertIn("صفحه قبل", str(self.fake_tg.messages[-1]["reply_markup"]))
+
+        # Tapping a coach opens their management card directly
+        r_card = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:card:09121110001")))
+        self.assertEqual(r_card["action"], "admin_coach_card")
+        self.assertIn("09121110001", self.fake_tg.messages[-1]["text"])
+        self.assertIn("تمدید ۳۰ روز", str(self.fake_tg.messages[-1]["reply_markup"]))
 
         # Switch-to-Coach test mode & return
         r_sw = self._run(self.bot.handle_update(_cb_update(ADMIN_CHAT_ID, "a:as_coach")))
