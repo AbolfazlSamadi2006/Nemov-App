@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 from datetime import datetime, timedelta, timezone
 import html
+import io
 import logging
 import os
 from pathlib import Path
@@ -284,6 +286,7 @@ class TelegramBotService:
         return inline_keyboard([
             [
                 inline_button("👥 لیست مربیان و اشتراک‌ها", callback_data="a:coaches", style="primary"),
+                inline_button("💳 تراکنش‌های اخیر", callback_data="a:recent", style="primary"),
             ],
             [
                 inline_button("📈 گزارش مالی و آماری", callback_data="a:stats", style="primary"),
@@ -294,6 +297,7 @@ class TelegramBotService:
                 inline_button("📢 ارسال پیام همگانی", callback_data="a:bcast", style="primary"),
             ],
             [
+                inline_button("📤 خروجی اکسل / CSV", callback_data="a:export", style="success"),
                 inline_button("🧪 تست به‌عنوان مربی", callback_data="a:as_coach"),
             ],
         ])
@@ -446,6 +450,8 @@ class TelegramBotService:
                 return await self._step_admin_search(chat_id, text)
             if step == "admin_await_sms_adj":
                 return await self._step_admin_sms_adjust(chat_id, state, text)
+            if step == "admin_await_dm":
+                return await self._step_admin_send_dm(chat_id, state, text, caption, photo_file_id)
             if step == "disc_code":
                 return await self._step_disc_code(chat_id, text)
             if step == "disc_percent":
@@ -1126,6 +1132,17 @@ class TelegramBotService:
 
         if data == "a:stats":
             return await self._admin_stats(chat_id)
+        if data == "a:recent":
+            return await self._admin_recent_transactions(chat_id, "all")
+        if data.startswith("a:rtx:"):
+            flt = data.split(":", 2)[2].strip().lower()
+            return await self._admin_recent_transactions(chat_id, flt)
+        if data == "a:export":
+            return await self._admin_export_menu(chat_id)
+        if data == "a:exp:coaches":
+            return await self._admin_export_coaches_csv(chat_id)
+        if data == "a:exp:sales":
+            return await self._admin_export_sales_csv(chat_id)
         if data == "a:coaches":
             return await self._admin_coaches_filter_menu(chat_id)
         if data.startswith("a:clist:"):
@@ -1143,6 +1160,18 @@ class TelegramBotService:
         if data.startswith("a:tx:"):
             phone = data.split(":", 2)[2]
             return await self._admin_coach_transactions(chat_id, phone)
+        if data.startswith("a:dm:"):
+            phone = data.split(":", 2)[2]
+            return await self._admin_prompt_dm(chat_id, phone)
+        if data.startswith("a:abackup:"):
+            phone = data.split(":", 2)[2]
+            return await self._admin_coach_backup(chat_id, phone)
+        if data.startswith("a:del:"):
+            phone = data.split(":", 2)[2]
+            return await self._admin_confirm_delete_coach(chat_id, phone)
+        if data.startswith("a:delok:"):
+            phone = data.split(":", 2)[2]
+            return await self._admin_execute_delete_coach(chat_id, phone)
         if data == "a:search":
             self._set_state(chat_id, {"step": "admin_await_search"})
             await self.client.send_message(
@@ -1679,11 +1708,448 @@ class TelegramBotService:
                 ],
                 [
                     inline_button("🧾 تراکنش‌ها و جزئیات خرید", callback_data=f"a:tx:{phone}", style="primary"),
+                    inline_button("✉️ ارسال پیام به مربی", callback_data=f"a:dm:{phone}", style="primary"),
+                ],
+                [
+                    inline_button("📥 بکاپ ابری این مربی", callback_data=f"a:abackup:{phone}", style="success"),
+                    inline_button("🗑️ حذف اکانت تستی", callback_data=f"a:del:{phone}", style="danger"),
                 ],
                 [block_btn],
                 [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],
             ]),
         )
+
+    def _collect_combined_transactions(self, days: Optional[int] = None) -> list[dict[str, Any]]:
+        """Collects combined license Payments and cloud SMS recharge orders sorted newest first."""
+        cutoff: Optional[datetime] = None
+        if days is not None and days > 0:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+
+        combined: list[dict[str, Any]] = []
+        try:
+            _ensure_license_package_on_path()
+            from nemov_license_server.app.models import Account, Payment
+
+            ctx = self._get_license_ctx()
+            with ctx["session_factory"]() as sess:
+                rows = sess.execute(
+                    select(Payment, Account.phone)
+                    .join(Account, Account.id == Payment.account_id)
+                    .order_by(Payment.created_at.desc(), Payment.id.desc())
+                    .limit(500)
+                ).all()
+                for p, acc_phone in rows:
+                    dt = p.verified_at or p.created_at
+                    if dt is not None and dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if cutoff is not None and (dt is None or dt < cutoff):
+                        continue
+                    raw_status = str(p.status or "pending").lower()
+                    norm_status = "paid" if raw_status in ("verified", "paid") else (
+                        "failed" if raw_status == "failed" else "pending"
+                    )
+                    plan_fa = _PLAN_TITLES.get(str(p.plan_code), str(p.plan_code))
+                    per_fa = _PERIOD_TITLES.get(str(p.period_code), str(p.period_code))
+                    orig_amt = int(p.original_amount_toman if p.original_amount_toman is not None else (p.amount_toman or 0))
+                    disc_amt = int(p.discount_amount_toman or 0)
+                    final_amt = int(p.amount_toman or 0)
+                    combined.append({
+                        "kind": "license",
+                        "kind_fa": "اشتراک",
+                        "phone": str(acc_phone or ""),
+                        "description": f"اشتراک {plan_fa} ({per_fa})",
+                        "original_toman": orig_amt,
+                        "discount_code": str(p.discount_code or ""),
+                        "discount_toman": disc_amt,
+                        "amount_toman": final_amt,
+                        "status": norm_status,
+                        "sort_key": dt.isoformat() if dt is not None else "",
+                        "date_fa": _format_shamsi_from_iso(dt.isoformat() if dt is not None else None),
+                        "track_id": str(p.authority or "-"),
+                        "ref_id": str(p.ref_id or "-"),
+                    })
+        except Exception as exc:
+            logger.warning("Failed to collect license transactions: %s", exc)
+
+        for o in self.db.list_sms_recharge_orders(limit=500) or []:
+            raw_dt = str(o.get("paid_at") or o.get("created_at") or "")
+            dt_obj: Optional[datetime] = None
+            if raw_dt:
+                try:
+                    dt_obj = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                    if dt_obj.tzinfo is None:
+                        dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+                except Exception:
+                    dt_obj = None
+            if cutoff is not None and (dt_obj is None or dt_obj < cutoff):
+                continue
+            raw_status = str(o.get("status") or "pending").lower()
+            norm_status = "paid" if raw_status == "paid" else (
+                "failed" if raw_status == "failed" else "pending"
+            )
+            final_amt = int(o.get("amount_toman") or 0)
+            orig_amt = int(o.get("original_amount_toman") or final_amt)
+            disc_amt = int(o.get("discount_amount_toman") or 0)
+            date_fa = (
+                str(o.get("paid_at_shamsi") or "-")
+                if norm_status == "paid"
+                else str(o.get("created_at_shamsi") or "-")
+            )
+            combined.append({
+                "kind": "sms",
+                "kind_fa": "پیامک",
+                "phone": str(o.get("phone") or ""),
+                "description": f"شارژ {int(o.get('sms_count') or 0)} پیامک",
+                "original_toman": orig_amt,
+                "discount_code": str(o.get("discount_code") or ""),
+                "discount_toman": disc_amt,
+                "amount_toman": final_amt,
+                "status": norm_status,
+                "sort_key": dt_obj.isoformat() if dt_obj is not None else raw_dt,
+                "date_fa": date_fa,
+                "track_id": str(o.get("track_id") or "-"),
+                "ref_id": str(o.get("ref_id") or "-"),
+            })
+
+        combined.sort(key=lambda item: item["sort_key"], reverse=True)
+        return combined
+
+    async def _admin_recent_transactions(self, chat_id: int, flt: str = "all") -> dict[str, Any]:
+        valid_filters = {
+            "all": "همه",
+            "paid": "موفق ✅",
+            "failed": "ناموفق ❌",
+            "pending": "در انتظار ⏳",
+        }
+        if flt not in valid_filters:
+            flt = "all"
+
+        all_tx = self._collect_combined_transactions(days=None)
+        filtered = all_tx if flt == "all" else [t for t in all_tx if t["status"] == flt]
+        top15 = filtered[:15]
+        status_badges = {
+            "paid": "موفق ✅",
+            "failed": "ناموفق ❌",
+            "pending": "در انتظار ⏳",
+        }
+
+        if not top15:
+            text = f"💳 <b>تراکنش‌های اخیر ({valid_filters[flt]})</b>\n\nهیچ تراکنشی در این فیلتر یافت نشد."
+        else:
+            lines = [f"💳 <b>تراکنش‌های اخیر — {valid_filters[flt]}</b> ({to_fa_digits(len(top15))} مورد)\n"]
+            for idx, t in enumerate(top15, start=1):
+                disc_txt = f" | تخفیف: <code>{esc(t['discount_code'])}</code>" if t.get("discount_code") else ""
+                icon = "💎" if t["kind"] == "license" else "💬"
+                lines.append(
+                    f"{to_fa_digits(idx)}. {icon} <b>{esc(t['description'])}</b> — <code>{esc(t['phone'])}</code>\n"
+                    f"   <b>{fmt_toman(t['amount_toman'])} ت</b> | {status_badges.get(t['status'], t['status'])}{disc_txt}\n"
+                    f"   {esc(t['date_fa'])} | پیگیری: <code>{esc(t['track_id'])}</code> | رسید: <code>{esc(t['ref_id'])}</code>"
+                )
+            text = "\n".join(lines)
+
+        markup = inline_keyboard([
+            [
+                inline_button("همه", callback_data="a:rtx:all", style="primary" if flt == "all" else None),
+                inline_button("موفق ✅", callback_data="a:rtx:paid", style="success" if flt == "paid" else None),
+                inline_button("ناموفق ❌", callback_data="a:rtx:failed", style="danger" if flt == "failed" else None),
+                inline_button("در انتظار ⏳", callback_data="a:rtx:pending", style="primary" if flt == "pending" else None),
+            ],
+            [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],
+        ])
+        await self.client.send_message(chat_id, text, reply_markup=markup)
+        return {
+            "ok": True,
+            "action": "admin_recent_transactions",
+            "filter": flt,
+            "count": len(top15),
+            "items": top15,
+        }
+
+    async def _admin_export_menu(self, chat_id: int) -> dict[str, Any]:
+        await self.client.send_message(
+            chat_id,
+            "📤 <b>خروجی اکسل / CSV</b>\n\n"
+            "فایل‌ها با فرمت استاندارد <code>UTF-8 BOM</code> آماده باز شدن صحیح فارسی در Excel ارسال می‌شوند:",
+            reply_markup=inline_keyboard([
+                [inline_button("👥 خروجی لیست مربیان (CSV)", callback_data="a:exp:coaches", style="success")],
+                [inline_button("💰 خروجی گزارش فروش ۳۰ روزه (CSV)", callback_data="a:exp:sales", style="primary")],
+                [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_export_menu"}
+
+    async def _admin_export_coaches_csv(self, chat_id: int) -> dict[str, Any]:
+        coaches = self._collect_all_coaches_summary()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["نام", "موبایل", "پلن", "وضعیت", "روز باقی‌مانده", "موجودی پیامک", "آخرین بکاپ ابری"])
+        for c in coaches:
+            phone = str(c.get("phone") or "")
+            bmeta = self.db.get_backup_meta(phone) or {}
+            last_backup = bmeta.get("uploaded_at_shamsi") or bmeta.get("last_backup_shamsi") or "ثبت نشده"
+            status_fa = "مسدود" if c.get("is_blocked") else (
+                "فعال" if c.get("bucket") in ("gold", "silver", "bronze", "trial") else "منقضی"
+            )
+            writer.writerow([
+                c.get("full_name") or "مربی",
+                phone,
+                c.get("plan_title_fa") or "بدون اشتراک",
+                status_fa,
+                int(c.get("days_remaining") or 0),
+                int(c.get("sms_remaining") or 0),
+                last_backup,
+            ])
+        csv_bytes = buf.getvalue().encode("utf-8-sig")
+        fname = f"nemov_coaches_{datetime.now(timezone.utc).strftime('%Y%m%d')}.csv"
+        await self.client.send_document(
+            chat_id=chat_id,
+            filename=fname,
+            file_bytes=csv_bytes,
+            caption=f"👥 <b>خروجی لیست مربیان نِمو</b>\nتعداد ردیف‌ها: <b>{to_fa_digits(len(coaches))}</b>",
+            reply_markup=inline_keyboard([[inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")]]),
+        )
+        return {"ok": True, "action": "admin_export_coaches", "rows": len(coaches), "filename": fname}
+
+    async def _admin_export_sales_csv(self, chat_id: int) -> dict[str, Any]:
+        txs = self._collect_combined_transactions(days=30)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "نوع",
+            "موبایل",
+            "شرح",
+            "مبلغ اصلی (تومان)",
+            "کد تخفیف",
+            "مبلغ تخفیف (تومان)",
+            "مبلغ نهایی (تومان)",
+            "وضعیت",
+            "تاریخ شمسی",
+            "کد پیگیری",
+            "رسید بانکی",
+        ])
+        status_fa_map = {"paid": "موفق", "failed": "ناموفق", "pending": "در انتظار"}
+        for t in txs:
+            writer.writerow([
+                t.get("kind_fa") or t.get("kind"),
+                t.get("phone") or "",
+                t.get("description") or "",
+                int(t.get("original_toman") or 0),
+                t.get("discount_code") or "",
+                int(t.get("discount_toman") or 0),
+                int(t.get("amount_toman") or 0),
+                status_fa_map.get(str(t.get("status") or ""), str(t.get("status") or "")),
+                t.get("date_fa") or "-",
+                t.get("track_id") or "-",
+                t.get("ref_id") or "-",
+            ])
+        csv_bytes = buf.getvalue().encode("utf-8-sig")
+        fname = f"nemov_sales_30d_{datetime.now(timezone.utc).strftime('%Y%m%d')}.csv"
+        await self.client.send_document(
+            chat_id=chat_id,
+            filename=fname,
+            file_bytes=csv_bytes,
+            caption=f"💰 <b>خروجی گزارش فروش ۳۰ روزه نِمو</b>\nتعداد تراکنش‌ها: <b>{to_fa_digits(len(txs))}</b>",
+            reply_markup=inline_keyboard([[inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")]]),
+        )
+        return {"ok": True, "action": "admin_export_sales", "rows": len(txs), "filename": fname}
+
+    async def _admin_prompt_dm(self, chat_id: int, phone: str) -> dict[str, Any]:
+        norm_p = normalize_phone(phone) or phone
+        links = self.db.get_telegram_links_by_phone(norm_p) or []
+        if not links:
+            await self.client.send_message(
+                chat_id,
+                f"ℹ️ مربی با شماره <code>{esc(norm_p)}</code> هنوز حساب تلگرام خود را به ربات متصل نکرده است.",
+                reply_markup=inline_keyboard([
+                    [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{norm_p}", style="primary")],
+                    [inline_button("🔙 پنل مدیریت", callback_data="a:menu")],
+                ]),
+            )
+            return {"ok": True, "action": "admin_dm_not_linked", "phone": norm_p}
+
+        self._set_state(chat_id, {"step": "admin_await_dm", "target_phone": norm_p})
+        await self.client.send_message(
+            chat_id,
+            f"✉️ متن پیام (یا تصویر با کپشن) برای ارسال مستقیم به مربی <code>{esc(norm_p)}</code> را ارسال کنید:",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data=f"a:card:{norm_p}", style="danger")]]),
+        )
+        return {"ok": True, "action": "admin_dm_prompt", "phone": norm_p}
+
+    async def _step_admin_send_dm(
+        self,
+        chat_id: int,
+        state: dict[str, Any],
+        text: str,
+        caption: str,
+        photo_file_id: str,
+    ) -> dict[str, Any]:
+        phone = str(state.get("target_phone") or "")
+        links = self.db.get_telegram_links_by_phone(phone) or []
+        self._clear_state(chat_id)
+        if not links:
+            await self.client.send_message(
+                chat_id,
+                f"ℹ️ مربی <code>{esc(phone)}</code> دیگر به تلگرام متصل نیست.",
+                reply_markup=inline_keyboard([[inline_button("🔙 پنل مدیریت", callback_data="a:menu")]]),
+            )
+            return {"ok": True, "action": "admin_dm_not_linked", "phone": phone}
+
+        sent = 0
+        for lk in links:
+            target_cid = int(lk["chat_id"])
+            if photo_file_id:
+                res = await self.client.send_photo(
+                    target_cid,
+                    photo_file_id,
+                    caption=f"📩 <b>پیام از مدیریت نِمو:</b>\n\n{esc(caption)}",
+                )
+            else:
+                res = await self.client.send_message(
+                    target_cid,
+                    f"📩 <b>پیام از مدیریت نِمو:</b>\n\n{esc(text)}",
+                )
+            if isinstance(res, dict) and res.get("ok"):
+                sent += 1
+
+        await self.client.send_message(
+            chat_id,
+            f"✅ پیام به <b>{to_fa_digits(sent)}</b> از <b>{to_fa_digits(len(links))}</b> نشست تلگرام مربی <code>{esc(phone)}</code> ارسال شد.",
+            reply_markup=inline_keyboard([
+                [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{phone}", style="primary")],
+                [inline_button("🔙 پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_dm_sent", "phone": phone, "sent": sent, "total": len(links)}
+
+    async def _admin_coach_backup(self, chat_id: int, phone: str) -> dict[str, Any]:
+        norm_p = normalize_phone(phone) or phone
+        data = self.s3.download_backup(norm_p)
+        if not data:
+            await self.client.send_message(
+                chat_id,
+                f"ℹ️ هیچ نسخه پشتیبان ابری برای مربی <code>{esc(norm_p)}</code> ذخیره نشده است.",
+                reply_markup=inline_keyboard([
+                    [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{norm_p}", style="primary")],
+                    [inline_button("🔙 پنل مدیریت", callback_data="a:menu")],
+                ]),
+            )
+            return {"ok": True, "action": "admin_backup_not_found", "phone": norm_p}
+
+        sub = self._get_coach_subscription_info(norm_p)
+        sms_acc = self.db.get_sms_account(norm_p) or {}
+        coach_name = sub.get("full_name") or sms_acc.get("trainer_name") or "مربی"
+        bmeta = self.db.get_backup_meta(norm_p) or {}
+        last_date = bmeta.get("uploaded_at_shamsi") or bmeta.get("last_backup_shamsi") or to_shamsi()
+        caption = (
+            f"📥 <b>بکاپ ابری مربی</b>\n"
+            f"• نام: <b>{esc(coach_name)}</b>\n"
+            f"• شماره: <code>{esc(norm_p)}</code>\n"
+            f"• تاریخ بکاپ: {esc(last_date)}"
+        )
+        if len(data) <= MAX_TELEGRAM_DOCUMENT_BYTES:
+            await self.client.send_document(
+                chat_id=chat_id,
+                filename=f"nemov_backup_{norm_p}.db",
+                file_bytes=data,
+                caption=caption,
+                reply_markup=inline_keyboard([
+                    [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{norm_p}", style="primary")],
+                ]),
+            )
+            return {"ok": True, "action": "admin_backup_sent_document", "phone": norm_p, "size": len(data)}
+
+        presigned = self.s3.generate_presigned_download_url(norm_p, expires_in=900)
+        if not presigned:
+            await self.client.send_message(
+                chat_id,
+                "❌ حجم فایل بکاپ بالای ۵۰ مگابایت است و ایجاد لینک دانلود موقت ناموفق بود.",
+            )
+            return {"ok": True, "action": "admin_backup_presign_failed", "phone": norm_p}
+
+        await self.client.send_message(
+            chat_id,
+            f"{caption}\n\n"
+            "به دلیل حجم بالای فایل (بیش از ۵۰ مگابایت)، لینک دانلود موقت (معتبر تا <b>۱۵ دقیقه</b>) ایجاد شد:",
+            reply_markup=inline_keyboard([
+                [inline_button("⬇️ دانلود بکاپ (اعتبار ۱۵ دقیقه)", url=presigned, style="success")],
+                [inline_button("👤 بازگشت به کارت مربی", callback_data=f"a:card:{norm_p}", style="primary")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_backup_sent_presigned", "phone": norm_p, "size": len(data)}
+
+    async def _admin_confirm_delete_coach(self, chat_id: int, phone: str) -> dict[str, Any]:
+        norm_p = normalize_phone(phone) or phone
+        sub = self._get_coach_subscription_info(norm_p)
+        sms_acc = self.db.get_sms_account(norm_p) or {}
+        coach_name = sub.get("full_name") or sms_acc.get("trainer_name") or "مربی"
+        await self.client.send_message(
+            chat_id,
+            "⚠️ <b>هشدار حذف قطعی اکانت</b>\n\n"
+            f"آیا از حذف کامل حساب <b>{esc(coach_name)}</b> (<code>{esc(norm_p)}</code>) مطمئن هستید؟\n\n"
+            "موارد زیر به‌صورت غیرقابل بازگشت حذف خواهند شد:\n"
+            "• حساب کاربری، اشتراک‌ها و تراکنش‌های لایسنس\n"
+            "• حساب پیامک، تاریخچه شارژ، اتصال تلگرام، یادآورها و سوابق تخفیف ابری",
+            reply_markup=inline_keyboard([
+                [inline_button("⚠️ بله، حذف قطعی شود", callback_data=f"a:delok:{norm_p}", style="danger")],
+                [inline_button("❌ انصراف", callback_data=f"a:card:{norm_p}", style="primary")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_delete_confirm_prompt", "phone": norm_p}
+
+    async def _admin_execute_delete_coach(self, chat_id: int, phone: str) -> dict[str, Any]:
+        from sqlalchemy import delete as sa_delete
+
+        norm_p = normalize_phone(phone) or phone
+        lic_deleted = 0
+        try:
+            _ensure_license_package_on_path()
+            from nemov_license_server.app.models import (
+                Account,
+                Device,
+                DeviceSwitchLog,
+                Payment,
+                Subscription,
+                TrialClaim,
+            )
+
+            ctx = self._get_license_ctx()
+            with ctx["session_factory"]() as sess:
+                acc = sess.scalar(select(Account).where(Account.phone == norm_p))
+                if acc is not None:
+                    acc_id = acc.id
+                    sess.execute(sa_delete(DeviceSwitchLog).where(DeviceSwitchLog.account_id == acc_id))
+                    sess.execute(sa_delete(Device).where(Device.account_id == acc_id))
+                    sess.execute(sa_delete(Payment).where(Payment.account_id == acc_id))
+                    sess.execute(sa_delete(Subscription).where(Subscription.account_id == acc_id))
+                    sess.execute(sa_delete(TrialClaim).where(TrialClaim.account_id == acc_id))
+                    sess.delete(acc)
+                    sess.commit()
+                    lic_deleted = 1
+        except Exception as exc:
+            logger.warning("Failed to delete license account for %s: %s", norm_p, exc)
+
+        cloud_counts = self.db.purge_coach_cloud_records(norm_p)
+        await self.client.send_message(
+            chat_id,
+            f"🗑️ <b>اکانت <code>{esc(norm_p)}</code> به‌طور کامل حذف شد.</b>\n\n"
+            f"• حساب لایسنس حذف‌شده: {to_fa_digits(lic_deleted)}\n"
+            f"• حساب پیامک: {to_fa_digits(cloud_counts.get('sms_accounts', 0))}\n"
+            f"• سفارش‌های پیامک: {to_fa_digits(cloud_counts.get('sms_recharge_payments', 0))}\n"
+            f"• اتصال‌های تلگرام: {to_fa_digits(cloud_counts.get('telegram_links', 0))}\n"
+            f"• لاگ یادآورها: {to_fa_digits(cloud_counts.get('telegram_reminder_logs', 0))}\n"
+            f"• سوابق مصرف تخفیف: {to_fa_digits(cloud_counts.get('discount_redemptions', 0))}",
+            reply_markup=inline_keyboard([
+                [inline_button("👥 بازگشت به لیست مربیان", callback_data="a:coaches", style="primary")],
+                [inline_button("🔙 پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {
+            "ok": True,
+            "action": "admin_coach_deleted",
+            "phone": norm_p,
+            "license_deleted": lic_deleted,
+            "cloud_counts": cloud_counts,
+        }
 
     async def _step_admin_search(self, chat_id: int, raw: str) -> dict[str, Any]:
         query = normalize_digits(raw).strip()

@@ -1551,3 +1551,31 @@ class DatabaseManager:
             )
             if not self.use_pg:
                 conn.commit()
+
+    def purge_coach_cloud_records(self, phone: str) -> dict[str, int]:
+        """Permanently deletes cloud-side records associated with a normalized coach phone number."""
+        clean_p = self._normalize_phone_db(phone)
+        counts = {
+            "sms_accounts": 0,
+            "sms_recharge_payments": 0,
+            "telegram_links": 0,
+            "telegram_reminder_logs": 0,
+            "discount_redemptions": 0,
+        }
+        if not clean_p:
+            return counts
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            for table_name in (
+                "sms_accounts",
+                "sms_recharge_payments",
+                "telegram_links",
+                "telegram_reminder_logs",
+                "discount_redemptions",
+            ):
+                cur.execute(f"DELETE FROM {table_name} WHERE phone = {ph}", (clean_p,))
+                counts[table_name] = int(cur.rowcount or 0) if (cur.rowcount or 0) > 0 else 0
+            if not self.use_pg:
+                conn.commit()
+        return counts
