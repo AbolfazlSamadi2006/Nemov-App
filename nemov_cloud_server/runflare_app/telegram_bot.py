@@ -29,6 +29,8 @@ logger = logging.getLogger("nemov.telegram_bot")
 SMS_UNIT_PRICE_TOMAN = 300
 SMS_MIN_COUNT = 50
 SMS_MAX_COUNT = 1000
+WALLET_MIN_TOPUP_TOMAN = 10_000
+WALLET_MAX_TOPUP_TOMAN = 1_000_000
 MAX_TELEGRAM_DOCUMENT_BYTES = 50 * 1024 * 1024
 DESKTOP_LATEST_VERSION = "3.4.8"
 BROADCAST_DELAY_SECONDS = 0.05
@@ -267,14 +269,17 @@ class TelegramBotService:
             ],
             [
                 inline_button("💬 شارژ بسته پیامکی", callback_data="c:sms_menu", style="success"),
+                inline_button("💰 کیف پول من", callback_data="c:wallet", style="success"),
+            ],
+            [
                 inline_button("🧾 تاریخچه خریدها", callback_data="c:history", style="primary"),
-            ],
-            [
                 inline_button("📥 دریافت آخرین بکاپ ابری", callback_data="c:backup"),
-                inline_button("⬇️ دانلود آخرین نسخه ویندوز", callback_data="c:download"),
             ],
             [
+                inline_button("⬇️ دانلود آخرین نسخه ویندوز", callback_data="c:download"),
                 inline_button("🎧 پشتیبانی سریع", callback_data="c:support", style="primary"),
+            ],
+            [
                 inline_button("🚪 خروج از حساب", callback_data="c:logout", style="danger"),
             ],
         ]
@@ -437,6 +442,8 @@ class TelegramBotService:
             return await self._step_receive_otp(chat_id, text, state, username)
         if step == "coach_await_sms_count":
             return await self._step_coach_custom_sms(chat_id, text)
+        if step == "coach_await_wallet_amount":
+            return await self._step_coach_wallet_custom_amount(chat_id, link, text)
         if step == "coach_await_sms_disc":
             return await self._step_coach_sms_discount(chat_id, link, state, text)
         if step == "coach_await_lic_disc":
@@ -450,6 +457,8 @@ class TelegramBotService:
                 return await self._step_admin_search(chat_id, text)
             if step == "admin_await_sms_adj":
                 return await self._step_admin_sms_adjust(chat_id, state, text)
+            if step == "admin_await_wallet_adj":
+                return await self._step_admin_wallet_adjust(chat_id, state, text)
             if step == "admin_await_dm":
                 return await self._step_admin_send_dm(chat_id, state, text, caption, photo_file_id)
             if step == "disc_code":
@@ -616,6 +625,24 @@ class TelegramBotService:
 
         if data == "c:status":
             return await self._coach_status(chat_id, phone)
+        if data == "c:wallet":
+            return await self._coach_wallet(chat_id, phone)
+        if data == "c:wtopup":
+            return await self._coach_wallet_topup_menu(chat_id)
+        if data == "c:wtopup_custom":
+            self._set_state(chat_id, {"step": "coach_await_wallet_amount"})
+            await self.client.send_message(
+                chat_id,
+                "✏️ مبلغ شارژ کیف پول را بین <b>۱۰,۰۰۰</b> تا <b>۱,۰۰۰,۰۰۰</b> تومان وارد کنید:",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:wtopup")]]),
+            )
+            return {"ok": True, "action": "wallet_custom_prompt"}
+        if data.startswith("c:wpay:"):
+            amt = parse_strict_int(data.split(":", 2)[2])
+            if amt and WALLET_MIN_TOPUP_TOMAN <= amt <= WALLET_MAX_TOPUP_TOMAN:
+                return await self._coach_create_wallet_topup(chat_id, link, amt)
+        if data == "c:whist":
+            return await self._coach_wallet_history(chat_id, phone)
         if data == "c:buy_lic":
             return await self._coach_buy_license_menu(chat_id)
         if data.startswith("c:lp:"):
@@ -643,9 +670,17 @@ class TelegramBotService:
             if count and SMS_MIN_COUNT <= count <= SMS_MAX_COUNT:
                 return await self._coach_sms_discount_prompt(chat_id, count)
         if data.startswith("c:sp_pay:"):
-            count = parse_strict_int(data.split(":", 2)[2])
+            parts = data.split(":", 3)
+            count = parse_strict_int(parts[2]) if len(parts) > 2 else None
+            disc = parts[3] if len(parts) > 3 else ""
             if count and SMS_MIN_COUNT <= count <= SMS_MAX_COUNT:
-                return await self._coach_create_sms_payment(chat_id, link, count, discount_code="")
+                return await self._coach_create_sms_payment(chat_id, link, count, discount_code=disc)
+        if data.startswith("c:sp_wal:"):
+            parts = data.split(":", 3)
+            count = parse_strict_int(parts[2]) if len(parts) > 2 else None
+            disc = parts[3] if len(parts) > 3 else ""
+            if count and SMS_MIN_COUNT <= count <= SMS_MAX_COUNT:
+                return await self._coach_pay_sms_from_wallet(chat_id, link, count, discount_code=disc)
         if data == "c:history":
             return await self._coach_history(chat_id, phone)
         if data == "c:backup":
@@ -665,6 +700,7 @@ class TelegramBotService:
         sub = self._get_coach_subscription_info(phone)
         sms_acc = self.db.get_sms_account(phone) or {}
         sms_rem = int(sms_acc.get("remaining") or 0)
+        wallet_bal = int((self.db.get_wallet_balance(phone) or {}).get("balance_toman") or 0)
         bmeta = self.db.get_backup_meta(phone) or {}
         last_backup = bmeta.get("uploaded_at_shamsi") or bmeta.get("last_backup_shamsi") or "ثبت نشده"
         days = int(sub.get("days_remaining") or 0)
@@ -682,6 +718,7 @@ class TelegramBotService:
             f"• <b>پیشرفت دوره:</b> {bar}\n"
             f"• <b>تاریخ انقضا:</b> {esc(sub.get('expires_at_shamsi') or '-')}\n"
             f"• <b>موجودی پیامک:</b> {fmt_toman(sms_rem)} عدد\n"
+            f"• <b>موجودی کیف پول:</b> {fmt_toman(wallet_bal)} تومان\n"
             f"• <b>آخرین بکاپ ابری:</b> {esc(last_backup)}"
         )
         await self.client.send_message(chat_id, text, reply_markup=inline_keyboard([
@@ -689,9 +726,143 @@ class TelegramBotService:
                 inline_button("💎 تمدید / ارتقا", callback_data="c:buy_lic", style="success"),
                 inline_button("💬 شارژ پیامک", callback_data="c:sms_menu", style="success"),
             ],
-            [inline_button("🔙 بازگشت به منو", callback_data="c:menu")],
+            [
+                inline_button("💰 کیف پول من", callback_data="c:wallet", style="primary"),
+                inline_button("🔙 بازگشت به منو", callback_data="c:menu"),
+            ],
         ]))
         return {"ok": True, "action": "coach_status"}
+
+    async def _coach_wallet(self, chat_id: int, phone: str) -> dict[str, Any]:
+        w = self.db.get_wallet_balance(phone) or {}
+        bal = int(w.get("balance_toman") or 0)
+        text = (
+            "💰 <b>کیف پول نِمو</b>\n\n"
+            f"• <b>موجودی فعلی:</b> <b>{fmt_toman(bal)} تومان</b>\n\n"
+            "از گزینه‌های زیر استفاده کنید:"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("➕ شارژ کیف پول", callback_data="c:wtopup", style="success"),
+                    inline_button("📜 سوابق مالی کیف پول", callback_data="c:whist", style="primary"),
+                ],
+                [inline_button("🔙 بازگشت به منو", callback_data="c:menu")],
+            ]),
+        )
+        return {"ok": True, "action": "coach_wallet", "balance_toman": bal}
+
+    async def _coach_wallet_topup_menu(self, chat_id: int) -> dict[str, Any]:
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            "➕ <b>شارژ کیف پول نِمو</b>\n\n"
+            "مبلغ مورد نظر را انتخاب کنید یا مبلغ دلخواه وارد نمایید:\n"
+            "<i>حداقل ۱۰,۰۰۰ و حداکثر ۱,۰۰۰,۰۰۰ تومان</i>",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("۵۰,۰۰۰ تومان", callback_data="c:wpay:50000", style="success"),
+                    inline_button("۱۰۰,۰۰۰ تومان", callback_data="c:wpay:100000", style="primary"),
+                ],
+                [
+                    inline_button("۲۵۰,۰۰۰ تومان", callback_data="c:wpay:250000", style="primary"),
+                    inline_button("۵۰۰,۰۰۰ تومان", callback_data="c:wpay:500000", style="primary"),
+                ],
+                [
+                    inline_button("۷۵۰,۰۰۰ تومان", callback_data="c:wpay:750000", style="success"),
+                ],
+                [
+                    inline_button("✏️ مبلغ دلخواه (۱۰ هزار تا ۱ میلیون)", callback_data="c:wtopup_custom"),
+                ],
+                [inline_button("🔙 بازگشت به کیف پول", callback_data="c:wallet")],
+            ]),
+        )
+        return {"ok": True, "action": "wallet_topup_menu"}
+
+    async def _step_coach_wallet_custom_amount(
+        self, chat_id: int, link: dict[str, Any], raw: str
+    ) -> dict[str, Any]:
+        amt = parse_strict_int(raw)
+        if amt is None or amt < WALLET_MIN_TOPUP_TOMAN or amt > WALLET_MAX_TOPUP_TOMAN:
+            await self.client.send_message(
+                chat_id,
+                "❌ لطفاً مبلغی بین <b>۱۰,۰۰۰</b> تا <b>۱,۰۰۰,۰۰۰</b> تومان وارد کنید:",
+            )
+            return {"ok": True, "action": "invalid_wallet_amount"}
+        return await self._coach_create_wallet_topup(chat_id, link, amt)
+
+    async def _coach_create_wallet_topup(
+        self, chat_id: int, link: dict[str, Any], amount_toman: int
+    ) -> dict[str, Any]:
+        phone = str(link.get("phone") or "")
+        tx_id = f"wtx_{uuid.uuid4().hex[:12]}"
+        callback_url = f"{self.main_site_url}/wallet/payment/callback"
+        zibal = self._get_zibal()
+        ok, track_id, payment_url, err_msg = zibal.request_payment(
+            amount_rial=int(amount_toman) * 10,
+            callback_url=callback_url,
+            description=f"شارژ کیف پول نِمو ({int(amount_toman):,} تومان)",
+            mobile=phone,
+        )
+        if not ok or not track_id:
+            await self.client.send_message(
+                chat_id,
+                f"❌ {esc(err_msg or 'امکان اتصال به درگاه پرداخت زیبال برقرار نشد.')}",
+            )
+            return {"ok": True, "action": "wallet_gateway_error"}
+
+        self.db.create_wallet_topup_order({
+            "tx_id": tx_id,
+            "phone": phone,
+            "trainer_name": str(link.get("full_name") or "مربی"),
+            "amount_toman": int(amount_toman),
+            "track_id": str(track_id),
+            "status": "pending",
+            "description": "در انتظار تایید درگاه بانکی",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at_shamsi": to_shamsi(),
+        })
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            "💳 <b>فاکتور شارژ کیف پول آماده پرداخت است</b>\n\n"
+            f"• کد تراکنش: <code>{esc(tx_id)}</code>\n"
+            f"• مبلغ: <b>{fmt_toman(amount_toman)} تومان</b>",
+            reply_markup=inline_keyboard([
+                [inline_button("🌐 پرداخت امن در درگاه زیبال", url=str(payment_url or ""), style="success")],
+                [inline_button("🔙 بازگشت به کیف پول", callback_data="c:wallet")],
+            ]),
+        )
+        return {"ok": True, "action": "wallet_topup_created", "tx_id": tx_id, "amount_toman": int(amount_toman)}
+
+    async def _coach_wallet_history(self, chat_id: int, phone: str) -> dict[str, Any]:
+        txs = self.db.list_wallet_transactions(phone, limit=15) or []
+        if not txs:
+            text = "📜 هنوز تراکنشی در کیف پول شما ثبت نشده است."
+        else:
+            lines = ["📜 <b>سوابق مالی کیف پول (۱۵ مورد اخیر)</b>\n"]
+            for idx, t in enumerate(txs, start=1):
+                tt = str(t.get("tx_type") or "")
+                badge = "🟢 واریز" if tt == "deposit" else ("🔴 برداشت" if tt == "withdraw" else "🔵 تعدیل")
+                dt_fa = t.get("paid_at_shamsi") if t.get("status") == "paid" else (t.get("created_at_shamsi") or "-")
+                desc = str(t.get("description") or "-")
+                st = "" if t.get("status") == "paid" else (" (ناموفق)" if t.get("status") == "failed" else " (در انتظار)")
+                lines.append(
+                    f"{to_fa_digits(idx)}. {badge} — <b>{fmt_toman(int(t.get('amount_toman') or 0))} ت</b>{st}\n"
+                    f"   {esc(dt_fa)} | توضیحات: {esc(desc)}"
+                )
+            text = "\n".join(lines)
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("➕ شارژ کیف پول", callback_data="c:wtopup", style="success")],
+                [inline_button("🔙 بازگشت به کیف پول", callback_data="c:wallet")],
+            ]),
+        )
+        return {"ok": True, "action": "coach_wallet_history", "count": len(txs)}
 
     async def _coach_buy_license_menu(self, chat_id: int) -> dict[str, Any]:
         await self.client.send_message(
@@ -875,9 +1046,12 @@ class TelegramBotService:
         await self.client.send_message(
             chat_id,
             f"🏷️ بسته انتخابی: <b>{fmt_toman(sms_count)} پیامک</b> ({fmt_toman(orig)} تومان)\n\n"
-            "اگر <b>کد تخفیف</b> دارید ارسال کنید، یا روی «ادامه بدون کد تخفیف» بزنید:",
+            "اگر <b>کد تخفیف</b> دارید ارسال کنید، یا روش پرداخت را انتخاب نمایید:",
             reply_markup=inline_keyboard([
-                [inline_button("💳 ادامه بدون کد تخفیف", callback_data=f"c:sp_pay:{sms_count}", style="success")],
+                [
+                    inline_button("⚡ پرداخت آنی از کیف پول", callback_data=f"c:sp_wal:{sms_count}:", style="success"),
+                    inline_button("💳 پرداخت از درگاه زیبال", callback_data=f"c:sp_pay:{sms_count}:", style="primary"),
+                ],
                 [inline_button("🔙 بازگشت", callback_data="c:sms_menu")],
             ]),
         )
@@ -886,8 +1060,129 @@ class TelegramBotService:
     async def _step_coach_sms_discount(
         self, chat_id: int, link: dict[str, Any], state: dict[str, Any], text: str
     ) -> dict[str, Any]:
+        phone = str(link.get("phone") or "")
         sms_count = int(state.get("sms_count") or 0)
-        return await self._coach_create_sms_payment(chat_id, link, sms_count, discount_code=text.strip())
+        orig_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+        dres = self.db.validate_discount_code(text.strip(), phone, "sms", orig_toman)
+        if not dres.get("valid"):
+            await self.client.send_message(
+                chat_id,
+                f"❌ {esc(dres.get('message') or 'کد تخفیف معتبر نیست.')}",
+                reply_markup=inline_keyboard([
+                    [
+                        inline_button("⚡ پرداخت آنی از کیف پول", callback_data=f"c:sp_wal:{sms_count}:", style="success"),
+                        inline_button("💳 پرداخت از درگاه زیبال", callback_data=f"c:sp_pay:{sms_count}:", style="primary"),
+                    ],
+                    [inline_button("🔙 بازگشت", callback_data="c:sms_menu")],
+                ]),
+            )
+            return {"ok": True, "action": "sms_discount_invalid"}
+        code = str(dres.get("code") or "")
+        disc_toman = int(dres.get("discount_toman") or 0)
+        final_toman = int(dres.get("final_toman") or orig_toman)
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            f"✅ کد تخفیف <code>{esc(code)}</code> اعمال شد!\n\n"
+            f"• مبلغ اصلی: <s>{fmt_toman(orig_toman)} تومان</s>\n"
+            f"• تخفیف: {fmt_toman(disc_toman)} تومان\n"
+            f"• مبلغ قابل پرداخت: <b>{fmt_toman(final_toman)} تومان</b>\n\n"
+            "روش پرداخت را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("⚡ پرداخت آنی از کیف پول", callback_data=f"c:sp_wal:{sms_count}:{code}", style="success"),
+                    inline_button("💳 پرداخت از درگاه زیبال", callback_data=f"c:sp_pay:{sms_count}:{code}", style="primary"),
+                ],
+                [inline_button("🔙 بازگشت", callback_data="c:sms_menu")],
+            ]),
+        )
+        return {"ok": True, "action": "sms_discount_applied", "code": code, "final_toman": final_toman}
+
+    async def _coach_pay_sms_from_wallet(
+        self, chat_id: int, link: dict[str, Any], sms_count: int, discount_code: str = ""
+    ) -> dict[str, Any]:
+        phone = str(link.get("phone") or "")
+        orig_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+        applied_code = ""
+        disc_toman = 0
+        final_toman = orig_toman
+        if discount_code:
+            dres = self.db.validate_discount_code(discount_code, phone, "sms", orig_toman)
+            if not dres.get("valid"):
+                await self.client.send_message(
+                    chat_id,
+                    f"❌ {esc(dres.get('message') or 'کد تخفیف معتبر نیست.')}",
+                    reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:sms_menu")]]),
+                )
+                return {"ok": True, "action": "sms_discount_invalid"}
+            applied_code = str(dres.get("code") or "")
+            disc_toman = int(dres.get("discount_toman") or 0)
+            final_toman = int(dres.get("final_toman") or orig_toman)
+
+        trainer_name = str(link.get("full_name") or "مربی")
+        res = self.db.pay_sms_package_from_wallet_atomic(
+            phone=phone,
+            trainer_name=trainer_name,
+            sms_count=sms_count,
+            amount_toman=final_toman,
+            discount_code=applied_code,
+            original_amount_toman=orig_toman,
+            discount_amount_toman=disc_toman,
+        )
+        if not res.get("ok"):
+            deficit = int(res.get("deficit_toman") or 0)
+            cur_w = int(res.get("wallet_balance_toman") or 0)
+            await self.client.send_message(
+                chat_id,
+                "⚠️ <b>موجودی کیف پول کافی نیست</b>\n\n"
+                f"• موجودی فعلی: <b>{fmt_toman(cur_w)} تومان</b>\n"
+                f"• مبلغ سفارش: <b>{fmt_toman(final_toman)} تومان</b>\n"
+                f"• کسری: <b>{fmt_toman(deficit)} تومان</b>",
+                reply_markup=inline_keyboard([
+                    [inline_button("➕ شارژ کیف پول", callback_data="c:wtopup", style="success")],
+                    [inline_button("💳 پرداخت از درگاه زیبال", callback_data=f"c:sp_pay:{sms_count}:{applied_code}", style="primary")],
+                    [inline_button("🔙 بازگشت", callback_data="c:sms_menu")],
+                ]),
+            )
+            return {
+                "ok": True,
+                "action": "sms_wallet_insufficient",
+                "deficit_toman": deficit,
+                "wallet_balance_toman": cur_w,
+            }
+
+        self._clear_state(chat_id)
+        if applied_code:
+            self.db.redeem_discount_code_atomic(
+                applied_code,
+                phone,
+                "sms",
+                str(res.get("order_id") or res.get("tx_id") or ""),
+                orig_toman,
+                disc_toman,
+                final_toman,
+            )
+        await self.notify_sale_event({
+            "kind": "sms",
+            "phone": phone,
+            "trainer_name": trainer_name,
+            "order_id": str(res.get("order_id") or ""),
+            "track_id": str(res.get("tx_id") or ""),
+            "ref_id": "WALLET",
+            "sms_count": sms_count,
+            "amount_toman": final_toman,
+            "original_amount_toman": orig_toman,
+            "discount_amount_toman": disc_toman,
+            "discount_code": applied_code,
+            "new_balance": int(res.get("new_sms_balance") or 0),
+            "paid_at_shamsi": str(res.get("paid_at_shamsi") or to_shamsi()),
+        })
+        return {
+            "ok": True,
+            "action": "sms_paid_wallet",
+            "new_sms_balance": int(res.get("new_sms_balance") or 0),
+            "new_wallet_balance": int(res.get("wallet_balance_toman") or 0),
+        }
 
     async def _coach_create_sms_payment(
         self, chat_id: int, link: dict[str, Any], sms_count: int, discount_code: str = ""
@@ -1210,6 +1505,14 @@ class TelegramBotService:
                 f"💬 مقدار تغییر پیامک برای <code>{esc(phone)}</code> را ارسال کنید (مثلاً <code>+100</code> یا <code>-20</code>):",
             )
             return {"ok": True, "action": "admin_sms_adj_prompt"}
+        if data.startswith("a:wadj:"):
+            phone = data.split(":", 2)[2]
+            self._set_state(chat_id, {"step": "admin_await_wallet_adj", "target_phone": phone})
+            await self.client.send_message(
+                chat_id,
+                f"💰 مبلغ تغییر کیف پول برای <code>{esc(phone)}</code> را به تومان ارسال کنید (مثلاً <code>+50000</code> یا <code>-20000</code>):",
+            )
+            return {"ok": True, "action": "admin_wallet_adj_prompt"}
         if data.startswith("a:blk:"):
             _, _, phone, flag = data.split(":", 3)
             return await self._admin_toggle_block(chat_id, phone, blocked=(flag == "1"))
@@ -1677,6 +1980,7 @@ class TelegramBotService:
         sub = self._get_coach_subscription_info(phone)
         sms_acc = self.db.get_sms_account(phone) or {}
         sms_rem = int(sms_acc.get("remaining") or 0)
+        wallet_bal = int((self.db.get_wallet_balance(phone) or {}).get("balance_toman") or 0)
         bmeta = self.db.get_backup_meta(phone) or {}
         last_backup = bmeta.get("uploaded_at_shamsi") or bmeta.get("last_backup_shamsi") or "ثبت نشده"
         blocked_txt = "مسدود 🚫" if sub.get("is_blocked") else "آزاد ✅"
@@ -1692,6 +1996,7 @@ class TelegramBotService:
             f"• پلن: <b>{esc(sub.get('plan_title_fa') or 'بدون اشتراک')}</b> ({blocked_txt})\n"
             f"• روزهای باقی‌مانده: {to_fa_digits(sub.get('days_remaining') or 0)} روز\n"
             f"• موجودی پیامک: {fmt_toman(sms_rem)} عدد\n"
+            f"• موجودی کیف پول: {fmt_toman(wallet_bal)} تومان\n"
             f"• آخرین بکاپ ابری: {esc(last_backup)}"
         )
         await self.client.send_message(
@@ -1707,14 +2012,17 @@ class TelegramBotService:
                     inline_button("💬 شارژ/کسر پیامک", callback_data=f"a:smsadj:{phone}", style="primary"),
                 ],
                 [
+                    inline_button("💰 شارژ/کسر کیف پول", callback_data=f"a:wadj:{phone}", style="success"),
                     inline_button("🧾 تراکنش‌ها و جزئیات خرید", callback_data=f"a:tx:{phone}", style="primary"),
-                    inline_button("✉️ ارسال پیام به مربی", callback_data=f"a:dm:{phone}", style="primary"),
                 ],
                 [
+                    inline_button("✉️ ارسال پیام به مربی", callback_data=f"a:dm:{phone}", style="primary"),
                     inline_button("📥 بکاپ ابری این مربی", callback_data=f"a:abackup:{phone}", style="success"),
+                ],
+                [
+                    block_btn,
                     inline_button("🗑️ حذف اکانت تستی", callback_data=f"a:del:{phone}", style="danger"),
                 ],
-                [block_btn],
                 [inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")],
             ]),
         )
@@ -1811,6 +2119,45 @@ class TelegramBotService:
                 "ref_id": str(o.get("ref_id") or "-"),
             })
 
+        if hasattr(self.db, "list_recent_wallet_topups"):
+            for w in self.db.list_recent_wallet_topups(limit=200) or []:
+                raw_dt = str(w.get("paid_at") or w.get("created_at") or "")
+                dt_obj = None
+                if raw_dt:
+                    try:
+                        dt_obj = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                        if dt_obj.tzinfo is None:
+                            dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+                    except Exception:
+                        dt_obj = None
+                if cutoff is not None and (dt_obj is None or dt_obj < cutoff):
+                    continue
+                raw_status = str(w.get("status") or "pending").lower()
+                norm_status = "paid" if raw_status == "paid" else (
+                    "failed" if raw_status == "failed" else "pending"
+                )
+                amt = int(w.get("amount_toman") or 0)
+                date_fa = (
+                    str(w.get("paid_at_shamsi") or "-")
+                    if norm_status == "paid"
+                    else str(w.get("created_at_shamsi") or "-")
+                )
+                combined.append({
+                    "kind": "wallet_topup",
+                    "kind_fa": "کیف پول",
+                    "phone": str(w.get("phone") or ""),
+                    "description": "شارژ کیف پول",
+                    "original_toman": amt,
+                    "discount_code": "",
+                    "discount_toman": 0,
+                    "amount_toman": amt,
+                    "status": norm_status,
+                    "sort_key": dt_obj.isoformat() if dt_obj is not None else raw_dt,
+                    "date_fa": date_fa,
+                    "track_id": str(w.get("track_id") or "-"),
+                    "ref_id": str(w.get("ref_id") or "-"),
+                })
+
         combined.sort(key=lambda item: item["sort_key"], reverse=True)
         return combined
 
@@ -1839,7 +2186,7 @@ class TelegramBotService:
             lines = [f"💳 <b>تراکنش‌های اخیر — {valid_filters[flt]}</b> ({to_fa_digits(len(top15))} مورد)\n"]
             for idx, t in enumerate(top15, start=1):
                 disc_txt = f" | تخفیف: <code>{esc(t['discount_code'])}</code>" if t.get("discount_code") else ""
-                icon = "💎" if t["kind"] == "license" else "💬"
+                icon = "💎" if t["kind"] == "license" else ("💰" if t["kind"] == "wallet_topup" else "💬")
                 lines.append(
                     f"{to_fa_digits(idx)}. {icon} <b>{esc(t['description'])}</b> — <code>{esc(t['phone'])}</code>\n"
                     f"   <b>{fmt_toman(t['amount_toman'])} ت</b> | {status_badges.get(t['status'], t['status'])}{disc_txt}\n"
@@ -2279,6 +2626,27 @@ class TelegramBotService:
         await self._send_admin_coach_card(chat_id, phone)
         return {"ok": True, "action": "sms_adjusted", "phone": phone, "new_remaining": new_rem}
 
+    async def _step_admin_wallet_adjust(
+        self, chat_id: int, state: dict[str, Any], raw: str
+    ) -> dict[str, Any]:
+        phone = str(state.get("target_phone") or "")
+        delta = parse_strict_int(raw)
+        if delta is None or delta == 0:
+            await self.client.send_message(
+                chat_id,
+                "❌ مقدار نامعتبر است. عدد صحیح به تومان ارسال کنید (مثلاً <code>+50000</code> یا <code>-20000</code>):",
+            )
+            return {"ok": True, "action": "invalid_wallet_delta"}
+        res = self.db.admin_adjust_wallet_atomic(phone, delta)
+        new_bal = int(res.get("balance_toman") or 0)
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            f"✅ موجودی کیف پول <code>{esc(phone)}</code> به‌روزرسانی شد.\nموجودی جدید: <b>{fmt_toman(new_bal)} تومان</b>",
+        )
+        await self._send_admin_coach_card(chat_id, phone)
+        return {"ok": True, "action": "wallet_adjusted", "phone": phone, "new_balance": new_bal}
+
     async def _admin_toggle_block(self, chat_id: int, phone: str, blocked: bool) -> dict[str, Any]:
         _ensure_license_package_on_path()
         from nemov_license_server.app import admin_service
@@ -2509,7 +2877,23 @@ class TelegramBotService:
         disc_amt = int(event.get("discount_amount_toman") or 0)
         paid_at = str(event.get("paid_at_shamsi") or to_shamsi())
 
-        if kind == "sms":
+        if kind == "wallet_topup":
+            new_bal = int(event.get("new_balance") or 0)
+            coach_text = (
+                "✅ <b>رسید شارژ کیف پول نِمو</b>\n\n"
+                f"• مبلغ واریزی: <b>{fmt_toman(amount)} تومان</b>\n"
+                f"• موجودی جدید کیف پول: <b>{fmt_toman(new_bal)} تومان</b>\n"
+                f"• شماره رسید بانک: <code>{esc(ref_id)}</code>\n"
+                f"• تاریخ: {esc(paid_at)}"
+            )
+            admin_text = (
+                "💰 <b>شارژ جدید کیف پول!</b>\n\n"
+                f"• مربی: <b>{esc(trainer_name)}</b> (<code>{esc(phone)}</code>)\n"
+                f"• مبلغ: <b>{fmt_toman(amount)} تومان</b>\n"
+                f"• موجودی جدید: <b>{fmt_toman(new_bal)} تومان</b>\n"
+                f"• رسید: <code>{esc(ref_id)}</code>"
+            )
+        elif kind == "sms":
             sms_count = int(event.get("sms_count") or 0)
             new_bal = int(event.get("new_balance") or 0)
             coach_text = (

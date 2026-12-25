@@ -51,6 +51,8 @@ SMS_LINE_NUMBER = os.environ.get("SMS_LINE_NUMBER", "").strip()
 SMS_UNIT_PRICE_TOMAN = 300
 SMS_MIN_COUNT = 50
 SMS_MAX_COUNT = 1000
+WALLET_MIN_TOPUP_TOMAN = 10_000
+WALLET_MAX_TOPUP_TOMAN = 1_000_000
 
 
 def _ensure_license_package_on_path() -> None:
@@ -199,6 +201,124 @@ def _parse_strict_sms_count(raw) -> int | None:
     if SMS_MIN_COUNT <= val <= SMS_MAX_COUNT:
         return val
     return None
+
+
+def _parse_strict_wallet_amount(raw) -> int | None:
+    """Parses strict integer wallet topup amount in [10_000, 1_000_000] Toman."""
+    if isinstance(raw, bool) or isinstance(raw, float) or raw is None:
+        return None
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        norm = normalize_persian_digits(raw).strip().replace(",", "").replace("،", "")
+        if not norm.isdigit():
+            return None
+        val = int(norm)
+    else:
+        return None
+    if WALLET_MIN_TOPUP_TOMAN <= val <= WALLET_MAX_TOPUP_TOMAN:
+        return val
+    return None
+
+
+def _render_wallet_receipt_html(
+    state: str,
+    tx: dict | None = None,
+    new_balance: int | None = None,
+    already_credited: bool = False,
+    title: str = "",
+    message: str = "",
+    track_id: str = "",
+) -> str:
+    """Renders mobile-responsive RTL receipt for Zibal wallet topup callback (no disclaimer clutter)."""
+    import html as _html
+
+    def _e(v) -> str:
+        return _html.escape(str(v if v is not None else ""), quote=True)
+
+    def _fa_num(n: int) -> str:
+        return f"{int(n):,}".translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+    tx_data = tx or {}
+    t_name = _e(tx_data.get("trainer_name") or "مربی")
+    t_phone = _e(tx_data.get("phone") or "-")
+    amount_num = int(tx_data.get("amount_toman") or 0)
+    track_val = _e(tx_data.get("track_id") or track_id or "-")
+    ref_val = _e(tx_data.get("ref_id") or "-")
+    paid_shamsi = _e(
+        tx_data.get("paid_at_shamsi")
+        if tx_data.get("paid_at_shamsi") not in (None, "", "-")
+        else (tx_data.get("created_at_shamsi") or "-")
+    )
+
+    if state == "success":
+        badge_cls = "ok"
+        icon = "✓"
+        heading = _e(title or "شارژ کیف پول با موفقیت انجام شد")
+        subtitle = _e(
+            message
+            or (
+                "این تراکنش قبلاً تایید و به موجودی کیف پول شما افزوده شده است."
+                if already_credited
+                else "مبلغ پرداختی به‌صورت آنی به اعتبار کیف پول نِمو افزوده گردید."
+            )
+        )
+        accent = "rgba(25, 233, 156, 0.45)"
+        bal_row = (
+            f'<div class="row bal"><span>موجودی جدید کیف پول</span><strong>{_fa_num(int(new_balance))} تومان</strong></div>'
+            if new_balance is not None
+            else ""
+        )
+        rows = f"""
+            <div class="row hl"><span>شماره رسید بانک (Ref ID)</span><strong class="ltr mono ref">{ref_val}</strong></div>
+            <div class="row"><span>شماره پیگیری زیبال (trackId)</span><strong class="ltr mono">{track_val}</strong></div>
+            <div class="row"><span>نام مربی</span><strong>{t_name}</strong></div>
+            <div class="row"><span>شماره موبایل</span><strong class="ltr mono">{t_phone}</strong></div>
+            <div class="row"><span>مبلغ واریزی</span><strong>{_fa_num(amount_num)} تومان</strong></div>
+            {bal_row}
+            <div class="row"><span>تاریخ و ساعت</span><strong class="ltr">{paid_shamsi}</strong></div>
+        """
+    elif state == "failed":
+        badge_cls = "fail"
+        icon = "✕"
+        heading = _e(title or "شارژ کیف پول ناموفق بود")
+        subtitle = _e(message or "تراکنش در درگاه بانکی تایید نشد یا لغو گردید.")
+        accent = "rgba(228, 51, 60, 0.48)"
+        rows = f"""
+            <div class="row"><span>شماره پیگیری زیبال (trackId)</span><strong class="ltr mono">{track_val}</strong></div>
+            <div class="row"><span>مبلغ</span><strong>{_fa_num(amount_num)} تومان</strong></div>
+            <div class="row"><span>تاریخ و ساعت</span><strong class="ltr">{paid_shamsi}</strong></div>
+        """
+    else:
+        badge_cls = "fail"
+        icon = "!"
+        heading = _e(title or "تراکنش یافت نشد")
+        subtitle = _e(message or "تراکنش با این شناسه پیگیری در سامانه یافت نشد.")
+        accent = "rgba(228, 51, 60, 0.45)"
+        rows = f'<div class="row"><span>شناسه پیگیری</span><strong class="ltr mono">{track_val}</strong></div>' if track_val != "-" else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>{heading} | کیف پول نِمُو</title>
+<style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+body{{background:radial-gradient(circle at top,rgba(16,185,129,.16),transparent 48%),#040A10;color:#E2E8F0;font-family:Tahoma,'Vazirmatn',sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px 14px;line-height:1.7}}
+.card{{width:100%;max-width:500px;background:linear-gradient(165deg,rgba(10,22,32,.96),rgba(4,10,16,.99));border:1px solid {accent};border-radius:20px;padding:26px 20px;box-shadow:0 24px 60px rgba(0,0,0,.65)}}
+.head{{text-align:center;margin-bottom:18px}}
+.badge{{width:62px;height:62px;border-radius:50%;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:900}}
+.ok{{background:rgba(16,185,129,.16);color:#19E99C;border:2px solid #19E99C}}
+.fail{{background:rgba(228,51,60,.16);color:#F87171;border:2px solid #E4333C}}
+h1{{font-size:19px;color:#FFF;margin-bottom:6px}}.sub{{font-size:13px;color:#94A3B8}}
+.details{{background:rgba(4,10,16,.72);border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:8px 14px;margin-bottom:16px}}
+.row{{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 4px;border-bottom:1px dashed rgba(148,163,184,.18);font-size:13px}}
+.row:last-child{{border-bottom:none}}.row span{{color:#94A3B8}}.row strong{{color:#F1F5F9;text-align:left}}
+.hl strong.ref{{color:#19E99C;font-size:15px}}.bal strong{{color:#10B981;font-size:14.5px}}
+.ltr{{direction:ltr;unicode-bidi:isolate;display:inline-block}}.mono{{font-family:monospace}}
+.btn{{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:11px;background:linear-gradient(135deg,#10B981,#059669);color:#04120C;font-weight:800;text-decoration:none;font-size:13.5px}}
+</style></head><body><main class="card"><div class="head"><div class="badge {badge_cls}">{icon}</div><h1>{heading}</h1><p class="sub">{subtitle}</p></div>
+{f'<section class="details">{rows}</section>' if rows else ''}
+<a href="https://nemovapp.ir" class="btn">بازگشت به وب‌سایت نِمو</a>
+</main></body></html>"""
 
 
 def timing_safe_equal(a: str | None, b: str | None) -> bool:
@@ -1622,6 +1742,388 @@ def api_admin_sms_recharges(
         "success": True,
         "items": items,
         "summary": summary,
+    })
+
+
+# ------------------------------------------------------------------
+# Coach Wallet API Endpoints (Zibal Topup & Atomic SMS Purchase)
+# ------------------------------------------------------------------
+@app.get("/api/wallet/balance/{phone_raw}")
+def api_wallet_balance(phone_raw: str, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    phone = normalize_iran_mobile(phone_raw)
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل معتبر نیست."}, status_code=400)
+    w = db.get_wallet_balance(phone)
+    return JSONResponse({
+        "success": True,
+        "phone": phone,
+        "balance_toman": int(w.get("balance_toman") or 0),
+        "total_deposited_toman": int(w.get("total_deposited_toman") or 0),
+        "total_spent_toman": int(w.get("total_spent_toman") or 0),
+    })
+
+
+@app.get("/api/wallet/transactions/{phone_raw}")
+def api_wallet_transactions(
+    phone_raw: str,
+    limit: int = 50,
+    x_api_key: str | None = Header(default=None),
+):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    phone = normalize_iran_mobile(phone_raw)
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل معتبر نیست."}, status_code=400)
+    safe_limit = max(1, min(int(limit or 50), 200))
+    w = db.get_wallet_balance(phone)
+    items = db.list_wallet_transactions(phone, limit=safe_limit)
+    return JSONResponse({
+        "success": True,
+        "phone": phone,
+        "balance_toman": int(w.get("balance_toman") or 0),
+        "items": items,
+    })
+
+
+@app.post("/api/wallet/topup/create")
+async def api_wallet_topup_create(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    if str(body.get("discount_code") or "").strip():
+        return JSONResponse(
+            {"success": False, "detail": "کد تخفیف روی شارژ کیف پول قابل اعمال نیست."},
+            status_code=400,
+        )
+
+    phone = normalize_iran_mobile(body.get("phone", ""))
+    if not phone:
+        return JSONResponse(
+            {"success": False, "detail": "شماره موبایل واردشده معتبر نیست. (مثال: 09123456789)"},
+            status_code=400,
+        )
+
+    amount_toman = _parse_strict_wallet_amount(body.get("amount_toman"))
+    if amount_toman is None:
+        return JSONResponse(
+            {"success": False, "detail": "مبلغ شارژ کیف پول باید عدد صحیح بین ۱۰,۰۰۰ تا ۱,۰۰۰,۰۰۰ تومان باشد."},
+            status_code=400,
+        )
+
+    trainer_name = str(body.get("trainer_name") or "مربی").strip()[:120] or "مربی"
+    tx_id = f"wtx_{uuid.uuid4().hex[:12]}"
+    main_site_url = os.environ.get("MAIN_SITE_URL", "https://nemovapp.ir").strip().rstrip("/") or "https://nemovapp.ir"
+    callback_url = f"{main_site_url}/wallet/payment/callback"
+
+    zibal = _get_zibal_client()
+    ok, track_id, payment_url, err_msg = zibal.request_payment(
+        amount_rial=amount_toman * 10,
+        callback_url=callback_url,
+        description=f"شارژ کیف پول نِمو ({amount_toman:,} تومان)",
+        mobile=phone,
+    )
+    if not ok or not track_id:
+        return JSONResponse(
+            {"success": False, "detail": err_msg or "امکان اتصال به درگاه پرداخت زیبال برقرار نشد."},
+            status_code=502,
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    now_shamsi = to_shamsi()
+    db.create_wallet_topup_order({
+        "tx_id": tx_id,
+        "phone": phone,
+        "trainer_name": trainer_name,
+        "amount_toman": amount_toman,
+        "track_id": str(track_id),
+        "status": "pending",
+        "description": "در انتظار تایید درگاه بانکی",
+        "created_at": now_iso,
+        "created_at_shamsi": now_shamsi,
+    })
+    return JSONResponse({
+        "success": True,
+        "tx_id": tx_id,
+        "track_id": str(track_id),
+        "payment_url": payment_url,
+        "amount_toman": amount_toman,
+    })
+
+
+@app.get("/wallet/payment/callback", response_class=HTMLResponse)
+def wallet_payment_callback(
+    request: Request,
+    trackId: str = "",
+    success: str = "",
+    status: str = "",
+):
+    clean_track_id = (trackId or request.query_params.get("track_id", "")).strip()
+    tx = db.get_wallet_transaction(track_id=clean_track_id) if clean_track_id else None
+    if not tx:
+        return HTMLResponse(
+            content=_render_wallet_receipt_html(state="error", track_id=clean_track_id),
+            status_code=404,
+        )
+
+    if str(tx.get("status") or "") == "paid":
+        w = db.get_wallet_balance(tx["phone"])
+        return HTMLResponse(
+            content=_render_wallet_receipt_html(
+                state="success",
+                tx=tx,
+                new_balance=int(w.get("balance_toman") or 0),
+                already_credited=True,
+            ),
+            status_code=200,
+        )
+
+    zibal = _get_zibal_client()
+    expected_rial = int(tx["amount_toman"]) * 10
+    vres = zibal.verify_payment(clean_track_id, expected_rial)
+    verified_ok = bool(isinstance(vres, dict) and vres.get("ok"))
+    ref_id = str(vres.get("ref_id") or "") if isinstance(vres, dict) else ""
+    card_pan = str(vres.get("card_pan") or "") if isinstance(vres, dict) else ""
+    err_msg = str(vres.get("message") or "") if isinstance(vres, dict) else ""
+
+    if not verified_ok and hasattr(zibal, "inquiry_payment"):
+        try:
+            inq = zibal.inquiry_payment(clean_track_id)
+        except Exception:
+            inq = None
+        if isinstance(inq, dict) and inq.get("ok") and inq.get("paid"):
+            inq_amount = inq.get("amount")
+            if inq_amount is None or int(inq_amount) == expected_rial:
+                verified_ok = True
+                ref_id = ref_id or str(inq.get("ref_id") or "")
+                card_pan = card_pan or str(inq.get("card_pan") or "")
+
+    if verified_ok:
+        paid_at_iso = datetime.now(timezone.utc).isoformat()
+        paid_at_shamsi = to_shamsi()
+        credited_now, new_bal, updated_tx = db.mark_wallet_topup_paid_atomic(
+            tx_id=tx["tx_id"],
+            ref_id=ref_id,
+            card_pan=card_pan,
+            paid_at=paid_at_iso,
+            paid_at_shamsi=paid_at_shamsi,
+        )
+        final_tx = updated_tx or tx
+        if credited_now:
+            telegram_hooks.notify_sale_event_sync(
+                kind="wallet_topup",
+                phone=final_tx["phone"],
+                trainer_name=final_tx.get("trainer_name") or "مربی",
+                tx_id=final_tx["tx_id"],
+                order_id=final_tx["tx_id"],
+                track_id=final_tx.get("track_id") or "",
+                ref_id=final_tx.get("ref_id") or ref_id,
+                amount_toman=int(final_tx.get("amount_toman") or 0),
+                new_balance=new_bal,
+                paid_at_shamsi=paid_at_shamsi,
+            )
+        return HTMLResponse(
+            content=_render_wallet_receipt_html(
+                state="success",
+                tx=final_tx,
+                new_balance=new_bal,
+                already_credited=(not credited_now),
+            ),
+            status_code=200,
+        )
+
+    db.mark_wallet_topup_failed(tx["tx_id"], status="failed")
+    return HTMLResponse(
+        content=_render_wallet_receipt_html(
+            state="failed",
+            tx=tx,
+            message=err_msg or "تراکنش در درگاه بانکی تایید نشد یا لغو گردید.",
+        ),
+        status_code=200,
+    )
+
+
+@app.get("/api/wallet/topup/status")
+def api_wallet_topup_status(
+    tx_id: str = "",
+    track_id: str = "",
+    x_api_key: str | None = Header(default=None),
+):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    tx = db.get_wallet_transaction(tx_id=tx_id.strip(), track_id=track_id.strip())
+    if not tx:
+        return JSONResponse({"success": False, "detail": "تراکنش شارژ کیف پول یافت نشد."}, status_code=404)
+
+    if str(tx.get("status") or "") == "pending" and tx.get("track_id"):
+        zibal = _get_zibal_client()
+        expected_rial = int(tx["amount_toman"]) * 10
+        inq = None
+        if hasattr(zibal, "inquiry_payment"):
+            try:
+                inq = zibal.inquiry_payment(str(tx["track_id"]))
+            except Exception:
+                inq = None
+        if isinstance(inq, dict) and inq.get("ok") and inq.get("paid"):
+            inq_amount = inq.get("amount")
+            if inq_amount is None or int(inq_amount) == expected_rial:
+                ref_id = str(inq.get("ref_id") or "")
+                card_pan = str(inq.get("card_pan") or "")
+                can_credit = bool(inq.get("verified"))
+                if not can_credit and hasattr(zibal, "verify_payment"):
+                    try:
+                        vres = zibal.verify_payment(str(tx["track_id"]), expected_rial)
+                    except Exception:
+                        vres = None
+                    if isinstance(vres, dict) and vres.get("ok"):
+                        can_credit = True
+                        ref_id = str(vres.get("ref_id") or ref_id)
+                        card_pan = str(vres.get("card_pan") or card_pan)
+                if can_credit:
+                    paid_at_iso = datetime.now(timezone.utc).isoformat()
+                    paid_at_shamsi = to_shamsi()
+                    credited_now, new_bal, updated = db.mark_wallet_topup_paid_atomic(
+                        tx_id=tx["tx_id"],
+                        ref_id=ref_id,
+                        card_pan=card_pan,
+                        paid_at=paid_at_iso,
+                        paid_at_shamsi=paid_at_shamsi,
+                    )
+                    if updated:
+                        tx = updated
+                    if credited_now:
+                        telegram_hooks.notify_sale_event_sync(
+                            kind="wallet_topup",
+                            phone=tx["phone"],
+                            trainer_name=tx.get("trainer_name") or "مربی",
+                            tx_id=tx["tx_id"],
+                            order_id=tx["tx_id"],
+                            track_id=tx.get("track_id") or "",
+                            ref_id=tx.get("ref_id") or ref_id,
+                            amount_toman=int(tx.get("amount_toman") or 0),
+                            new_balance=new_bal,
+                            paid_at_shamsi=paid_at_shamsi,
+                        )
+
+    w = db.get_wallet_balance(tx["phone"])
+    return JSONResponse({
+        "success": True,
+        "tx_id": tx["tx_id"],
+        "track_id": tx.get("track_id") or "",
+        "status": tx.get("status") or "pending",
+        "amount_toman": int(tx.get("amount_toman") or 0),
+        "balance_toman": int(w.get("balance_toman") or 0),
+        "ref_id": tx.get("ref_id") or "",
+    })
+
+
+@app.post("/api/sms/recharge/pay-wallet")
+async def api_sms_recharge_pay_wallet(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("phone", ""))
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل واردشده معتبر نیست."}, status_code=400)
+
+    sms_count = _parse_strict_sms_count(body.get("sms_count"))
+    if sms_count is None:
+        return JSONResponse(
+            {"success": False, "detail": f"تعداد پیامک باید عدد صحیح بین {SMS_MIN_COUNT} تا {SMS_MAX_COUNT} باشد."},
+            status_code=400,
+        )
+
+    original_amount_toman = sms_count * SMS_UNIT_PRICE_TOMAN
+    discount_code_raw = str(body.get("discount_code") or "").strip()
+    applied_discount_code = ""
+    discount_amount_toman = 0
+    amount_toman = original_amount_toman
+
+    if discount_code_raw:
+        dres = db.validate_discount_code(discount_code_raw, phone, "sms", original_amount_toman)
+        if not dres.get("valid"):
+            return JSONResponse(
+                {"success": False, "detail": dres.get("message") or "کد تخفیف معتبر نیست."},
+                status_code=400,
+            )
+        applied_discount_code = str(dres.get("code") or "")
+        discount_amount_toman = int(dres.get("discount_toman") or 0)
+        amount_toman = int(dres.get("final_toman") or original_amount_toman)
+
+    trainer_name = str(body.get("trainer_name") or "مربی").strip()[:120] or "مربی"
+    res = db.pay_sms_package_from_wallet_atomic(
+        phone=phone,
+        trainer_name=trainer_name,
+        sms_count=sms_count,
+        amount_toman=amount_toman,
+        discount_code=applied_discount_code,
+        original_amount_toman=original_amount_toman,
+        discount_amount_toman=discount_amount_toman,
+    )
+    if not res.get("ok"):
+        deficit = int(res.get("deficit_toman") or 0)
+        return JSONResponse(
+            {
+                "success": False,
+                "error_code": res.get("error_code") or "INSUFFICIENT_WALLET_BALANCE",
+                "wallet_balance_toman": int(res.get("wallet_balance_toman") or 0),
+                "required_toman": int(res.get("required_toman") or amount_toman),
+                "deficit_toman": deficit,
+                "message": f"موجودی کیف پول کافی نیست. کسری: {deficit:,} تومان",
+            },
+            status_code=400,
+        )
+
+    if applied_discount_code:
+        telegram_hooks.redeem_discount_sync(
+            applied_discount_code,
+            phone,
+            "sms",
+            str(res.get("order_id") or res.get("tx_id") or ""),
+            original_amount_toman,
+            discount_amount_toman,
+            amount_toman,
+        )
+
+    telegram_hooks.notify_sale_event_sync(
+        kind="sms",
+        phone=phone,
+        trainer_name=trainer_name,
+        order_id=str(res.get("order_id") or ""),
+        track_id=str(res.get("tx_id") or ""),
+        ref_id="WALLET",
+        sms_count=sms_count,
+        amount_toman=amount_toman,
+        original_amount_toman=original_amount_toman,
+        discount_amount_toman=discount_amount_toman,
+        discount_code=applied_discount_code,
+        new_balance=int(res.get("new_sms_balance") or 0),
+        paid_at_shamsi=str(res.get("paid_at_shamsi") or to_shamsi()),
+    )
+
+    return JSONResponse({
+        "success": True,
+        "sms_count": sms_count,
+        "amount_toman": amount_toman,
+        "new_sms_balance": int(res.get("new_sms_balance") or 0),
+        "new_wallet_balance": int(res.get("wallet_balance_toman") or 0),
+        "tx_id": str(res.get("tx_id") or ""),
+        "discount_code": applied_discount_code,
+        "original_amount_toman": original_amount_toman,
+        "discount_amount_toman": discount_amount_toman,
     })
 
 

@@ -303,6 +303,40 @@ class DatabaseManager:
                     sent_at VARCHAR(64) DEFAULT ''
                 );
             """)
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS wallet_accounts (
+                    phone VARCHAR(32) PRIMARY KEY,
+                    trainer_name VARCHAR(255) NOT NULL DEFAULT 'مربی',
+                    balance_toman {bigint_type} NOT NULL DEFAULT 0,
+                    total_deposited_toman {bigint_type} NOT NULL DEFAULT 0,
+                    total_spent_toman {bigint_type} NOT NULL DEFAULT 0,
+                    updated_at VARCHAR(64) DEFAULT ''
+                );
+            """)
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS wallet_transactions (
+                    id {pk_col},
+                    tx_id VARCHAR(64) UNIQUE NOT NULL,
+                    phone VARCHAR(32) NOT NULL,
+                    trainer_name VARCHAR(255) NOT NULL DEFAULT 'مربی',
+                    tx_type VARCHAR(32) NOT NULL,
+                    amount_toman INTEGER NOT NULL,
+                    balance_after_toman {bigint_type} NOT NULL DEFAULT 0,
+                    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                    description TEXT DEFAULT '',
+                    track_id VARCHAR(64) DEFAULT '',
+                    ref_id VARCHAR(64) DEFAULT '',
+                    card_pan VARCHAR(64) DEFAULT '',
+                    sms_count INTEGER NOT NULL DEFAULT 0,
+                    discount_code VARCHAR(64) DEFAULT '',
+                    created_at VARCHAR(64) DEFAULT '',
+                    created_at_shamsi VARCHAR(64) DEFAULT '-',
+                    paid_at VARCHAR(64) DEFAULT '',
+                    paid_at_shamsi VARCHAR(64) DEFAULT '-'
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wallet_tx_phone ON wallet_transactions (phone);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_wallet_tx_track ON wallet_transactions (track_id);")
             if not self.use_pg:
                 conn.commit()
 
@@ -1561,6 +1595,8 @@ class DatabaseManager:
             "telegram_links": 0,
             "telegram_reminder_logs": 0,
             "discount_redemptions": 0,
+            "wallet_accounts": 0,
+            "wallet_transactions": 0,
         }
         if not clean_p:
             return counts
@@ -1573,9 +1609,510 @@ class DatabaseManager:
                 "telegram_links",
                 "telegram_reminder_logs",
                 "discount_redemptions",
+                "wallet_accounts",
+                "wallet_transactions",
             ):
                 cur.execute(f"DELETE FROM {table_name} WHERE phone = {ph}", (clean_p,))
                 counts[table_name] = int(cur.rowcount or 0) if (cur.rowcount or 0) > 0 else 0
             if not self.use_pg:
                 conn.commit()
         return counts
+
+    # ------------------------------------------------------------------
+    # Coach Wallet Accounts & Atomic Transactions (PostgreSQL / SQLite)
+    # ------------------------------------------------------------------
+    def get_wallet_balance(self, phone: str) -> dict:
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            return {
+                "phone": "",
+                "trainer_name": "مربی",
+                "balance_toman": 0,
+                "total_deposited_toman": 0,
+                "total_spent_toman": 0,
+                "updated_at": "",
+            }
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(f"SELECT * FROM wallet_accounts WHERE phone = {ph}", (clean_p,))
+            r = cur.fetchone()
+            if not r:
+                return {
+                    "phone": clean_p,
+                    "trainer_name": "مربی",
+                    "balance_toman": 0,
+                    "total_deposited_toman": 0,
+                    "total_spent_toman": 0,
+                    "updated_at": "",
+                }
+            d = dict(r)
+            d["balance_toman"] = max(0, int(d.get("balance_toman") or 0))
+            d["total_deposited_toman"] = max(0, int(d.get("total_deposited_toman") or 0))
+            d["total_spent_toman"] = max(0, int(d.get("total_spent_toman") or 0))
+            return d
+
+    def list_wallet_transactions(self, phone: str, limit: int = 50) -> list[dict]:
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            return []
+        safe_limit = max(1, min(int(limit or 50), 500))
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM wallet_transactions
+                WHERE phone = {ph}
+                ORDER BY created_at DESC, id DESC
+                LIMIT {ph}
+                """,
+                (clean_p, safe_limit),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def list_recent_wallet_topups(self, limit: int = 30) -> list[dict]:
+        safe_limit = max(1, min(int(limit or 30), 500))
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM wallet_transactions
+                WHERE tx_type = 'deposit'
+                ORDER BY created_at DESC, id DESC
+                LIMIT {ph}
+                """,
+                (safe_limit,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def create_wallet_topup_order(self, order: dict) -> dict:
+        ph = self._ph()
+        now_iso = str(order.get("created_at") or datetime.now(timezone.utc).isoformat())
+        now_shamsi = str(order.get("created_at_shamsi") or to_shamsi())
+        clean_p = self._normalize_phone_db(order.get("phone") or "")
+        record = {
+            "tx_id": str(order["tx_id"]),
+            "phone": clean_p,
+            "trainer_name": str(order.get("trainer_name") or "مربی"),
+            "tx_type": "deposit",
+            "amount_toman": int(order["amount_toman"]),
+            "balance_after_toman": int(order.get("balance_after_toman") or 0),
+            "status": str(order.get("status") or "pending"),
+            "description": str(order.get("description") or "در انتظار تایید درگاه بانکی"),
+            "track_id": str(order.get("track_id") or ""),
+            "ref_id": str(order.get("ref_id") or ""),
+            "card_pan": str(order.get("card_pan") or ""),
+            "sms_count": 0,
+            "discount_code": "",
+            "created_at": now_iso,
+            "created_at_shamsi": now_shamsi,
+            "paid_at": str(order.get("paid_at") or ""),
+            "paid_at_shamsi": str(order.get("paid_at_shamsi") or "-"),
+        }
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO wallet_transactions (
+                    tx_id, phone, trainer_name, tx_type, amount_toman, balance_after_toman,
+                    status, description, track_id, ref_id, card_pan, sms_count, discount_code,
+                    created_at, created_at_shamsi, paid_at, paid_at_shamsi
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (
+                    record["tx_id"],
+                    record["phone"],
+                    record["trainer_name"],
+                    record["tx_type"],
+                    record["amount_toman"],
+                    record["balance_after_toman"],
+                    record["status"],
+                    record["description"],
+                    record["track_id"],
+                    record["ref_id"],
+                    record["card_pan"],
+                    record["sms_count"],
+                    record["discount_code"],
+                    record["created_at"],
+                    record["created_at_shamsi"],
+                    record["paid_at"],
+                    record["paid_at_shamsi"],
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return record
+
+    def get_wallet_transaction(self, tx_id: str = "", track_id: str = "") -> dict | None:
+        clean_tx = str(tx_id or "").strip()
+        clean_track = str(track_id or "").strip()
+        if not clean_tx and not clean_track:
+            return None
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            if clean_tx:
+                cur.execute(f"SELECT * FROM wallet_transactions WHERE tx_id = {ph}", (clean_tx,))
+            else:
+                cur.execute(f"SELECT * FROM wallet_transactions WHERE track_id = {ph}", (clean_track,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+
+    def mark_wallet_topup_paid_atomic(
+        self,
+        tx_id: str,
+        ref_id: str,
+        card_pan: str,
+        paid_at: str,
+        paid_at_shamsi: str,
+    ) -> tuple[bool, int, dict | None]:
+        """Atomically and idempotently credits wallet_accounts for a paid deposit tx."""
+        clean_tx = str(tx_id or "").strip()
+        if not clean_tx:
+            return False, 0, None
+        ph = self._ph()
+        clean_ref = str(ref_id or "").strip()
+        desc_text = f"شماره پیگیری: {clean_ref or '-'}"
+
+        def _run_in_tx(cur) -> tuple[bool, int, dict | None]:
+            cur.execute(f"SELECT * FROM wallet_transactions WHERE tx_id = {ph}", (clean_tx,))
+            row = cur.fetchone()
+            if not row:
+                return False, 0, None
+            tx = dict(row)
+            phone = str(tx["phone"])
+            trainer_name = str(tx.get("trainer_name") or "مربی")
+            amount = max(0, int(tx["amount_toman"]))
+
+            cur.execute(
+                f"""
+                UPDATE wallet_transactions
+                SET status = 'paid',
+                    ref_id = {ph},
+                    card_pan = {ph},
+                    description = {ph},
+                    paid_at = {ph},
+                    paid_at_shamsi = {ph}
+                WHERE tx_id = {ph} AND status = 'pending' AND tx_type = 'deposit'
+                """,
+                (
+                    clean_ref,
+                    str(card_pan or ""),
+                    desc_text,
+                    str(paid_at or ""),
+                    str(paid_at_shamsi or "-"),
+                    clean_tx,
+                ),
+            )
+            if cur.rowcount == 1:
+                cur.execute(
+                    f"""
+                    INSERT INTO wallet_accounts (
+                        phone, trainer_name, balance_toman, total_deposited_toman, total_spent_toman, updated_at
+                    )
+                    VALUES ({ph}, {ph}, {ph}, {ph}, 0, {ph})
+                    ON CONFLICT (phone) DO UPDATE SET
+                        balance_toman = wallet_accounts.balance_toman + EXCLUDED.balance_toman,
+                        total_deposited_toman = wallet_accounts.total_deposited_toman + EXCLUDED.total_deposited_toman,
+                        updated_at = EXCLUDED.updated_at,
+                        trainer_name = CASE
+                            WHEN wallet_accounts.trainer_name IN ('', 'مربی', 'مربی باشگاه')
+                                 AND EXCLUDED.trainer_name NOT IN ('', 'مربی', 'مربی باشگاه')
+                            THEN EXCLUDED.trainer_name
+                            ELSE wallet_accounts.trainer_name
+                        END
+                    """,
+                    (phone, trainer_name, amount, amount, str(paid_at or "")),
+                )
+                cur.execute(f"SELECT balance_toman FROM wallet_accounts WHERE phone = {ph}", (phone,))
+                brow = cur.fetchone()
+                new_bal = int(brow["balance_toman"] if isinstance(brow, dict) else brow[0]) if brow else amount
+                cur.execute(
+                    f"UPDATE wallet_transactions SET balance_after_toman = {ph} WHERE tx_id = {ph}",
+                    (new_bal, clean_tx),
+                )
+                cur.execute(f"SELECT * FROM wallet_transactions WHERE tx_id = {ph}", (clean_tx,))
+                updated_row = cur.fetchone()
+                return True, new_bal, dict(updated_row) if updated_row else tx
+
+            cur.execute(f"SELECT balance_toman FROM wallet_accounts WHERE phone = {ph}", (phone,))
+            brow = cur.fetchone()
+            cur_bal = int(brow["balance_toman"] if isinstance(brow, dict) else brow[0]) if brow else 0
+            cur.execute(f"SELECT * FROM wallet_transactions WHERE tx_id = {ph}", (clean_tx,))
+            cur_tx = cur.fetchone()
+            return False, cur_bal, dict(cur_tx) if cur_tx else tx
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    res = _run_in_tx(cur)
+                    conn.commit()
+                    return res
+                except Exception:
+                    conn.rollback()
+                    raise
+
+    def mark_wallet_topup_failed(self, tx_id: str, status: str = "failed") -> None:
+        clean_tx = str(tx_id or "").strip()
+        if not clean_tx:
+            return
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                UPDATE wallet_transactions
+                SET status = {ph}
+                WHERE tx_id = {ph} AND status = 'pending' AND tx_type = 'deposit'
+                """,
+                (str(status or "failed"), clean_tx),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    def pay_sms_package_from_wallet_atomic(
+        self,
+        phone: str,
+        trainer_name: str,
+        sms_count: int,
+        amount_toman: int,
+        discount_code: str = "",
+        original_amount_toman: int | None = None,
+        discount_amount_toman: int = 0,
+    ) -> dict:
+        """Atomically deducts wallet balance, credits sms_accounts, logs wallet tx & paid sms order."""
+        import uuid as _uuid
+
+        clean_p = self._normalize_phone_db(phone)
+        clean_name = str(trainer_name or "مربی").strip() or "مربی"
+        cnt = int(sms_count)
+        amt = max(0, int(amount_toman))
+        orig_amt = int(original_amount_toman if original_amount_toman is not None else amt)
+        disc_amt = max(0, int(discount_amount_toman or 0))
+        disc_code = self._normalize_discount_code(discount_code) if discount_code else ""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        now_shamsi = to_shamsi()
+        tx_id = f"wtx_{_uuid.uuid4().hex[:12]}"
+        order_id = f"smsw_{_uuid.uuid4().hex[:10]}"
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> dict:
+            cur.execute(f"SELECT balance_toman FROM wallet_accounts WHERE phone = {ph}", (clean_p,))
+            brow = cur.fetchone()
+            cur_bal = max(0, int(brow["balance_toman"] if isinstance(brow, dict) else brow[0])) if brow else 0
+
+            cur.execute(
+                f"""
+                UPDATE wallet_accounts
+                SET balance_toman = balance_toman - {ph},
+                    total_spent_toman = total_spent_toman + {ph},
+                    updated_at = {ph}
+                WHERE phone = {ph} AND balance_toman >= {ph}
+                """,
+                (amt, amt, now_iso, clean_p, amt),
+            )
+            if cur.rowcount != 1:
+                cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (clean_p,))
+                srow = cur.fetchone()
+                cur_sms = int(srow["remaining"] if isinstance(srow, dict) else srow[0]) if srow else 0
+                return {
+                    "ok": False,
+                    "error_code": "INSUFFICIENT_WALLET_BALANCE",
+                    "wallet_balance_toman": cur_bal,
+                    "required_toman": amt,
+                    "deficit_toman": max(0, amt - cur_bal),
+                    "new_sms_balance": cur_sms,
+                    "tx_id": "",
+                    "order_id": "",
+                    "paid_at_shamsi": "",
+                }
+
+            cur.execute(f"SELECT balance_toman FROM wallet_accounts WHERE phone = {ph}", (clean_p,))
+            nbrow = cur.fetchone()
+            new_wallet_bal = max(0, int(nbrow["balance_toman"] if isinstance(nbrow, dict) else nbrow[0])) if nbrow else 0
+
+            cur.execute(
+                f"""
+                INSERT INTO sms_accounts (
+                    phone, trainer_name, gym_name, remaining, total_credited, total_used,
+                    status, registered_at_shamsi, last_recharge_shamsi, updated_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, 0, 'active', {ph}, {ph}, {ph})
+                ON CONFLICT (phone) DO UPDATE SET
+                    remaining = sms_accounts.remaining + EXCLUDED.remaining,
+                    total_credited = sms_accounts.total_credited + EXCLUDED.total_credited,
+                    status = 'active',
+                    last_recharge_shamsi = EXCLUDED.last_recharge_shamsi,
+                    updated_at = EXCLUDED.updated_at,
+                    trainer_name = CASE
+                        WHEN sms_accounts.trainer_name IN ('', 'مربی', 'مربی باشگاه')
+                             AND EXCLUDED.trainer_name NOT IN ('', 'مربی', 'مربی باشگاه')
+                        THEN EXCLUDED.trainer_name
+                        ELSE sms_accounts.trainer_name
+                    END
+                """,
+                (clean_p, clean_name, "نرم‌افزار مدیریت ورزشی نِمُو", cnt, cnt, now_shamsi, now_shamsi, now_iso),
+            )
+            cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (clean_p,))
+            srow = cur.fetchone()
+            new_sms_bal = int(srow["remaining"] if isinstance(srow, dict) else srow[0]) if srow else cnt
+
+            desc = f"بابت خرید {cnt} بسته پیامکی"
+            cur.execute(
+                f"""
+                INSERT INTO wallet_transactions (
+                    tx_id, phone, trainer_name, tx_type, amount_toman, balance_after_toman,
+                    status, description, track_id, ref_id, card_pan, sms_count, discount_code,
+                    created_at, created_at_shamsi, paid_at, paid_at_shamsi
+                )
+                VALUES ({ph}, {ph}, {ph}, 'withdraw', {ph}, {ph}, 'paid', {ph}, {ph}, 'WALLET', '', {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (tx_id, clean_p, clean_name, amt, new_wallet_bal, desc, tx_id, cnt, disc_code, now_iso, now_shamsi, now_iso, now_shamsi),
+            )
+
+            unit_price = orig_amt // cnt if cnt > 0 else 300
+            cur.execute(
+                f"""
+                INSERT INTO sms_recharge_payments (
+                    order_id, phone, trainer_name, sms_count, unit_price_toman,
+                    amount_toman, amount_rial, track_id, ref_id, card_pan,
+                    status, credited, created_at, paid_at, created_at_shamsi, paid_at_shamsi,
+                    discount_code, original_amount_toman, discount_amount_toman
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 'WALLET', '', 'paid', 1, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                """,
+                (
+                    order_id, clean_p, clean_name, cnt, unit_price,
+                    amt, amt * 10, tx_id,
+                    now_iso, now_iso, now_shamsi, now_shamsi,
+                    disc_code, orig_amt, disc_amt,
+                ),
+            )
+            return {
+                "ok": True,
+                "error_code": "",
+                "wallet_balance_toman": new_wallet_bal,
+                "required_toman": amt,
+                "deficit_toman": 0,
+                "new_sms_balance": new_sms_bal,
+                "tx_id": tx_id,
+                "order_id": order_id,
+                "paid_at_shamsi": now_shamsi,
+            }
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    res = _run_in_tx(cur)
+                    conn.commit()
+                    return res
+                except Exception:
+                    conn.rollback()
+                    raise
+
+    def admin_adjust_wallet_atomic(self, phone: str, delta_toman: int, note: str = "") -> dict:
+        """Atomically adjusts a coach wallet balance (clamped at >= 0) and records an admin_adjust tx."""
+        import uuid as _uuid
+
+        clean_p = self._normalize_phone_db(phone)
+        delta = int(delta_toman)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        now_shamsi = to_shamsi()
+        tx_id = f"wadj_{_uuid.uuid4().hex[:12]}"
+        desc = (note or "").strip() or ("شارژ دستی مدیریت" if delta >= 0 else "کسر دستی مدیریت")
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> dict:
+            cur.execute(
+                f"SELECT balance_toman, total_deposited_toman, total_spent_toman, trainer_name FROM wallet_accounts WHERE phone = {ph}",
+                (clean_p,),
+            )
+            row = cur.fetchone()
+            if row:
+                d = dict(row) if isinstance(row, dict) else {
+                    "balance_toman": row[0],
+                    "total_deposited_toman": row[1],
+                    "total_spent_toman": row[2],
+                    "trainer_name": row[3],
+                }
+                prev_bal = max(0, int(d.get("balance_toman") or 0))
+                prev_dep = max(0, int(d.get("total_deposited_toman") or 0))
+                prev_spent = max(0, int(d.get("total_spent_toman") or 0))
+                tname = str(d.get("trainer_name") or "مربی")
+            else:
+                prev_bal = 0
+                prev_dep = 0
+                prev_spent = 0
+                tname = "مربی"
+
+            new_bal = max(0, prev_bal + delta)
+            actual_delta = new_bal - prev_bal
+            new_dep = prev_dep + (actual_delta if actual_delta > 0 else 0)
+            new_spent = prev_spent
+
+            cur.execute(
+                f"""
+                INSERT INTO wallet_accounts (
+                    phone, trainer_name, balance_toman, total_deposited_toman, total_spent_toman, updated_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                ON CONFLICT (phone) DO UPDATE SET
+                    balance_toman = EXCLUDED.balance_toman,
+                    total_deposited_toman = EXCLUDED.total_deposited_toman,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (clean_p, tname, new_bal, new_dep, new_spent, now_iso),
+            )
+            cur.execute(
+                f"""
+                INSERT INTO wallet_transactions (
+                    tx_id, phone, trainer_name, tx_type, amount_toman, balance_after_toman,
+                    status, description, track_id, ref_id, card_pan, sms_count, discount_code,
+                    created_at, created_at_shamsi, paid_at, paid_at_shamsi
+                )
+                VALUES ({ph}, {ph}, {ph}, 'admin_adjust', {ph}, {ph}, 'paid', {ph}, {ph}, 'ADMIN', '', 0, '', {ph}, {ph}, {ph}, {ph})
+                """,
+                (tx_id, clean_p, tname, abs(actual_delta), new_bal, desc, tx_id, now_iso, now_shamsi, now_iso, now_shamsi),
+            )
+            return {
+                "ok": True,
+                "phone": clean_p,
+                "previous_balance_toman": prev_bal,
+                "applied_delta_toman": actual_delta,
+                "balance_toman": new_bal,
+                "tx_id": tx_id,
+            }
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    res = _run_in_tx(cur)
+                    conn.commit()
+                    return res
+                except Exception:
+                    conn.rollback()
+                    raise

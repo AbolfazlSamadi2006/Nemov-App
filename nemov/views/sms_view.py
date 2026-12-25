@@ -4,9 +4,9 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
     QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
     QMessageBox, QTabWidget, QRadioButton, QButtonGroup, QCheckBox, QAbstractItemView,
-    QProgressBar, QScrollArea, QDialog, QSizePolicy, QApplication, QCompleter
+    QProgressBar, QScrollArea, QDialog, QSizePolicy, QApplication, QCompleter, QMenu
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QPoint
 from PyQt6.QtGui import QColor, QBrush, QFont
 
 import config
@@ -23,6 +23,14 @@ class SmsBalanceThread(QThread):
 
     def run(self):
         res = SmsService.get_balance()
+        self.finished_signal.emit(res)
+
+
+class WalletBalanceThread(QThread):
+    finished_signal = pyqtSignal(dict)
+
+    def run(self):
+        res = SmsService.get_wallet_balance()
         self.finished_signal.emit(res)
 
 
@@ -287,6 +295,8 @@ class SmsView(QWidget):
 
         self._balance_data = {"remaining": 0, "status": "unknown"}
         self._balance_state = "loading"
+        self._wallet_balance_toman = 0
+        self._wallet_loaded = False
         self._all_members = []
         self._selected_member_ids = set()
         self._chip_buttons = []
@@ -376,6 +386,24 @@ class SmsView(QWidget):
         """
         if hasattr(self, "card_balance"):
             self._apply_balance_card_style(pal)
+        if hasattr(self, "btn_wallet"):
+            a_bg, a_fg, a_bd, _ = ThemeManager.get_tone_colors("amber", pal)
+            self.btn_wallet.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {a_bg};
+                    color: {a_fg};
+                    border: 1px solid {a_bd};
+                    border-radius: 8px;
+                    padding: 0px 12px;
+                    font-size: 12px;
+                    font-weight: bold;
+                }}
+                QPushButton:hover {{
+                    background-color: {pal.btn_sec_hover};
+                    color: {pal.text_primary};
+                    border-color: {a_bd};
+                }}
+            """)
         if hasattr(self, "btn_refresh_bal"):
             self.btn_refresh_bal.setStyleSheet(refresh_btn_qss)
         if hasattr(self, "btn_refresh_history"):
@@ -724,6 +752,15 @@ class SmsView(QWidget):
         cb_layout.addWidget(self.lbl_b_caption, 0, Qt.AlignmentFlag.AlignVCenter)
         cb_layout.addWidget(self.lbl_balance_val, 0, Qt.AlignmentFlag.AlignVCenter)
         wallet_box.addWidget(self.card_balance, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Wallet balance pill button with dropdown menu (Top-up & History)
+        self.btn_wallet = QPushButton("💰 اعتبار کیف پول: ۰ تومان ▾")
+        self.btn_wallet.setObjectName("btnWalletMenu")
+        self.btn_wallet.setFixedHeight(38)
+        self.btn_wallet.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_wallet.setToolTip("مشاهده و مدیریت اعتبار کیف پول")
+        self.btn_wallet.clicked.connect(self._show_wallet_menu)
+        wallet_box.addWidget(self.btn_wallet, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Refresh & Recharge Buttons (side-by-side horizontally with uniform height)
         btn_box = QHBoxLayout()
@@ -1396,6 +1433,68 @@ class SmsView(QWidget):
         self.bal_thread.finished_signal.connect(self.on_balance_received)
         self.bal_thread.start()
 
+        self.wallet_bal_thread = WalletBalanceThread()
+        self.wallet_bal_thread.finished_signal.connect(self.on_wallet_balance_received)
+        self.wallet_bal_thread.start()
+
+    def on_wallet_balance_received(self, res: dict):
+        if isinstance(res, dict) and res.get("success"):
+            try:
+                bal = max(0, int(res.get("balance_toman") or 0))
+            except (TypeError, ValueError):
+                bal = 0
+            self._wallet_balance_toman = bal
+            self._wallet_loaded = True
+            self._update_wallet_button_text()
+
+    def _on_wallet_balance_updated(self, new_balance_toman: int):
+        try:
+            bal = max(0, int(new_balance_toman or 0))
+        except (TypeError, ValueError):
+            bal = 0
+        self._wallet_balance_toman = bal
+        self._wallet_loaded = True
+        self._update_wallet_button_text()
+
+    def _update_wallet_button_text(self):
+        if not hasattr(self, "btn_wallet"):
+            return
+        formatted = f"{int(self._wallet_balance_toman):,}".translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+        self.btn_wallet.setText(f"💰 اعتبار کیف پول: {formatted} تومان ▾")
+
+    def _build_wallet_menu(self) -> QMenu:
+        pal = ThemeManager.get_current_palette()
+        menu = QMenu(self)
+        menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        try:
+            menu.setStyleSheet(ThemeManager.get_popup_menu_qss(pal))
+        except Exception:
+            pass
+        act_topup = menu.addAction("➕ شارژ کیف پول")
+        act_topup.triggered.connect(self.show_wallet_topup_dialog)
+        act_history = menu.addAction("📜 سوابق مالی کیف پول")
+        act_history.triggered.connect(self.show_wallet_history_dialog)
+        return menu
+
+    def _show_wallet_menu(self):
+        menu = self._build_wallet_menu()
+        pos = self.btn_wallet.mapToGlobal(QPoint(0, self.btn_wallet.height() + 4))
+        menu.exec(pos)
+
+    def show_wallet_topup_dialog(self):
+        from nemov.views.components.wallet_topup_dialog import WalletTopupDialog
+
+        dlg = WalletTopupDialog(self, current_balance=self._wallet_balance_toman)
+        dlg.topup_completed.connect(self._on_wallet_balance_updated)
+        dlg.exec()
+
+    def show_wallet_history_dialog(self):
+        from nemov.views.components.wallet_history_dialog import WalletHistoryDialog
+
+        dlg = WalletHistoryDialog(self, current_balance=self._wallet_balance_toman)
+        dlg.wallet_balance_updated.connect(self._on_wallet_balance_updated)
+        dlg.exec()
+
     def on_balance_received(self, res: dict):
         self.btn_refresh_bal.setEnabled(True)
         rem = res.get("remaining", 0)
@@ -1424,8 +1523,10 @@ class SmsView(QWidget):
             current_bal = int((self._balance_data or {}).get("remaining") or 0)
         except (TypeError, ValueError):
             current_bal = 0
-        dlg = SmsRechargeDialog(self, current_balance=current_bal)
+        wallet_bal = self._wallet_balance_toman if self._wallet_loaded else None
+        dlg = SmsRechargeDialog(self, current_balance=current_bal, wallet_balance_toman=wallet_bal)
         dlg.recharged_signal.connect(self._on_recharge_completed)
+        dlg.wallet_balance_updated.connect(self._on_wallet_balance_updated)
         dlg.exec()
 
     def _on_recharge_completed(self, new_balance: int):

@@ -80,6 +80,8 @@ class SmsService:
     SMS_MIN_RECHARGE_COUNT = 50
     SMS_MAX_RECHARGE_COUNT = 1000
     SMS_UNIT_PRICE_TOMAN = 300
+    WALLET_MIN_TOPUP_TOMAN = 10_000
+    WALLET_MAX_TOPUP_TOMAN = 1_000_000
 
     @classmethod
     def _get_base_url(cls) -> str:
@@ -261,6 +263,195 @@ class SmsService:
                 return {"success": False, "detail": f"خطای سرور: {e.code}"}
         except Exception as e:
             logger.warning(f"Error checking SMS recharge status: {e}")
+            return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    # =========================================================================
+    # Coach Wallet APIs
+    # =========================================================================
+
+    @classmethod
+    def get_wallet_balance(cls, trainer_phone: str = None) -> Dict[str, Any]:
+        """
+        Fetches the coach's wallet balance from the Runflare cloud server.
+        Returns: { success, phone, balance_toman, total_deposited_toman, total_spent_toman }
+        """
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone:
+            return {"success": False, "balance_toman": 0, "detail": "شماره موبایل مربی یافت نشد."}
+
+        url = f"{cls._get_base_url()}/api/wallet/balance/{urllib.parse.quote(phone)}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "balance_toman": 0, "detail": err_data.get("detail", str(e))}
+            except Exception:
+                return {"success": False, "balance_toman": 0, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error fetching wallet balance: {e}")
+            return {"success": False, "balance_toman": 0, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def get_wallet_transactions(cls, trainer_phone: str = None, limit: int = 50) -> Dict[str, Any]:
+        """
+        Fetches wallet financial history for the coach from the Runflare cloud server.
+        Returns: { success, phone, balance_toman, items }
+        """
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone:
+            return {"success": False, "balance_toman": 0, "items": [], "detail": "شماره موبایل مربی یافت نشد."}
+
+        safe_limit = max(1, min(200, int(limit or 50)))
+        query = urllib.parse.urlencode({"limit": safe_limit})
+        url = f"{cls._get_base_url()}/api/wallet/transactions/{urllib.parse.quote(phone)}?{query}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "balance_toman": 0, "items": [], "detail": err_data.get("detail", str(e))}
+            except Exception:
+                return {"success": False, "balance_toman": 0, "items": [], "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error fetching wallet transactions: {e}")
+            return {"success": False, "balance_toman": 0, "items": [], "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def create_wallet_topup_order(cls, amount_toman: int, trainer_phone: str = None) -> Dict[str, Any]:
+        """
+        Creates a Zibal-backed wallet top-up order (10,000..1,000,000 Toman, no discount).
+        Returns: { success, tx_id, track_id, payment_url, amount_toman }
+        """
+        if isinstance(amount_toman, bool) or not isinstance(amount_toman, int):
+            return {"success": False, "detail": "مبلغ شارژ باید یک عدد صحیح به تومان باشد."}
+        if amount_toman < cls.WALLET_MIN_TOPUP_TOMAN or amount_toman > cls.WALLET_MAX_TOPUP_TOMAN:
+            return {
+                "success": False,
+                "detail": "مبلغ شارژ کیف پول باید بین ۱۰,۰۰۰ تا ۱,۰۰۰,۰۰۰ تومان باشد.",
+            }
+
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone:
+            return {"success": False, "detail": "شماره موبایل مربی یافت نشد."}
+
+        payload = {
+            "phone": phone,
+            "trainer_name": cls.get_trainer_name(),
+            "amount_toman": amount_toman,
+        }
+        url = f"{cls._get_base_url()}/api/wallet/topup/create"
+        try:
+            req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=req_data, method="POST")
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "detail": err_data.get("detail") or err_data.get("message") or str(e)}
+            except Exception:
+                return {"success": False, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error creating wallet topup order: {e}")
+            return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def check_wallet_topup_status(cls, tx_id: str) -> Dict[str, Any]:
+        """
+        Checks payment & crediting status for a wallet top-up transaction.
+        Returns: { success, tx_id, status, amount_toman, balance_toman, ref_id }
+        """
+        clean_id = str(tx_id or "").strip()
+        if not clean_id:
+            return {"success": False, "detail": "شناسه تراکنش نامعتبر است."}
+
+        query = urllib.parse.urlencode({"tx_id": clean_id})
+        url = f"{cls._get_base_url()}/api/wallet/topup/status?{query}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {"success": False, "detail": err_data.get("detail", str(e))}
+            except Exception:
+                return {"success": False, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error checking wallet topup status: {e}")
+            return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    @classmethod
+    def pay_sms_recharge_with_wallet(
+        cls,
+        sms_count: int,
+        trainer_phone: str = None,
+        discount_code: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Pays for an SMS package instantly using the coach's wallet balance.
+        Returns: { success, sms_count, amount_toman, new_sms_balance, new_wallet_balance, tx_id }
+        or error dict preserving INSUFFICIENT_WALLET_BALANCE / deficit_toman fields.
+        """
+        if isinstance(sms_count, bool) or not isinstance(sms_count, int):
+            return {"success": False, "detail": "تعداد پیامک باید یک عدد صحیح باشد."}
+        if sms_count < cls.SMS_MIN_RECHARGE_COUNT or sms_count > cls.SMS_MAX_RECHARGE_COUNT:
+            return {
+                "success": False,
+                "detail": f"تعداد پیامک باید بین {cls.SMS_MIN_RECHARGE_COUNT} تا {cls.SMS_MAX_RECHARGE_COUNT} عدد باشد.",
+            }
+
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone:
+            return {"success": False, "detail": "شماره موبایل مربی یافت نشد."}
+
+        payload = {
+            "phone": phone,
+            "trainer_name": cls.get_trainer_name(),
+            "sms_count": sms_count,
+            "discount_code": str(discount_code or "").strip(),
+        }
+        url = f"{cls._get_base_url()}/api/sms/recharge/pay-wallet"
+        try:
+            req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=req_data, method="POST")
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.2")
+
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                if isinstance(err_data, dict):
+                    err_data.setdefault("success", False)
+                    if "detail" not in err_data and "message" in err_data:
+                        err_data["detail"] = err_data["message"]
+                    return err_data
+                return {"success": False, "detail": str(e)}
+            except Exception:
+                return {"success": False, "detail": f"خطای سرور: {e.code}"}
+        except Exception as e:
+            logger.warning(f"Error paying SMS recharge with wallet: {e}")
             return {"success": False, "detail": f"خطا در اتصال به سرور: {str(e)}"}
 
     @staticmethod

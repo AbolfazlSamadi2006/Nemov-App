@@ -98,6 +98,38 @@ class CheckRechargeStatusWorker(QThread):
         self.finished_signal.emit(res if isinstance(res, dict) else {"success": False, "detail": "پاسخ نامعتبر از سرور"})
 
 
+class FetchWalletBalanceWorker(QThread):
+    finished_signal = pyqtSignal(dict)
+
+    def run(self):
+        try:
+            res = SmsService.get_wallet_balance()
+        except Exception as exc:
+            res = {"success": False, "balance_toman": 0, "detail": str(exc)}
+        self.finished_signal.emit(res if isinstance(res, dict) else {"success": False, "balance_toman": 0})
+
+
+class PaySmsWalletWorker(QThread):
+    finished_signal = pyqtSignal(dict)
+
+    def __init__(self, sms_count: int, discount_code: str = "", trainer_phone: Optional[str] = None):
+        super().__init__()
+        self.sms_count = int(sms_count)
+        self.discount_code = str(discount_code or "").strip()
+        self.trainer_phone = trainer_phone
+
+    def run(self):
+        try:
+            res = SmsService.pay_sms_recharge_with_wallet(
+                sms_count=self.sms_count,
+                trainer_phone=self.trainer_phone,
+                discount_code=self.discount_code,
+            )
+        except Exception as exc:
+            res = {"success": False, "detail": f"خطا در پرداخت از کیف پول: {exc}"}
+        self.finished_signal.emit(res if isinstance(res, dict) else {"success": False, "detail": "پاسخ نامعتبر از سرور"})
+
+
 class _TopBadgeLabel(QLabel):
     """Pill badge label that renders a crisp vector ✕ icon instead of missing font glyphs."""
 
@@ -180,8 +212,15 @@ class SmsRechargeDialog(QDialog):
     TELEGRAM_SUPPORT_URL = "https://t.me/AqaSamadi"
 
     recharged_signal = pyqtSignal(int)
+    recharge_completed = pyqtSignal(int)
+    wallet_balance_updated = pyqtSignal(int)
 
-    def __init__(self, parent=None, current_balance: int = 0):
+    def __init__(
+        self,
+        parent=None,
+        current_balance: int = 0,
+        wallet_balance_toman: Optional[int] = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle("شارژ آنلاین بسته پیامکی")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -190,6 +229,16 @@ class SmsRechargeDialog(QDialog):
             self.current_balance = max(0, int(current_balance or 0))
         except (TypeError, ValueError):
             self.current_balance = 0
+
+        if wallet_balance_toman is None:
+            self.wallet_balance_toman = 0
+            self._wallet_balance_loaded = False
+        else:
+            try:
+                self.wallet_balance_toman = max(0, int(wallet_balance_toman or 0))
+            except (TypeError, ValueError):
+                self.wallet_balance_toman = 0
+            self._wallet_balance_loaded = True
 
         self.current_count = 100
         self.is_valid = True
@@ -207,11 +256,13 @@ class SmsRechargeDialog(QDialog):
         # Workers & timers
         self._create_worker: Optional[CreateRechargeOrderWorker] = None
         self._poll_worker: Optional[CheckRechargeStatusWorker] = None
+        self._wallet_fetch_worker: Optional[FetchWalletBalanceWorker] = None
+        self._wallet_pay_worker: Optional[PaySmsWalletWorker] = None
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(3000)
         self._poll_timer.timeout.connect(self._poll_payment_status)
 
-        dlg_w, dlg_h = compute_responsive_size(580, 540, widget=self, min_w=380, min_h=380)
+        dlg_w, dlg_h = compute_responsive_size(580, 610, widget=self, min_w=380, min_h=380)
         self.resize(dlg_w, dlg_h)
         self.setMinimumSize(min(380, dlg_w), min(380, dlg_h))
 
@@ -225,7 +276,11 @@ class SmsRechargeDialog(QDialog):
             pass
 
         # Ensure initial UI reflects default valid value (100) cleanly
+        self._update_wallet_pill_text()
         self._sync_ui_for_valid_count(100, animate_slider=False, animate_price=False, update_text=True)
+
+        if not self._wallet_balance_loaded:
+            self._fetch_wallet_balance_async()
 
     # =========================================================================
     # UI Construction
@@ -260,7 +315,7 @@ class SmsRechargeDialog(QDialog):
         content.setObjectName("smsRechargeContent")
         lay = QVBoxLayout(content)
         lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(11)
+        lay.setSpacing(9)
 
         # Title header
         hdr_row = QHBoxLayout()
@@ -280,18 +335,21 @@ class SmsRechargeDialog(QDialog):
         hdr_row.addWidget(self.lbl_unit_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         lay.addLayout(hdr_row)
 
-        # Balance Preview Card
+        # Balance Preview Card (SMS balance + Wallet balance pill)
         self.balance_card = QFrame()
         self.balance_card.setObjectName("smsBalancePreviewCard")
         bal_lay = QHBoxLayout(self.balance_card)
-        bal_lay.setContentsMargins(14, 10, 14, 10)
+        bal_lay.setContentsMargins(14, 9, 14, 9)
         bal_lay.setSpacing(8)
         self.lbl_balance_title = QLabel("وضعیت اعتبار:")
         self.lbl_balance_preview = QLabel("")
         self.lbl_balance_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_wallet_pill = QLabel("کیف پول: ۰ تومان")
+        self.lbl_wallet_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         bal_lay.addWidget(self.lbl_balance_title)
-        bal_lay.addStretch()
         bal_lay.addWidget(self.lbl_balance_preview)
+        bal_lay.addStretch()
+        bal_lay.addWidget(self.lbl_wallet_pill)
         lay.addWidget(self.balance_card)
 
         # Slider + Live Top Badge Card
@@ -438,12 +496,40 @@ class SmsRechargeDialog(QDialog):
         scroll = create_transparent_scroll_area(content, "sms_recharge_p0")
         page_lay.addWidget(scroll, 1)
 
-        # Primary CTA button
-        self.btn_pay = QPushButton("پرداخت آنلاین با زیبال")
+        # Inline wallet deficit notice + quick top-up button (always visible above CTAs when triggered)
+        self.wallet_deficit_frame = QFrame()
+        self.wallet_deficit_frame.setObjectName("smsWalletDeficitFrame")
+        self.wallet_deficit_frame.setVisible(False)
+        wd_lay = QHBoxLayout(self.wallet_deficit_frame)
+        wd_lay.setContentsMargins(12, 8, 12, 8)
+        wd_lay.setSpacing(10)
+        self.lbl_wallet_deficit = QLabel("")
+        self.lbl_wallet_deficit.setWordWrap(True)
+        self.btn_topup_wallet = QPushButton("➕ شارژ کیف پول")
+        self.btn_topup_wallet.setFixedHeight(32)
+        self.btn_topup_wallet.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_topup_wallet.clicked.connect(self._on_open_wallet_topup)
+        wd_lay.addWidget(self.lbl_wallet_deficit, 1)
+        wd_lay.addWidget(self.btn_topup_wallet)
+        page_lay.addWidget(self.wallet_deficit_frame)
+
+        # Side-by-side Payment CTAs: Instant Wallet Pay + Direct Zibal Gateway
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(10)
+
+        self.btn_pay_wallet = QPushButton("⚡ پرداخت آنی از کیف پول")
+        self.btn_pay_wallet.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pay_wallet.setFixedHeight(44)
+        self.btn_pay_wallet.clicked.connect(self._on_pay_wallet_clicked)
+
+        self.btn_pay = QPushButton("💳 پرداخت مستقیم از درگاه زیبال")
         self.btn_pay.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pay.setFixedHeight(44)
         self.btn_pay.clicked.connect(self._on_pay_clicked)
-        page_lay.addWidget(self.btn_pay)
+
+        cta_row.addWidget(self.btn_pay_wallet, 1)
+        cta_row.addWidget(self.btn_pay, 1)
+        page_lay.addLayout(cta_row)
 
         # Minimal footer with Telegram support link only
         footer_row = QHBoxLayout()
@@ -566,7 +652,11 @@ class SmsRechargeDialog(QDialog):
         self.lbl_rc_track_id = self._add_detail_row(rc_lay, "کد پیگیری زیبال (Track ID):")
         self.lbl_rc_sms_count = self._add_detail_row(rc_lay, "تعداد پیامک افزوده‌شده:")
         self.lbl_rc_amount = self._add_detail_row(rc_lay, "مبلغ پرداختی:")
-        self.lbl_rc_new_balance = self._add_detail_row(rc_lay, "موجودی جدید:")
+        self.lbl_rc_new_balance = self._add_detail_row(rc_lay, "موجودی جدید پیامک:")
+        self.lbl_rc_wallet_balance = self._add_detail_row(rc_lay, "موجودی جدید کیف پول:")
+        self.lbl_rc_wallet_row_key = rc_lay.itemAt(rc_lay.count() - 1).layout().itemAt(0).widget()
+        self.lbl_rc_wallet_row_key.setVisible(False)
+        self.lbl_rc_wallet_balance.setVisible(False)
         self.lbl_rc_date = self._add_detail_row(rc_lay, "تاریخ و ساعت پرداخت:")
         page_lay.addWidget(self.receipt_card)
 
@@ -747,10 +837,13 @@ class SmsRechargeDialog(QDialog):
 
         new_bal = self.current_balance + count
         self.lbl_balance_preview.setText(
-            f"موجودی فعلی: {_to_persian_num(self.current_balance)}  ←  موجودی جدید: {_to_persian_num(new_bal)}"
+            f"{_to_persian_num(self.current_balance)} به {_to_persian_num(new_bal)} پیامک"
         )
 
         self.btn_pay.setEnabled(True)
+        self.btn_pay_wallet.setEnabled(True)
+        if self._wallet_balance_loaded and self.wallet_balance_toman >= total_price:
+            self.wallet_deficit_frame.setVisible(False)
         self._update_chip_styles(active_value=count)
         self._apply_dynamic_validation_styles()
 
@@ -758,7 +851,9 @@ class SmsRechargeDialog(QDialog):
         self.is_valid = False
         self._badge_mode = mode
         self.btn_pay.setEnabled(False)
+        self.btn_pay_wallet.setEnabled(False)
         self.lbl_api_error.setVisible(False)
+        self.wallet_deficit_frame.setVisible(False)
 
         if self.price_anim.state() == QVariantAnimation.State.Running:
             self.price_anim.stop()
@@ -840,6 +935,120 @@ class SmsRechargeDialog(QDialog):
         self._sync_ui_for_valid_count(value, animate_slider=True, animate_price=True, update_text=True)
 
     # =========================================================================
+    # Wallet Integration Helpers
+    # =========================================================================
+
+    def _fetch_wallet_balance_async(self):
+        if self._wallet_fetch_worker is not None and self._wallet_fetch_worker.isRunning():
+            return
+        self._wallet_fetch_worker = FetchWalletBalanceWorker()
+        self._wallet_fetch_worker.finished_signal.connect(self._on_wallet_balance_fetched)
+        self._wallet_fetch_worker.start()
+
+    def _on_wallet_balance_fetched(self, res: dict):
+        if isinstance(res, dict) and res.get("success"):
+            try:
+                self.wallet_balance_toman = max(0, int(res.get("balance_toman") or 0))
+            except (TypeError, ValueError):
+                self.wallet_balance_toman = 0
+            self._wallet_balance_loaded = True
+            self._update_wallet_pill_text()
+            if self.is_valid and self.wallet_balance_toman >= self.current_count * self.UNIT_PRICE_TOMAN:
+                self.wallet_deficit_frame.setVisible(False)
+
+    def _update_wallet_pill_text(self):
+        if not hasattr(self, "lbl_wallet_pill"):
+            return
+        if self._wallet_balance_loaded:
+            self.lbl_wallet_pill.setText(f"کیف پول: {_to_persian_num(self.wallet_balance_toman)} تومان")
+        else:
+            self.lbl_wallet_pill.setText("کیف پول: ...")
+
+    def _get_discount_code(self) -> str:
+        return ""
+
+    def _show_wallet_deficit(self, wallet_bal: int, required: int, deficit: int):
+        self.wallet_balance_toman = max(0, int(wallet_bal))
+        self._wallet_balance_loaded = True
+        self._update_wallet_pill_text()
+        self.lbl_api_error.setVisible(False)
+        self.lbl_wallet_deficit.setText(
+            f"موجودی کیف پول کافی نیست — کسری: {_to_persian_num(max(0, int(deficit)))} تومان"
+        )
+        self.wallet_deficit_frame.setVisible(True)
+
+    def _on_open_wallet_topup(self):
+        from nemov.views.components.wallet_topup_dialog import WalletTopupDialog
+
+        dlg = WalletTopupDialog(self, current_balance=self.wallet_balance_toman)
+        dlg.topup_completed.connect(self._on_embedded_topup_completed)
+        dlg.exec()
+
+    def _on_embedded_topup_completed(self, new_wallet_balance: int):
+        try:
+            bal = max(0, int(new_wallet_balance or 0))
+        except (TypeError, ValueError):
+            bal = 0
+        self.wallet_balance_toman = bal
+        self._wallet_balance_loaded = True
+        self._update_wallet_pill_text()
+        self.wallet_balance_updated.emit(bal)
+        if self.is_valid and bal >= self.current_count * self.UNIT_PRICE_TOMAN:
+            self.wallet_deficit_frame.setVisible(False)
+
+    def _on_pay_wallet_clicked(self):
+        if not self.is_valid:
+            return
+        if self._wallet_pay_worker is not None and self._wallet_pay_worker.isRunning():
+            return
+
+        required = self.current_count * self.UNIT_PRICE_TOMAN
+        if self._wallet_balance_loaded and self.wallet_balance_toman < required:
+            self._show_wallet_deficit(self.wallet_balance_toman, required, required - self.wallet_balance_toman)
+            return
+
+        self.lbl_api_error.setVisible(False)
+        self.wallet_deficit_frame.setVisible(False)
+        self.btn_pay_wallet.setEnabled(False)
+        self.btn_pay.setEnabled(False)
+        self.btn_pay_wallet.setText("در حال کسر از کیف پول...")
+
+        self._wallet_pay_worker = PaySmsWalletWorker(
+            sms_count=self.current_count,
+            discount_code=self._get_discount_code(),
+        )
+        self._wallet_pay_worker.finished_signal.connect(self._on_wallet_pay_finished)
+        self._wallet_pay_worker.start()
+
+    def _on_wallet_pay_finished(self, res: dict):
+        self.btn_pay_wallet.setText("⚡ پرداخت آنی از کیف پول")
+        self.btn_pay_wallet.setEnabled(self.is_valid)
+        self.btn_pay.setEnabled(self.is_valid)
+
+        if not res.get("success"):
+            if res.get("error_code") == "INSUFFICIENT_WALLET_BALANCE":
+                w_bal = int(res.get("wallet_balance_toman") if res.get("wallet_balance_toman") is not None else self.wallet_balance_toman)
+                req = int(res.get("required_toman") if res.get("required_toman") is not None else (self.current_count * self.UNIT_PRICE_TOMAN))
+                deficit = int(res.get("deficit_toman") if res.get("deficit_toman") is not None else max(0, req - w_bal))
+                self._show_wallet_deficit(w_bal, req, deficit)
+                return
+            detail = str(res.get("detail") or res.get("message") or "خطا در پرداخت از کیف پول.")
+            self.lbl_api_error.setText(detail)
+            self.lbl_api_error.setVisible(True)
+            return
+
+        new_wallet_bal = int(
+            res.get("new_wallet_balance")
+            if res.get("new_wallet_balance") is not None
+            else max(0, self.wallet_balance_toman - int(res.get("amount_toman") or 0))
+        )
+        self.wallet_balance_toman = new_wallet_bal
+        self._wallet_balance_loaded = True
+        self._update_wallet_pill_text()
+        self.wallet_balance_updated.emit(new_wallet_bal)
+        self._show_success_receipt(res, from_wallet=True)
+
+    # =========================================================================
     # Payment Flow (Create Order -> Poll Status -> Receipt)
     # =========================================================================
 
@@ -850,7 +1059,9 @@ class SmsRechargeDialog(QDialog):
             return
 
         self.lbl_api_error.setVisible(False)
+        self.wallet_deficit_frame.setVisible(False)
         self.btn_pay.setEnabled(False)
+        self.btn_pay_wallet.setEnabled(False)
         self.btn_pay.setText("در حال اتصال به درگاه زیبال...")
 
         self._create_worker = CreateRechargeOrderWorker(sms_count=self.current_count)
@@ -858,9 +1069,10 @@ class SmsRechargeDialog(QDialog):
         self._create_worker.start()
 
     def _on_order_created(self, res: dict):
-        self.btn_pay.setText("پرداخت آنلاین با زیبال")
+        self.btn_pay.setText("💳 پرداخت مستقیم از درگاه زیبال")
         if not res.get("success"):
             self.btn_pay.setEnabled(self.is_valid)
+            self.btn_pay_wallet.setEnabled(self.is_valid)
             detail = str(res.get("detail") or "خطا در ایجاد سفارش پرداخت.")
             self.lbl_api_error.setText(detail)
             self.lbl_api_error.setVisible(True)
@@ -946,22 +1158,38 @@ class SmsRechargeDialog(QDialog):
 
         self.lbl_wait_status.setText("پرداخت هنوز تایید نشده است — در حال انتظار...")
 
-    def _show_success_receipt(self, data: dict):
+    def _show_success_receipt(self, data: dict, *, from_wallet: bool = False):
         self._poll_timer.stop()
         self.wait_progress.setVisible(False)
 
-        ref_id = str(data.get("ref_id") or "-")
-        track_id = str(data.get("track_id") or self._current_order.get("track_id") or "-")
+        ref_id = str(data.get("ref_id") or ("WALLET" if from_wallet else "-"))
+        track_id = str(data.get("track_id") or data.get("tx_id") or self._current_order.get("track_id") or "-")
         sms_count = int(data.get("sms_count") or self._current_order.get("sms_count") or self.current_count)
         amount_toman = int(data.get("amount_toman") or self._current_order.get("amount_toman") or (sms_count * self.UNIT_PRICE_TOMAN))
-        new_balance = int(data.get("new_balance") if data.get("new_balance") is not None else (self.current_balance + sms_count))
-        paid_at = str(data.get("paid_at_shamsi") or "-")
+        new_balance = int(
+            data.get("new_sms_balance")
+            if data.get("new_sms_balance") is not None
+            else (
+                data.get("new_balance")
+                if data.get("new_balance") is not None
+                else (self.current_balance + sms_count)
+            )
+        )
+        paid_at = str(data.get("paid_at_shamsi") or "همین لحظه")
 
-        self.lbl_rc_ref_id.setText(ref_id)
+        self.lbl_rc_ref_id.setText("کیف پول (پرداخت آنی)" if from_wallet else ref_id)
         self.lbl_rc_track_id.setText(track_id)
         self.lbl_rc_sms_count.setText(f"{_to_persian_num(sms_count)} پیامک")
         self.lbl_rc_amount.setText(f"{_to_persian_num(amount_toman)} تومان")
         self.lbl_rc_new_balance.setText(f"{_to_persian_num(new_balance)} پیامک")
+        if from_wallet and data.get("new_wallet_balance") is not None:
+            new_w_bal = int(data.get("new_wallet_balance"))
+            self.lbl_rc_wallet_balance.setText(f"{_to_persian_num(new_w_bal)} تومان")
+            self.lbl_rc_wallet_row_key.setVisible(True)
+            self.lbl_rc_wallet_balance.setVisible(True)
+        else:
+            self.lbl_rc_wallet_row_key.setVisible(False)
+            self.lbl_rc_wallet_balance.setVisible(False)
         self.lbl_rc_date.setText(paid_at)
 
         self.current_balance = new_balance
@@ -970,11 +1198,13 @@ class SmsRechargeDialog(QDialog):
         if not self._has_emitted_recharge:
             self._has_emitted_recharge = True
             self.recharged_signal.emit(new_balance)
+            self.recharge_completed.emit(new_balance)
 
     def _on_cancel_waiting(self):
         self._poll_timer.stop()
         self.btn_pay.setEnabled(self.is_valid)
-        self.btn_pay.setText("پرداخت آنلاین با زیبال")
+        self.btn_pay_wallet.setEnabled(self.is_valid)
+        self.btn_pay.setText("💳 پرداخت مستقیم از درگاه زیبال")
         self.stack.setCurrentIndex(0)
 
     # =========================================================================
@@ -1031,6 +1261,17 @@ class SmsRechargeDialog(QDialog):
         self.lbl_balance_preview.setStyleSheet(
             f"font-size: 12px; font-weight: bold; color: {e_fg}; background: transparent; border: none;"
         )
+        self.lbl_wallet_pill.setStyleSheet(f"""
+            QLabel {{
+                background-color: {a_bg};
+                color: {a_fg};
+                border: 1px solid {a_bd};
+                border-radius: 10px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: bold;
+            }}
+        """)
 
         # Main selector card
         self.selector_card.setStyleSheet(f"""
@@ -1132,16 +1373,66 @@ class SmsRechargeDialog(QDialog):
             }}
         """)
 
-        # Primary pay button
+        # Inline wallet deficit notice + quick top-up button
+        self.wallet_deficit_frame.setStyleSheet(f"""
+            QFrame#smsWalletDeficitFrame {{
+                background-color: {r_bg};
+                border: 1px solid {r_bd};
+                border-radius: 9px;
+            }}
+        """)
+        self.lbl_wallet_deficit.setStyleSheet(
+            f"font-size: 12px; font-weight: bold; color: {r_fg}; background: transparent; border: none;"
+        )
+        self.btn_topup_wallet.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {e_bg};
+                color: {e_fg};
+                border: 1px solid {e_bd};
+                border-radius: 7px;
+                padding: 0 12px;
+                font-size: 11px;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: #059669;
+                color: #FFFFFF;
+                border-color: #059669;
+            }}
+        """)
+
+        # Side-by-side payment buttons
+        self.btn_pay_wallet.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {a_bg};
+                color: {a_fg};
+                border: 1.5px solid {a_bd};
+                border-radius: 10px;
+                font-size: 13px;
+                font-weight: bold;
+                padding: 0 12px;
+            }}
+            QPushButton:hover {{
+                background-color: {a_bd};
+                color: #FFFFFF;
+            }}
+            QPushButton:disabled {{
+                background-color: {pal.btn_sec_bg};
+                color: {pal.text_muted};
+                border: 1px solid {pal.border_light};
+            }}
+        """)
+
+        # Primary Zibal pay button
         self.btn_pay.setStyleSheet(f"""
             QPushButton {{
                 background-color: #059669;
                 color: #FFFFFF;
                 border: none;
                 border-radius: 10px;
-                font-size: 14px;
+                font-size: 13px;
                 font-weight: bold;
-                padding: 0 20px;
+                padding: 0 12px;
             }}
             QPushButton:hover {{
                 background-color: #047857;
@@ -1429,7 +1720,7 @@ class SmsRechargeDialog(QDialog):
             ThemeManager.theme_changed.disconnect(self._on_theme_changed)
         except Exception:
             pass
-        for worker in (self._create_worker, self._poll_worker):
+        for worker in (self._create_worker, self._poll_worker, self._wallet_fetch_worker, self._wallet_pay_worker):
             if worker is not None and worker.isRunning():
                 worker.wait(1500)
 
