@@ -237,6 +237,10 @@ def check_and_migrate_db():
             ))
             conn.commit()
 
+    # Idempotently create unified local SMS log table (used for history & duplicate detection)
+    from nemov.models.database_models import SmsLog
+    SmsLog.__table__.create(bind=engine, checkfirst=True)
+
 
 
 

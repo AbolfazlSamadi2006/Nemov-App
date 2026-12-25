@@ -5,12 +5,14 @@ import secrets
 import urllib.request
 import urllib.error
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple, Any
+
+import jdatetime
 
 import config
 from nemov.auth.authentication import CurrentUser
-from nemov.utils.jalali_date import get_today_shamsi
+from nemov.utils.jalali_date import get_today_shamsi, normalize_digits as _normalize_jalali_digits
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,31 @@ DEFAULT_SMS_TEMPLATES = {
     }
 }
 
+DUPLICATE_WINDOW_HOURS: Dict[str, int] = {
+    "tuition": 168,  # 7 days for tuition reminder
+}
+DEFAULT_DUPLICATE_WINDOW_HOURS: int = 24
+
+SMS_TYPE_LABELS_FA: Dict[str, str] = {
+    "tuition": "یادآوری شهریه",
+    "expiration_reminder": "یادآوری شهریه",
+    "birthday": "تبریک تولد",
+    "welcome": "خوش‌آمدگویی",
+    "registration": "خوش‌آمدگویی",
+    "holiday": "تعطیلی / مناسبت",
+    "hours": "تغییر ساعات کاری",
+    "plan_assigned": "برنامه تمرینی",
+    "custom": "پیام آزاد",
+    "otp": "رمز یکبار مصرف",
+}
+
+_MESSAGE_TYPE_ALIASES: Dict[str, str] = {
+    "expiration_reminder": "tuition",
+    "registration": "welcome",
+}
+
+_SUCCESS_SMS_STATUSES = ("sent", "delivered", "ok", "success")
+
 
 class SmsService:
     """
@@ -82,6 +109,97 @@ class SmsService:
     SMS_UNIT_PRICE_TOMAN = 300
     WALLET_MIN_TOPUP_TOMAN = 10_000
     WALLET_MAX_TOPUP_TOMAN = 1_000_000
+    DUPLICATE_WINDOW_HOURS = DUPLICATE_WINDOW_HOURS
+    DEFAULT_DUPLICATE_WINDOW_HOURS = DEFAULT_DUPLICATE_WINDOW_HOURS
+    SMS_TYPE_LABELS_FA = SMS_TYPE_LABELS_FA
+
+    @classmethod
+    def canonicalize_message_type(cls, message_type: str) -> str:
+        raw = str(message_type or "custom").strip().lower() or "custom"
+        return _MESSAGE_TYPE_ALIASES.get(raw, raw)
+
+    @classmethod
+    def get_duplicate_window_hours(cls, message_type: str) -> int:
+        canon = cls.canonicalize_message_type(message_type)
+        return int(cls.DUPLICATE_WINDOW_HOURS.get(canon, cls.DEFAULT_DUPLICATE_WINDOW_HOURS))
+
+    @classmethod
+    def get_message_type_label_fa(cls, message_type: str) -> str:
+        raw = str(message_type or "custom").strip().lower() or "custom"
+        if raw in cls.SMS_TYPE_LABELS_FA:
+            return cls.SMS_TYPE_LABELS_FA[raw]
+        canon = _MESSAGE_TYPE_ALIASES.get(raw, raw)
+        return cls.SMS_TYPE_LABELS_FA.get(canon, raw or "پیام آزاد")
+
+    @staticmethod
+    def _to_utc_naive(dt: Optional[datetime]) -> datetime:
+        if dt is None:
+            return datetime.now(timezone.utc).replace(tzinfo=None)
+        if dt.tzinfo is not None:
+            return dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
+
+    @classmethod
+    def _format_sent_shamsi_parts(
+        cls,
+        dt: Optional[datetime],
+        raw_shamsi: Optional[str] = None,
+    ) -> Tuple[str, str, str]:
+        """Returns (display 'YYYY/MM/DD - HH:MM', date 'YYYY/MM/DD', time 'HH:MM')."""
+        if raw_shamsi:
+            cleaned = _normalize_jalali_digits(raw_shamsi).replace("|", " ").strip()
+            parts = [p.strip() for p in cleaned.split() if p.strip() and p.strip() not in ("-", "/")]
+            if parts and ("/" in parts[0] or "-" in parts[0]):
+                d_part = parts[0].replace("-", "/")
+                t_token = next((p for p in parts[1:] if ":" in p), "")
+                t_part = t_token[:5] if t_token else ""
+                if t_part:
+                    return f"{d_part} - {t_part}", d_part, t_part
+        if dt is not None:
+            try:
+                utc_dt = cls._to_utc_naive(dt)
+                iran_dt = utc_dt + timedelta(hours=3, minutes=30)
+                j_dt = jdatetime.datetime.fromgregorian(datetime=iran_dt)
+                d_part = j_dt.strftime("%Y/%m/%d")
+                t_part = j_dt.strftime("%H:%M")
+                return f"{d_part} - {t_part}", d_part, t_part
+            except Exception:
+                pass
+        if raw_shamsi:
+            val = _normalize_jalali_digits(raw_shamsi).strip()
+            return val, val, ""
+        return "-", "-", ""
+
+    @classmethod
+    def _parse_cloud_shamsi_to_utc_naive(cls, raw_shamsi: str, iso_fallback: str = "") -> datetime:
+        """Parses cloud Shamsi timestamp (Iran time UTC+3:30) into naive UTC datetime."""
+        if raw_shamsi:
+            try:
+                cleaned = _normalize_jalali_digits(raw_shamsi).replace("|", " ").strip()
+                tokens = [t.strip() for t in cleaned.split() if t.strip() and t.strip() not in ("-", "/")]
+                if tokens:
+                    d_nums = [int(x) for x in tokens[0].replace("-", "/").split("/") if x.isdigit()]
+                    if len(d_nums) == 3:
+                        hour, minute, second = 0, 0, 0
+                        t_token = next((t for t in tokens[1:] if ":" in t), "")
+                        if t_token:
+                            t_nums = [int(x) for x in t_token.split(":") if x.isdigit()]
+                            if len(t_nums) >= 2:
+                                hour, minute = t_nums[0], t_nums[1]
+                            if len(t_nums) >= 3:
+                                second = t_nums[2]
+                        j_dt = jdatetime.datetime(d_nums[0], d_nums[1], d_nums[2], hour, minute, second)
+                        g_iran = j_dt.togregorian()
+                        return g_iran - timedelta(hours=3, minutes=30)
+            except Exception:
+                pass
+        if iso_fallback:
+            try:
+                parsed = datetime.fromisoformat(str(iso_fallback).replace("Z", "+00:00"))
+                return cls._to_utc_naive(parsed)
+            except Exception:
+                pass
+        return datetime.now(timezone.utc).replace(tzinfo=None)
 
     @classmethod
     def _get_base_url(cls) -> str:
@@ -486,7 +604,8 @@ class SmsService:
         member_name: str = "",
         message_type: str = "custom",
         trainer_phone: str = None,
-        trainer_name: str = None
+        trainer_name: str = None,
+        member_id: Optional[int] = None,
     ) -> Tuple[bool, str, int]:
         """
         Sends an SMS through the Runflare Cloud API Gateway.
@@ -523,7 +642,18 @@ class SmsService:
             with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 rem = data.get("remaining", 0)
-                return True, data.get("message", "پیامک با موفقیت ارسال شد."), rem
+                ok_msg = data.get("message", "پیامک با موفقیت ارسال شد.")
+                cls.record_local_sms_log(
+                    recipient_phone=clean_recipient,
+                    recipient_name=member_name,
+                    member_id=member_id,
+                    message_type=message_type,
+                    message_body=message_text,
+                    status="sent",
+                    credits_used=1,
+                    source="local",
+                )
+                return True, ok_msg, rem
         except urllib.error.HTTPError as e:
             try:
                 err_data = json.loads(e.read().decode("utf-8"))
@@ -535,6 +665,286 @@ class SmsService:
         except Exception as e:
             logger.error(f"Error sending SMS via gateway: {e}")
             return False, f"خطای ارتباط با سرور ابری: {str(e)}", 0
+
+    @classmethod
+    def record_local_sms_log(
+        cls,
+        recipient_phone: str,
+        recipient_name: str = "",
+        member_id: Optional[int] = None,
+        message_type: str = "custom",
+        message_body: str = "",
+        status: str = "sent",
+        credits_used: int = 1,
+        sent_at: Optional[datetime] = None,
+        remote_id: Optional[str] = None,
+        source: str = "local",
+    ) -> Optional[int]:
+        """Persists a single SMS send record into the unified local `sms_logs` table."""
+        norm_phone = cls.normalize_phone_number(recipient_phone)
+        if not norm_phone:
+            return None
+        canon_type = cls.canonicalize_message_type(message_type)
+        sent_dt = cls._to_utc_naive(sent_at)
+        display_shamsi, _, _ = cls._format_sent_shamsi_parts(sent_dt)
+        clean_remote = str(remote_id).strip() if remote_id not in (None, "") else None
+        try:
+            from nemov.database.connection import SessionLocal, engine
+            from nemov.models.database_models import SmsLog
+
+            SmsLog.__table__.create(bind=engine, checkfirst=True)
+            with SessionLocal() as session:
+                if clean_remote:
+                    existing = session.query(SmsLog).filter(SmsLog.remote_id == clean_remote).first()
+                    if existing:
+                        return int(existing.id)
+                row = SmsLog(
+                    remote_id=clean_remote,
+                    recipient_phone=norm_phone,
+                    recipient_name=str(recipient_name or "").strip() or None,
+                    member_id=int(member_id) if member_id not in (None, "") else None,
+                    message_type=canon_type,
+                    message_body=str(message_body or ""),
+                    status=str(status or "sent").strip().lower() or "sent",
+                    credits_used=max(0, int(credits_used if credits_used is not None else 1)),
+                    sent_at=sent_dt,
+                    sent_at_shamsi=display_shamsi,
+                    source=str(source or "local").strip().lower() or "local",
+                )
+                session.add(row)
+                session.commit()
+                return int(row.id)
+        except Exception as exc:
+            logger.warning(f"Failed to record local sms_logs entry: {exc}")
+            return None
+
+    @classmethod
+    def sync_cloud_history_to_local(cls, trainer_phone: str = None) -> int:
+        """Pulls cloud SMS history and merges new rows into local `sms_logs` without duplicates."""
+        try:
+            cloud_logs = cls.get_history(trainer_phone=trainer_phone) or []
+        except Exception as exc:
+            logger.warning(f"Cloud SMS history fetch skipped: {exc}")
+            return 0
+        if not cloud_logs:
+            return 0
+
+        inserted = 0
+        try:
+            from nemov.database.connection import SessionLocal, engine
+            from nemov.models.database_models import SmsLog
+
+            SmsLog.__table__.create(bind=engine, checkfirst=True)
+            with SessionLocal() as session:
+                for item in cloud_logs:
+                    if not isinstance(item, dict):
+                        continue
+                    remote_id_raw = item.get("id")
+                    remote_id = str(remote_id_raw).strip() if remote_id_raw not in (None, "") else None
+                    if remote_id:
+                        if session.query(SmsLog).filter(SmsLog.remote_id == remote_id).first():
+                            continue
+
+                    norm_phone = cls.normalize_phone_number(
+                        item.get("recipient") or item.get("recipient_phone") or ""
+                    )
+                    if not norm_phone:
+                        continue
+                    canon_type = cls.canonicalize_message_type(
+                        item.get("type") or item.get("message_type") or "custom"
+                    )
+                    raw_shamsi = str(item.get("date_shamsi") or item.get("sent_at_shamsi") or "").strip()
+                    iso_fb = str(item.get("sent_at") or "").strip()
+                    sent_dt = cls._parse_cloud_shamsi_to_utc_naive(raw_shamsi, iso_fallback=iso_fb)
+                    display_shamsi, _, _ = cls._format_sent_shamsi_parts(sent_dt, raw_shamsi=raw_shamsi)
+
+                    # Match existing local log sent within ±15 min to same phone & topic so we don't duplicate
+                    win_start = sent_dt - timedelta(minutes=15)
+                    win_end = sent_dt + timedelta(minutes=15)
+                    local_match = (
+                        session.query(SmsLog)
+                        .filter(
+                            SmsLog.recipient_phone == norm_phone,
+                            SmsLog.message_type == canon_type,
+                            SmsLog.source == "local",
+                            SmsLog.remote_id.is_(None),
+                            SmsLog.sent_at >= win_start,
+                            SmsLog.sent_at <= win_end,
+                        )
+                        .order_by(SmsLog.sent_at.desc(), SmsLog.id.desc())
+                        .first()
+                    )
+                    if local_match:
+                        if remote_id:
+                            local_match.remote_id = remote_id
+                        if not local_match.message_body and item.get("detail"):
+                            local_match.message_body = str(item.get("detail") or "")
+                        continue
+
+                    row = SmsLog(
+                        remote_id=remote_id,
+                        recipient_phone=norm_phone,
+                        recipient_name=str(item.get("member_name") or item.get("recipient_name") or "").strip() or None,
+                        member_id=None,
+                        message_type=canon_type,
+                        message_body=str(item.get("message_body") or item.get("detail") or ""),
+                        status=str(item.get("status") or "sent").strip().lower() or "sent",
+                        credits_used=1,
+                        sent_at=sent_dt,
+                        sent_at_shamsi=display_shamsi,
+                        source="cloud",
+                    )
+                    session.add(row)
+                    inserted += 1
+                session.commit()
+        except Exception as exc:
+            logger.warning(f"Failed syncing cloud SMS history to local DB: {exc}")
+        return inserted
+
+    @classmethod
+    def get_unified_history(
+        cls,
+        limit: int = 200,
+        sync_cloud: bool = True,
+        trainer_phone: str = None,
+    ) -> List[Dict[str, Any]]:
+        """Returns unified SMS history newest-first from local `sms_logs` (optionally syncing cloud first)."""
+        if sync_cloud:
+            try:
+                cls.sync_cloud_history_to_local(trainer_phone=trainer_phone)
+            except Exception as exc:
+                logger.warning(f"Ignoring cloud sync error in get_unified_history: {exc}")
+
+        safe_limit = max(1, min(1000, int(limit or 200)))
+        results: List[Dict[str, Any]] = []
+        try:
+            from nemov.database.connection import SessionLocal, engine
+            from nemov.models.database_models import SmsLog
+
+            SmsLog.__table__.create(bind=engine, checkfirst=True)
+            with SessionLocal() as session:
+                rows = (
+                    session.query(SmsLog)
+                    .order_by(SmsLog.sent_at.desc(), SmsLog.id.desc())
+                    .limit(safe_limit)
+                    .all()
+                )
+                for r in rows:
+                    display, d_part, t_part = cls._format_sent_shamsi_parts(
+                        r.sent_at, raw_shamsi=r.sent_at_shamsi
+                    )
+                    type_label = cls.get_message_type_label_fa(r.message_type)
+                    results.append({
+                        "id": r.remote_id or f"local_{r.id}",
+                        "local_id": int(r.id),
+                        "remote_id": r.remote_id,
+                        "date_shamsi": display,
+                        "sent_at": r.sent_at.isoformat() if r.sent_at else "",
+                        "sent_at_shamsi": d_part,
+                        "sent_at_time": t_part,
+                        "sent_at_display": display,
+                        "recipient": r.recipient_phone,
+                        "recipient_phone": r.recipient_phone,
+                        "member_name": r.recipient_name or "",
+                        "recipient_name": r.recipient_name or "",
+                        "member_id": r.member_id,
+                        "type": r.message_type,
+                        "message_type": r.message_type,
+                        "message_type_fa": type_label,
+                        "message_body": r.message_body or "",
+                        "detail": r.message_body or type_label,
+                        "status": r.status or "sent",
+                        "credits_used": int(r.credits_used if r.credits_used is not None else 1),
+                        "source": r.source or "local",
+                    })
+        except Exception as exc:
+            logger.warning(f"Failed querying unified SMS history: {exc}")
+        return results
+
+    @classmethod
+    def find_recent_duplicate_recipients(
+        cls,
+        recipients: List[Dict[str, Any]],
+        message_type: str,
+        now: Optional[datetime] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Checks local `sms_logs` for successful sends to any recipient in `recipients`
+        with the EXACT SAME canonical `message_type` within its duplicate guard window
+        (7 days for `tuition`, 24 hours for all other topics).
+        """
+        if not recipients:
+            return []
+        canon_type = cls.canonicalize_message_type(message_type)
+        window_hours = cls.get_duplicate_window_hours(canon_type)
+        now_utc = cls._to_utc_naive(now)
+        cutoff = now_utc - timedelta(hours=window_hours)
+
+        ordered_phones: List[str] = []
+        rec_by_phone: Dict[str, Dict[str, Any]] = {}
+        for rec in recipients:
+            if not isinstance(rec, dict):
+                continue
+            raw_phone = rec.get("phone") or rec.get("recipient") or rec.get("recipient_phone") or ""
+            norm_p = cls.normalize_phone_number(raw_phone)
+            if not norm_p or norm_p in rec_by_phone:
+                continue
+            ordered_phones.append(norm_p)
+            rec_by_phone[norm_p] = rec
+
+        if not ordered_phones:
+            return []
+
+        latest_by_phone: Dict[str, Any] = {}
+        try:
+            from nemov.database.connection import SessionLocal, engine
+            from nemov.models.database_models import SmsLog
+
+            SmsLog.__table__.create(bind=engine, checkfirst=True)
+            with SessionLocal() as session:
+                rows = (
+                    session.query(SmsLog)
+                    .filter(
+                        SmsLog.recipient_phone.in_(ordered_phones),
+                        SmsLog.message_type == canon_type,
+                        SmsLog.status.in_(_SUCCESS_SMS_STATUSES),
+                        SmsLog.sent_at >= cutoff,
+                    )
+                    .order_by(SmsLog.sent_at.desc(), SmsLog.id.desc())
+                    .all()
+                )
+                for r in rows:
+                    if r.recipient_phone not in latest_by_phone:
+                        latest_by_phone[r.recipient_phone] = r
+        except Exception as exc:
+            logger.warning(f"Failed checking duplicate SMS recipients: {exc}")
+            return []
+
+        type_label = cls.get_message_type_label_fa(canon_type)
+        duplicates: List[Dict[str, Any]] = []
+        for norm_p in ordered_phones:
+            row = latest_by_phone.get(norm_p)
+            if row is None:
+                continue
+            rec = rec_by_phone[norm_p]
+            display, d_part, t_part = cls._format_sent_shamsi_parts(
+                row.sent_at, raw_shamsi=row.sent_at_shamsi
+            )
+            duplicates.append({
+                "name": str(rec.get("name") or rec.get("full_name") or row.recipient_name or "").strip(),
+                "phone": str(rec.get("phone") or row.recipient_phone).strip(),
+                "normalized_phone": norm_p,
+                "member_id": rec.get("member_id") if rec.get("member_id") is not None else row.member_id,
+                "message_type": canon_type,
+                "message_type_fa": type_label,
+                "last_sent_at": row.sent_at.isoformat() if row.sent_at else "",
+                "last_sent_display": display,
+                "last_sent_shamsi": d_part,
+                "last_sent_time": t_part,
+                "window_hours": window_hours,
+                "message_body": row.message_body or "",
+            })
+        return duplicates
 
     @classmethod
     def get_history(cls, trainer_phone: str = None) -> List[Dict[str, Any]]:

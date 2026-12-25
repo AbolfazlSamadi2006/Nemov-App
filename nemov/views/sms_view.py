@@ -6,10 +6,11 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
     QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
     QMessageBox, QTabWidget, QRadioButton, QButtonGroup, QCheckBox, QAbstractItemView,
-    QProgressBar, QScrollArea, QDialog, QSizePolicy, QApplication, QCompleter, QMenu
+    QProgressBar, QScrollArea, QDialog, QSizePolicy, QApplication, QCompleter, QMenu,
+    QStyledItemDelegate, QStyle
 )
 from PyQt6.QtCore import (
-    Qt, pyqtSignal, QThread, QTimer, QPoint, QSize, QPropertyAnimation, QEasingCurve
+    Qt, pyqtSignal, QThread, QTimer, QPoint, QRectF, QSize, QPropertyAnimation, QVariantAnimation, QEasingCurve
 )
 from PyQt6.QtGui import QColor, QBrush, QFont, QCursor, QIcon, QPainter, QPen, QPixmap
 
@@ -18,7 +19,7 @@ from nemov.services.sms_service import SmsService, DEFAULT_SMS_TEMPLATES
 from nemov.services.member_service import MemberService
 from nemov.database.connection import SessionLocal
 from nemov.models.database_models import Member, SystemSetting
-from nemov.utils.jalali_date import get_today_shamsi
+from nemov.utils.jalali_date import get_today_shamsi, is_membership_active
 from nemov.utils.theme_manager import ThemeManager
 
 
@@ -112,12 +113,137 @@ class WalletBalanceThread(QThread):
         self.finished_signal.emit(res)
 
 
+class _SmsStatusBadgeDelegate(QStyledItemDelegate):
+    """Paints crisp theme-aware rounded status pills (bypasses QSS item foreground override)."""
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        # Draw row background / selection state matching table QSS
+        pal = ThemeManager.get_current_palette()
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor(pal.table_item_selected))
+
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        code = str(index.data(Qt.ItemDataRole.UserRole) or "").strip().lower()
+
+        if code in ("active", "sent", "ok"):
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("emerald", pal)
+        elif code in ("expired", "failed", "error"):
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("rose", pal)
+        elif code in ("simulated", "sandbox"):
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("blue", pal)
+        else:  # archived / muted
+            bg = "#1E293B" if pal.is_dark else "#F1F5F9"
+            fg = "#94A3B8" if pal.is_dark else "#475569"
+            bd = "#475569" if pal.is_dark else "#CBD5E1"
+
+        font = painter.font()
+        font.setPointSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+
+        fm = painter.fontMetrics()
+        pill_w = min(option.rect.width() - 12, max(64, fm.horizontalAdvance(text) + 20))
+        pill_h = min(option.rect.height() - 10, 24)
+        rx = option.rect.x() + (option.rect.width() - pill_w) / 2.0
+        ry = option.rect.y() + (option.rect.height() - pill_h) / 2.0
+        rect = QRectF(rx, ry, pill_w, pill_h)
+
+        painter.setBrush(QColor(bg))
+        painter.setPen(QPen(QColor(bd), 1))
+        painter.drawRoundedRect(rect, 11, 11)
+
+        painter.setPen(QColor(fg))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+
+class _SmoothScrollTableWidget(QTableWidget):
+    """QTableWidget with pixel-level smooth animated vertical wheel scrolling."""
+
+    SCROLL_ANIM_MS = 140
+    WHEEL_STEP_PX = 60
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._target_scroll = 0
+        self._scroll_anim = QVariantAnimation(self)
+        self._scroll_anim.setDuration(self.SCROLL_ANIM_MS)
+        self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll_anim.valueChanged.connect(self._on_scroll_anim_value)
+
+    def _on_scroll_anim_value(self, value):
+        try:
+            sb = self.verticalScrollBar()
+            if sb is not None:
+                sb.setValue(int(round(value)))
+        except RuntimeError:
+            pass
+
+    def stop_smooth_scroll(self):
+        try:
+            if self._scroll_anim.state() == QVariantAnimation.State.Running:
+                self._scroll_anim.stop()
+        except RuntimeError:
+            pass
+
+    def wheelEvent(self, event):
+        try:
+            sb = self.verticalScrollBar()
+            if sb is None or sb.maximum() <= sb.minimum():
+                super().wheelEvent(event)
+                return
+
+            pixel_y = event.pixelDelta().y()
+            angle_y = event.angleDelta().y()
+            if pixel_y == 0 and angle_y == 0:
+                super().wheelEvent(event)
+                return
+
+            if pixel_y != 0:
+                delta_px = -pixel_y
+            else:
+                delta_px = int(round((-angle_y / 120.0) * self.WHEEL_STEP_PX))
+
+            current = sb.value()
+            base = self._target_scroll if self._scroll_anim.state() == QVariantAnimation.State.Running else current
+            target = max(sb.minimum(), min(sb.maximum(), base + delta_px))
+            self._target_scroll = target
+
+            self._scroll_anim.stop()
+            self._scroll_anim.setStartValue(current)
+            self._scroll_anim.setEndValue(target)
+            self._scroll_anim.start()
+            event.accept()
+        except RuntimeError:
+            event.ignore()
+
+    def hideEvent(self, event):
+        self.stop_smooth_scroll()
+        super().hideEvent(event)
+
+
 class SmsHistoryThread(QThread):
     finished_signal = pyqtSignal(list)
 
+    def __init__(self, limit: int = 200, sync_cloud: bool = True):
+        super().__init__()
+        self.limit = limit
+        self.sync_cloud = sync_cloud
+
     def run(self):
-        logs = SmsService.get_history()
-        self.finished_signal.emit(logs)
+        try:
+            if hasattr(SmsService, "get_unified_history"):
+                logs = SmsService.get_unified_history(limit=self.limit, sync_cloud=self.sync_cloud)
+            else:
+                logs = SmsService.get_history()
+        except Exception:
+            logs = []
+        self.finished_signal.emit(logs or [])
 
 
 class SmsSendBatchThread(QThread):
@@ -156,7 +282,8 @@ class SmsSendBatchThread(QThread):
                 parameters=params,
                 message_text=msg_body,
                 member_name=p_name,
-                message_type=self.message_type
+                message_type=self.message_type,
+                member_id=rec.get("member_id"),
             )
             rem_balance = rem
             if ok:
@@ -304,7 +431,7 @@ class RechargeInfoDialog(QDialog):
         contact_card.setStyleSheet(f"""
             QFrame#contactCard {{
                 background-color: {pal.bg_surface};
-                border: 1px dashed {i_bd};
+                border: 1px solid {i_bd};
                 border-radius: 8px;
             }}
         """)
@@ -382,6 +509,7 @@ class SmsView(QWidget):
         self._all_members = []
         self._selected_member_ids = set()
         self._chip_buttons = []
+        self._syncing_member_filter = False
 
         self.init_ui()
         self._apply_theme_style()
@@ -394,7 +522,22 @@ class SmsView(QWidget):
         self.load_auto_settings()
 
     def _on_theme_changed(self, _theme_key: str):
-        self._apply_theme_style()
+        try:
+            self._apply_theme_style()
+            self._refresh_member_status_colors()
+        except RuntimeError:
+            pass
+
+    def closeEvent(self, event):
+        try:
+            ThemeManager.theme_changed.disconnect(self._on_theme_changed)
+        except (RuntimeError, TypeError):
+            pass
+        for tbl_attr in ("table_members", "table_history"):
+            tbl = getattr(self, tbl_attr, None)
+            if tbl is not None and hasattr(tbl, "stop_smooth_scroll"):
+                tbl.stop_smooth_scroll()
+        super().closeEvent(event)
 
     def _apply_balance_card_style(self, pal=None):
         if pal is None:
@@ -602,6 +745,31 @@ class SmsView(QWidget):
                     padding: 1px 8px;
                 }}
             """)
+        if hasattr(self, "combo_member_filter"):
+            self.combo_member_filter.setStyleSheet(f"""
+                QComboBox {{
+                    background-color: {pal.input_bg};
+                    border: 1px solid {pal.input_border};
+                    border-radius: 6px;
+                    color: {pal.text_primary};
+                    padding: 4px 10px;
+                    font-size: 12px;
+                    font-weight: bold;
+                    min-width: 138px;
+                    min-height: 28px;
+                }}
+                QComboBox:hover {{
+                    border-color: {pal.input_focus_border};
+                }}
+                QComboBox QAbstractItemView {{
+                    background-color: {pal.bg_card};
+                    color: {pal.text_primary};
+                    border: 1px solid {pal.border_light};
+                    selection-background-color: {pal.primary};
+                    selection-color: {pal.text_on_primary};
+                    outline: none;
+                }}
+            """)
         if hasattr(self, "btn_deselect_all"):
             r_bg, r_fg, r_bd, r_hv = ThemeManager.get_tone_colors("rose", pal)
             self.btn_deselect_all.setStyleSheet(f"""
@@ -610,7 +778,7 @@ class SmsView(QWidget):
                     color: {r_fg};
                     border: 1px solid {r_bd};
                     border-radius: 6px;
-                    padding: 4px 12px;
+                    padding: 5px 14px;
                     font-size: 11px;
                     font-weight: bold;
                 }}
@@ -700,7 +868,7 @@ class SmsView(QWidget):
         tpl_box_qss = f"""
             QFrame {{
                 background-color: {pal.bg_surface};
-                border: 1px dashed {pal.border_light};
+                border: 1px solid {pal.border_light};
                 border-radius: 6px;
             }}
         """
@@ -1172,40 +1340,51 @@ class SmsView(QWidget):
         self.lbl_selection_summary.setVisible(False)
         recip_head.addWidget(self.lbl_selection_summary)
 
-        # Filter buttons
-        self.rb_all = QRadioButton("تمام ورزشکاران")
-        self.rb_active = QRadioButton("فقط فعال")
-        self.rb_custom = QRadioButton("انتخابی")
+        # Filter dropdown replacing visible radio buttons
+        self.combo_member_filter = QComboBox()
+        self.combo_member_filter.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.combo_member_filter.addItem("تمام ورزشکاران", "all")
+        self.combo_member_filter.addItem("فقط فعال", "active")
+        self.combo_member_filter.addItem("فقط منقضی", "expired")
+        self.combo_member_filter.addItem("انتخاب دستی", "custom")
+        self.combo_member_filter.currentIndexChanged.connect(self.on_member_filter_changed)
+
+        # Hidden synced proxy radio buttons for backward compatibility with existing tests
+        self._proxy_radio_host = QWidget(self)
+        self._proxy_radio_host.setVisible(False)
+        self.rb_all = QRadioButton("تمام ورزشکاران", self._proxy_radio_host)
+        self.rb_active = QRadioButton("فقط فعال", self._proxy_radio_host)
+        self.rb_expired = QRadioButton("فقط منقضی", self._proxy_radio_host)
+        self.rb_custom = QRadioButton("انتخاب دستی", self._proxy_radio_host)
         self.rb_all.setChecked(True)
-        self.rb_all.toggled.connect(self.filter_members_selection)
-        self.rb_active.toggled.connect(self.filter_members_selection)
-        self.rb_custom.toggled.connect(self.filter_members_selection)
+        for rb in (self.rb_all, self.rb_active, self.rb_expired, self.rb_custom):
+            rb.setVisible(False)
+            rb.toggled.connect(self.filter_members_selection)
 
         self.bg_recip = QButtonGroup(self)
         self.bg_recip.addButton(self.rb_all)
         self.bg_recip.addButton(self.rb_active)
+        self.bg_recip.addButton(self.rb_expired)
         self.bg_recip.addButton(self.rb_custom)
 
-        self.btn_deselect_all = QPushButton("🚫  لغو انتخاب همه")
+        self.btn_deselect_all = QPushButton("لغو انتخاب همه")
         self.btn_deselect_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_deselect_all.setToolTip("لغو انتخاب تمام شاگردان جهت انتخاب دستی ۱ یا چند نفر")
         self.btn_deselect_all.clicked.connect(self.deselect_all_members)
 
         recip_head.addStretch()
-        recip_head.addWidget(self.rb_all)
-        recip_head.addWidget(self.rb_active)
-        recip_head.addWidget(self.rb_custom)
+        recip_head.addWidget(self.combo_member_filter)
         recip_head.addWidget(self.btn_deselect_all)
         right_panel.addLayout(recip_head)
 
         # Search Bar
         self.input_search_member = QLineEdit()
-        self.input_search_member.setPlaceholderText("🔍 جستجوی نام یا شماره ورزشکار...")
+        self.input_search_member.setPlaceholderText("🔍 جستجوی نام یا شماره ورزشکار")
         self.input_search_member.textChanged.connect(self.search_members_table)
         right_panel.addWidget(self.input_search_member)
 
-        # Members Selection Table (Expanded height for maximum athlete visibility)
-        self.table_members = QTableWidget()
+        # Members Selection Table (Expanded height + smooth pixel scroll)
+        self.table_members = _SmoothScrollTableWidget()
         self.table_members.setColumnCount(4)
         self.table_members.setHorizontalHeaderLabels(["انتخاب", "نام و نام خانوادگی", "شماره تماس", "وضعیت عضویت"])
         self.table_members.horizontalHeader().setMinimumSectionSize(40)
@@ -1219,6 +1398,8 @@ class SmsView(QWidget):
         self.table_members.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_members.setMinimumHeight(120)
         self.table_members.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self._member_status_delegate = _SmsStatusBadgeDelegate(self.table_members)
+        self.table_members.setItemDelegateForColumn(3, self._member_status_delegate)
         right_panel.addWidget(self.table_members, 1)
 
         layout.addLayout(right_panel, 1)
@@ -1492,7 +1673,7 @@ class SmsView(QWidget):
         h_row.addWidget(self.btn_refresh_history)
         layout.addLayout(h_row)
 
-        self.table_history = QTableWidget()
+        self.table_history = _SmoothScrollTableWidget()
         self.table_history.setColumnCount(6)
         self.table_history.setHorizontalHeaderLabels(["ردیف", "تاریخ و ساعت", "نام ورزشکار", "شماره موبایل", "نوع پیامک", "وضعیت"])
         self.table_history.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -1500,8 +1681,11 @@ class SmsView(QWidget):
         self.table_history.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table_history.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.table_history.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_history.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_history.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.table_history.setColumnWidth(5, 118)
         self.table_history.verticalHeader().setVisible(False)
+        self._history_status_delegate = _SmsStatusBadgeDelegate(self.table_history)
+        self.table_history.setItemDelegateForColumn(5, self._history_status_delegate)
         layout.addWidget(self.table_history, 1)
 
     # =========================================================================
@@ -1794,6 +1978,132 @@ class SmsView(QWidget):
 
         self.lbl_preview_msg.setText(msg)
 
+    def _resolve_member_status(self, m) -> str:
+        """
+        Determines canonical member status: 'archived', 'active', or 'expired'.
+        Uses explicit status and safe Jalali parsing (handles Persian digits and single-digit month/day).
+        """
+        raw_status = str(getattr(m, "status", "") or "").strip().lower()
+        if raw_status == "archived":
+            return "archived"
+        if raw_status == "expired":
+            return "expired"
+
+        exp_shamsi = getattr(m, "membership_expire_shamsi", None)
+        if exp_shamsi and str(exp_shamsi).strip():
+            return "active" if is_membership_active(str(exp_shamsi)) else "expired"
+
+        return "active" if raw_status == "active" else "expired"
+
+    def _status_display_meta(self, status_code: str, pal=None):
+        if pal is None:
+            pal = ThemeManager.get_current_palette()
+        if status_code == "active":
+            return "فعال", ("#34D399" if pal.is_dark else "#059669")
+        if status_code == "archived":
+            return "بایگانی", ("#94A3B8" if pal.is_dark else "#475569")
+        return "منقضی", ("#F87171" if pal.is_dark else "#DC2626")
+
+    def _refresh_member_status_colors(self):
+        if not hasattr(self, "table_members"):
+            return
+        pal = ThemeManager.get_current_palette()
+        for row in range(self.table_members.rowCount()):
+            st_item = self.table_members.item(row, 3)
+            if st_item is not None:
+                code = str(st_item.data(Qt.ItemDataRole.UserRole) or "expired")
+                label, color = self._status_display_meta(code, pal)
+                st_item.setText(label)
+                st_item.setForeground(QBrush(QColor(color)))
+
+    def _get_active_filter_mode(self) -> str:
+        if hasattr(self, "combo_member_filter"):
+            data = self.combo_member_filter.currentData()
+            if data in ("all", "active", "expired", "custom"):
+                return data
+        if hasattr(self, "rb_active") and self.rb_active.isChecked():
+            return "active"
+        if hasattr(self, "rb_expired") and self.rb_expired.isChecked():
+            return "expired"
+        if hasattr(self, "rb_custom") and self.rb_custom.isChecked():
+            return "custom"
+        return "all"
+
+    def _sync_proxy_radios(self, mode: str):
+        mapping = {
+            "all": getattr(self, "rb_all", None),
+            "active": getattr(self, "rb_active", None),
+            "expired": getattr(self, "rb_expired", None),
+            "custom": getattr(self, "rb_custom", None),
+        }
+        target = mapping.get(mode)
+        if target is None or target.isChecked():
+            return
+        for rb in mapping.values():
+            if rb is not None:
+                rb.blockSignals(True)
+        target.setChecked(True)
+        for rb in mapping.values():
+            if rb is not None:
+                rb.blockSignals(False)
+
+    def _set_member_filter_silent(self, mode: str):
+        self._syncing_member_filter = True
+        try:
+            if hasattr(self, "combo_member_filter"):
+                idx = self.combo_member_filter.findData(mode)
+                if idx >= 0 and self.combo_member_filter.currentIndex() != idx:
+                    self.combo_member_filter.blockSignals(True)
+                    self.combo_member_filter.setCurrentIndex(idx)
+                    self.combo_member_filter.blockSignals(False)
+            self._sync_proxy_radios(mode)
+        finally:
+            self._syncing_member_filter = False
+
+    def _apply_member_filter_mode(self, mode: str, uncheck_on_custom: bool = False):
+        if not hasattr(self, "table_members"):
+            return
+        for row in range(self.table_members.rowCount()):
+            cell_w = self.table_members.cellWidget(row, 0)
+            if not cell_w:
+                continue
+            chk = cell_w.findChild(QCheckBox)
+            if not chk:
+                continue
+
+            st_item = self.table_members.item(row, 3)
+            st_code = str(st_item.data(Qt.ItemDataRole.UserRole) or "expired") if st_item else "expired"
+
+            if mode == "all":
+                chk.blockSignals(True)
+                chk.setChecked(True)
+                chk.blockSignals(False)
+            elif mode == "active":
+                chk.blockSignals(True)
+                chk.setChecked(st_code == "active")
+                chk.blockSignals(False)
+            elif mode == "expired":
+                chk.blockSignals(True)
+                chk.setChecked(st_code == "expired")
+                chk.blockSignals(False)
+            elif mode == "custom" and uncheck_on_custom:
+                chk.blockSignals(True)
+                chk.setChecked(False)
+                chk.blockSignals(False)
+
+        self.update_selection_summary()
+
+    def on_member_filter_changed(self, _index: int = -1):
+        if getattr(self, "_syncing_member_filter", False):
+            return
+        mode = self._get_active_filter_mode()
+        self._syncing_member_filter = True
+        try:
+            self._sync_proxy_radios(mode)
+        finally:
+            self._syncing_member_filter = False
+        self._apply_member_filter_mode(mode, uncheck_on_custom=(mode == "custom"))
+
     def load_members(self):
         self._all_members = MemberService.get_all_members() or []
         self.populate_members_table(self._all_members)
@@ -1808,15 +2118,20 @@ class SmsView(QWidget):
             self.table_members.removeCellWidget(r, 0)
         self.table_members.clearContents()
         self.table_members.setRowCount(len(members))
-        today_shamsi = get_today_shamsi()
+        pal = ThemeManager.get_current_palette()
+        mode = self._get_active_filter_mode()
 
         for row, m in enumerate(members):
             chk = QCheckBox()
-            # Select by default if matching current radio filter
-            is_active = (m.membership_expire_shamsi and m.membership_expire_shamsi >= today_shamsi)
-            should_check = True
-            if self.rb_active.isChecked() and not is_active:
+            status_code = self._resolve_member_status(m)
+            if mode == "active":
+                should_check = status_code == "active"
+            elif mode == "expired":
+                should_check = status_code == "expired"
+            elif mode == "custom":
                 should_check = False
+            else:
+                should_check = True
 
             chk.setCursor(Qt.CursorShape.PointingHandCursor)
             chk.setChecked(should_check)
@@ -1833,6 +2148,7 @@ class SmsView(QWidget):
 
             name_item = QTableWidgetItem(m.full_name or "-")
             name_item.setData(Qt.ItemDataRole.UserRole, m.membership_expire_shamsi or "")
+            name_item.setData(Qt.ItemDataRole.UserRole + 1, getattr(m, "id", None))
             name_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
             self.table_members.setItem(row, 1, name_item)
 
@@ -1841,59 +2157,42 @@ class SmsView(QWidget):
             phone_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_members.setItem(row, 2, phone_item)
 
-            status_str = "فعال ✅" if is_active else "منقضی ❌"
+            status_str, status_color = self._status_display_meta(status_code, pal)
             st_item = QTableWidgetItem(status_str)
+            st_item.setData(Qt.ItemDataRole.UserRole, status_code)
             st_item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
             st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            st_item.setForeground(QBrush(QColor("#10B981" if is_active else "#EF4444")))
+            st_item.setForeground(QBrush(QColor(status_color)))
             self.table_members.setItem(row, 3, st_item)
 
         self.update_selection_summary()
 
-    def filter_members_selection(self):
-        today_shamsi = get_today_shamsi()
-        for row in range(self.table_members.rowCount()):
-            cell_w = self.table_members.cellWidget(row, 0)
-            if not cell_w:
-                continue
-            chk = cell_w.findChild(QCheckBox)
-            if not chk:
-                continue
-
-            st_item = self.table_members.item(row, 3)
-            is_active = st_item and "فعال" in st_item.text()
-
-            if self.rb_all.isChecked():
-                chk.blockSignals(True)
-                chk.setChecked(True)
-                chk.blockSignals(False)
-            elif self.rb_active.isChecked():
-                chk.blockSignals(True)
-                chk.setChecked(is_active)
-                chk.blockSignals(False)
-            elif self.rb_custom.isChecked():
-                pass # keep as is
-
-        self.update_selection_summary()
+    def filter_members_selection(self, checked: bool = True):
+        if getattr(self, "_syncing_member_filter", False):
+            return
+        sender = self.sender()
+        if isinstance(sender, QRadioButton) and not checked:
+            return
+        if self.rb_all.isChecked():
+            mode = "all"
+        elif self.rb_active.isChecked():
+            mode = "active"
+        elif getattr(self, "rb_expired", None) is not None and self.rb_expired.isChecked():
+            mode = "expired"
+        else:
+            mode = "custom"
+        self._set_member_filter_silent(mode)
+        self._apply_member_filter_mode(mode, uncheck_on_custom=False)
 
     def deselect_all_members(self):
         """Unchecks all members in the table and activates custom mode for selective manual picking."""
-        for row in range(self.table_members.rowCount()):
-            cell_w = self.table_members.cellWidget(row, 0)
-            if cell_w:
-                chk = cell_w.findChild(QCheckBox)
-                if chk:
-                    chk.blockSignals(True)
-                    chk.setChecked(False)
-                    chk.blockSignals(False)
-        self.rb_custom.setChecked(True)
-        self.update_selection_summary()
+        self._set_member_filter_silent("custom")
+        self._apply_member_filter_mode("custom", uncheck_on_custom=True)
 
     def on_member_check_changed(self, mid):
-        if not self.rb_custom.isChecked():
-            self.rb_custom.blockSignals(True)
-            self.rb_custom.setChecked(True)
-            self.rb_custom.blockSignals(False)
+        # Toggling any individual row switches filter silently to 'custom' without clearing other rows
+        if self._get_active_filter_mode() != "custom" or not self.rb_custom.isChecked():
+            self._set_member_filter_silent("custom")
         self.update_selection_summary()
 
     def update_selection_summary(self):
@@ -1946,6 +2245,7 @@ class SmsView(QWidget):
                 phone_it = self.table_members.item(row, 2)
                 if name_it and phone_it and phone_it.text().strip():
                     recipients.append({
+                        "member_id": name_it.data(Qt.ItemDataRole.UserRole + 1),
                         "name": name_it.text().strip(),
                         "phone": phone_it.text().strip(),
                         "expire_shamsi": str(name_it.data(Qt.ItemDataRole.UserRole) or "").strip(),
@@ -1957,6 +2257,35 @@ class SmsView(QWidget):
         if not recipients:
             QMessageBox.warning(self, "خطا", "هیچ ورزشکاری برای ارسال پیامک انتخاب نشده است.")
             return
+
+        tpl_key = self.combo_templates.currentData() or "custom"
+
+        # Smart duplicate SMS guard BEFORE balance check and final confirmation
+        duplicates = []
+        if hasattr(SmsService, "find_recent_duplicate_recipients"):
+            try:
+                duplicates = SmsService.find_recent_duplicate_recipients(recipients, tpl_key) or []
+            except Exception:
+                duplicates = []
+
+        if duplicates:
+            from nemov.views.components.duplicate_sms_dialog import DuplicateSmsWarningDialog
+            dlg = DuplicateSmsWarningDialog(
+                duplicates=duplicates,
+                total_selected=len(recipients),
+                message_type=tpl_key,
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            recipients = dlg.filter_recipients(recipients)
+            if not recipients:
+                QMessageBox.information(
+                    self,
+                    "لغو ارسال",
+                    "تمام ورزشکاران انتخاب‌شده پیامک تکراری داشتند و برای ارسال تایید نشدند.",
+                )
+                return
 
         balance = self._balance_data.get("remaining", 0)
         needed = len(recipients)
@@ -1980,7 +2309,6 @@ class SmsView(QWidget):
         if confirm != QMessageBox.StandardButton.Yes:
             return
 
-        tpl_key = self.combo_templates.currentData()
         tpl_info = DEFAULT_SMS_TEMPLATES.get(tpl_key, DEFAULT_SMS_TEMPLATES.get("holiday", {}))
         template_id = tpl_info.get("template_id")
         gym_name = SmsService.get_gym_name()
@@ -2173,9 +2501,17 @@ class SmsView(QWidget):
     # =========================================================================
 
     def load_history(self):
+        # Show instant local unified history first, then refresh with cloud sync in background
+        if hasattr(SmsService, "get_unified_history"):
+            try:
+                local_logs = SmsService.get_unified_history(limit=200, sync_cloud=False)
+                if local_logs:
+                    self.populate_history_table(local_logs)
+            except Exception:
+                pass
         self.btn_refresh_history.setEnabled(False)
-        self.btn_refresh_history.setText("در حال دریافت...")
-        self.hist_thread = SmsHistoryThread()
+        self.btn_refresh_history.setText("در حال دریافت")
+        self.hist_thread = SmsHistoryThread(limit=200, sync_cloud=True)
         self.hist_thread.finished_signal.connect(self.on_history_received)
         self.hist_thread.start()
 
@@ -2186,49 +2522,75 @@ class SmsView(QWidget):
 
     def populate_history_table(self, logs: list):
         self.table_history.setRowCount(len(logs))
+        pal = ThemeManager.get_current_palette()
+        sim_col = "#60A5FA" if pal.is_dark else "#2563EB"
+        ok_col = "#34D399" if pal.is_dark else "#059669"
+        fail_col = "#F87171" if pal.is_dark else "#DC2626"
 
         for row, l in enumerate(logs):
             item_idx = QTableWidgetItem(str(row + 1))
             item_idx.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_history.setItem(row, 0, item_idx)
 
-            item_date = QTableWidgetItem(l.get("date_shamsi", "-"))
+            date_display = str(l.get("sent_at_display") or l.get("date_shamsi") or l.get("sent_at_shamsi") or "-").strip() or "-"
+            date_item_text = f"\u200e{date_display}\u200e" if date_display != "-" else "-"
+            item_date = QTableWidgetItem(date_item_text)
             item_date.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_history.setItem(row, 1, item_date)
 
-            item_name = QTableWidgetItem(l.get("member_name", "-"))
+            name_val = l.get("member_name") or l.get("recipient_name") or "-"
+            item_name = QTableWidgetItem(str(name_val))
             item_name.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_history.setItem(row, 2, item_name)
 
-            item_phone = QTableWidgetItem(l.get("recipient", "-"))
+            phone_val = str(l.get("recipient") or l.get("recipient_phone") or "-").strip() or "-"
+            phone_item_text = f"\u200e{phone_val}\u200e" if phone_val != "-" else "-"
+            item_phone = QTableWidgetItem(phone_item_text)
             item_phone.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_history.setItem(row, 3, item_phone)
 
-            m_type = l.get("type", "custom")
-            if m_type == "birthday":
-                type_str = "🎂 تبریک تولد"
-            elif m_type == "tuition":
-                type_str = "🚨 سررسید شهریه"
-            elif m_type == "holiday":
-                type_str = "🏖️ اعلام تعطیلی باشگاه"
-            elif m_type == "hours":
-                type_str = "⏰ ساعت کاری باشگاه"
-            elif m_type == "welcome":
-                type_str = "🎉 خوش‌آمدگویی"
-            else:
-                type_str = "📩 اطلاع‌رسانی"
+            m_type = l.get("message_type") or l.get("type") or "custom"
+            type_label = l.get("message_type_fa") or (
+                SmsService.get_message_type_label_fa(m_type)
+                if hasattr(SmsService, "get_message_type_label_fa")
+                else ""
+            )
+            if not type_label:
+                if m_type == "birthday":
+                    type_label = "تبریک تولد"
+                elif m_type == "tuition":
+                    type_label = "یادآوری شهریه"
+                elif m_type == "holiday":
+                    type_label = "اعلام تعطیلی باشگاه"
+                elif m_type == "hours":
+                    type_label = "تغییر ساعات کاری"
+                elif m_type == "welcome":
+                    type_label = "خوش‌آمدگویی"
+                else:
+                    type_label = "پیام آزاد"
 
-            item_type = QTableWidgetItem(type_str)
+            item_type = QTableWidgetItem(str(type_label))
             item_type.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_history.setItem(row, 4, item_type)
 
-            detail = l.get("detail", "")
-            is_sim = "آزمایشی" in detail or "شبیه‌ساز" in detail
-            status_text = "آزمایشی (شبیه‌ساز) 🧪" if is_sim else "ارسال موفق ✅"
+            detail = str(l.get("detail") or "")
+            raw_status = str(l.get("status") or "sent").strip().lower()
+            is_sim = "آزمایشی" in detail or "شبیه‌ساز" in detail or raw_status in ("simulated", "sandbox")
+            is_fail = raw_status in ("failed", "error")
+            if is_sim:
+                status_text = "آزمایشی"
+                st_code = "simulated"
+                st_col = sim_col
+            elif is_fail:
+                status_text = "ناموفق"
+                st_code = "failed"
+                st_col = fail_col
+            else:
+                status_text = "ارسال موفق"
+                st_code = "sent"
+                st_col = ok_col
             st_item = QTableWidgetItem(status_text)
+            st_item.setData(Qt.ItemDataRole.UserRole, st_code)
             st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            pal = ThemeManager.get_current_palette()
-            sim_col = "#60A5FA" if pal.is_dark else "#2563EB"
-            ok_col = "#10B981" if pal.is_dark else "#059669"
-            st_item.setForeground(QBrush(QColor(sim_col if is_sim else ok_col)))
+            st_item.setForeground(QBrush(QColor(st_col)))
             self.table_history.setItem(row, 5, st_item)

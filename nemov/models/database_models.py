@@ -428,3 +428,21 @@ class NotificationHistory(Base):
     is_deleted = Column(Boolean, default=False)
     created_at = Column(DateTime, default=_utc_now_naive)
 
+
+class SmsLog(Base):
+    __tablename__ = "sms_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    remote_id = Column(String(64), unique=True, nullable=True, index=True)
+    recipient_phone = Column(String(32), nullable=False, index=True)
+    recipient_name = Column(String(120), nullable=True)
+    member_id = Column(Integer, ForeignKey("members.id"), nullable=True)
+    message_type = Column(String(50), nullable=False, default="custom", index=True)
+    message_body = Column(Text, nullable=True)
+    status = Column(String(32), nullable=False, default="sent")
+    credits_used = Column(Integer, nullable=False, default=1)
+    sent_at = Column(DateTime, nullable=False, default=_utc_now_naive, index=True)
+    sent_at_shamsi = Column(String(32), nullable=True)
+    source = Column(String(16), nullable=False, default="local")
+    created_at = Column(DateTime, default=_utc_now_naive)
+
