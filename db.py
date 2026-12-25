@@ -255,6 +255,18 @@ class DatabaseManager:
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_telegram_links_phone ON telegram_links (phone);")
             cur.execute("""
+                CREATE TABLE IF NOT EXISTS telegram_link_tokens (
+                    token VARCHAR(64) PRIMARY KEY,
+                    phone VARCHAR(32) NOT NULL,
+                    trainer_name VARCHAR(120) DEFAULT '',
+                    expires_at VARCHAR(64) NOT NULL,
+                    used_at VARCHAR(64) DEFAULT '',
+                    created_at VARCHAR(64) NOT NULL
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tg_link_tokens_phone ON telegram_link_tokens (phone);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_tg_link_tokens_exp ON telegram_link_tokens (expires_at);")
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS discount_codes (
                     code VARCHAR(64) PRIMARY KEY,
                     percent INTEGER NOT NULL,
@@ -1193,6 +1205,94 @@ class DatabaseManager:
             cur.execute(f"DELETE FROM telegram_links WHERE chat_id = {ph}", (int(chat_id),))
             if not self.use_pg:
                 conn.commit()
+
+    def create_telegram_link_token(
+        self,
+        phone: str,
+        trainer_name: str = "",
+        ttl_seconds: int = 600,
+    ) -> dict:
+        """Creates a single-use URL-safe Telegram deep-link token (<=64 chars payload compliant)."""
+        import secrets as _secrets
+        from datetime import timedelta as _timedelta
+
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            raise ValueError("Invalid phone number")
+        safe_ttl = max(30, min(int(ttl_seconds or 600), 86400))
+        now_dt = datetime.now(timezone.utc)
+        now_iso = now_dt.isoformat()
+        exp_iso = (now_dt + _timedelta(seconds=safe_ttl)).isoformat()
+        # token_urlsafe(18) yields exactly 24 URL-safe [A-Za-z0-9_-] characters
+        token = _secrets.token_urlsafe(18)
+        clean_name = str(trainer_name or "").strip()[:120]
+
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"DELETE FROM telegram_link_tokens WHERE expires_at < {ph}",
+                (now_iso,),
+            )
+            cur.execute(
+                f"""
+                INSERT INTO telegram_link_tokens (token, phone, trainer_name, expires_at, used_at, created_at)
+                VALUES ({ph}, {ph}, {ph}, {ph}, '', {ph})
+                """,
+                (token, clean_p, clean_name, exp_iso, now_iso),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return {
+            "token": token,
+            "phone": clean_p,
+            "trainer_name": clean_name,
+            "expires_at": exp_iso,
+            "expires_in": safe_ttl,
+        }
+
+    def consume_telegram_link_token(self, token: str) -> dict | None:
+        """Atomically consumes a valid, unexpired, unused deep-link token once."""
+        clean_tok = str(token or "").strip()
+        if not clean_tok:
+            return None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> dict | None:
+            cur.execute(
+                f"""
+                UPDATE telegram_link_tokens
+                SET used_at = {ph}
+                WHERE token = {ph} AND used_at = '' AND expires_at > {ph}
+                """,
+                (now_iso, clean_tok, now_iso),
+            )
+            if cur.rowcount != 1:
+                return None
+            cur.execute(
+                f"SELECT token, phone, trainer_name FROM telegram_link_tokens WHERE token = {ph}",
+                (clean_tok,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    cur = conn.cursor()
+                    return _run_in_tx(cur)
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    res = _run_in_tx(cur)
+                    conn.commit()
+                    return res
+                except Exception:
+                    conn.rollback()
+                    raise
 
     # ------------------------------------------------------------------
     # Discount Codes & Atomic Redemptions (PostgreSQL / SQLite)
