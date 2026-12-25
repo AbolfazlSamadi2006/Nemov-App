@@ -92,6 +92,20 @@ def check_and_migrate_db():
                 conn.execute(text("ALTER TABLE physical_assessments ADD COLUMN bmr FLOAT;"))
             if "tdee" not in pa_columns:
                 conn.execute(text("ALTER TABLE physical_assessments ADD COLUMN tdee FLOAT;"))
+            for _pa_col in (
+                "right_shoulder_circ",
+                "left_shoulder_circ",
+                "right_arm_circ",
+                "left_arm_circ",
+                "right_forearm_circ",
+                "left_forearm_circ",
+                "right_thigh_circ",
+                "left_thigh_circ",
+                "right_calf_circ",
+                "left_calf_circ",
+            ):
+                if _pa_col not in pa_columns:
+                    conn.execute(text(f"ALTER TABLE physical_assessments ADD COLUMN {_pa_col} FLOAT;"))
             conn.commit()
 
     if "users" in inspector.get_table_names():

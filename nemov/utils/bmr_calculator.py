@@ -111,3 +111,65 @@ def calculate_bmr_tdee(
     tdee = max(0, int(round(tdee_raw)))
 
     return bmr, tdee, pal, pal_info["title"], pal_info["color"]
+
+
+def calculate_us_navy_body_fat(
+    height_cm: float,
+    neck_cm: float,
+    waist_cm: float,
+    gender: str = "male",
+    hip_cm: float | None = None,
+) -> tuple[float | None, str]:
+    """Calculates estimated body fat percentage using the US Navy circumference method."""
+    import math
+
+    try:
+        h = float(height_cm or 0.0)
+        n = float(neck_cm or 0.0)
+        w = float(waist_cm or 0.0)
+        hip = float(hip_cm) if hip_cm not in (None, "") else None
+    except (ValueError, TypeError):
+        return None, ""
+
+    if h <= 0 or n <= 0 or w <= 0:
+        return None, ""
+
+    is_female = str(gender or "male").strip().lower() in ("female", "f", "woman", "زن", "خانم")
+    try:
+        if is_female:
+            if hip is None or hip <= 0 or (w + hip - n) <= 0:
+                return None, ""
+            denom = 1.29579 - 0.35004 * math.log10(w + hip - n) + 0.22100 * math.log10(h)
+        else:
+            if (w - n) <= 0:
+                return None, ""
+            denom = 1.0324 - 0.19077 * math.log10(w - n) + 0.15456 * math.log10(h)
+        if denom <= 0:
+            return None, ""
+        bf = (495.0 / denom) - 450.0
+    except (ValueError, ZeroDivisionError):
+        return None, ""
+
+    if bf < 3.0 or bf > 60.0:
+        return None, ""
+
+    bf_rounded = round(bf, 1)
+    if is_female:
+        if bf_rounded < 21.0:
+            category = "ورزشکاری"
+        elif bf_rounded < 25.0:
+            category = "تناسب اندام"
+        elif bf_rounded < 32.0:
+            category = "نرمال"
+        else:
+            category = "اضافه‌وزن"
+    else:
+        if bf_rounded < 14.0:
+            category = "ورزشکاری"
+        elif bf_rounded < 18.0:
+            category = "تناسب اندام"
+        elif bf_rounded < 25.0:
+            category = "نرمال"
+        else:
+            category = "اضافه‌وزن"
+    return bf_rounded, category

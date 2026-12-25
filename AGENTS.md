@@ -35,3 +35,9 @@
    - After every code modification or new feature, ALWAYS write and execute unit tests under `tests/` covering normal, boundary, varied (Persian/English/empty/invalid), and edge-case inputs to guarantee every function and call path works error-free.
    - Unit tests are strictly for developer verification and MUST NEVER be packaged into coach/end-user setup installers (`dist\Nemov` / `Nemov_Setup_v*.exe`); keep `'tests'` excluded in `Nemov.spec` and exclude `tests/` in installer packaging.
 
+10. **Enhanced Qt6 Visual QA & UI Hygiene Standards (استانداردهای تکمیلی کنترل کیفیت بصری و جزئیات Qt6)**:
+    - During Visual QA on scrollable views or tall dialogs, ALWAYS capture the **full visible content (including scrolled bottom sections)** and **interactive states (`hover` / `active` / `error`)** — never leave bottom buttons or hover borders uninspected outside the screenshot frame.
+    - Never use `border: dashed` on rounded Qt6 widgets/buttons (`border-radius > 0`), because Qt6 renders dashed rounded borders as jagged dots (especially on hover); always use crisp `solid` borders.
+    - Always match `setIconSize(QSize(N, N))` 1:1 with `@2x` DPR `QPainter` icon generation size `N` to prevent upscaling blur.
+    - Proactively check and fix RTL/BiDi consistency on all Persian labels, buttons, and `QTextEdit`/`QLineEdit` placeholders (avoid mixed Latin tokens or trailing `...` that visually flip in Qt6 RTL), and re-run tests + Visual QA after every fix.
+
