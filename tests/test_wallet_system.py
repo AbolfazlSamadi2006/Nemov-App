@@ -531,6 +531,119 @@ class WalletDesktopFlowAndVisualQATest(unittest.TestCase):
             finally:
                 dlg_def.close()
 
+    def test_05_wallet_dropdown_toggle_arrow_flip_and_visuals(self):
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtGui import QCursor, QPainter
+
+        for theme_key, suffix in (("crimson_fury", "dark"), ("olympic_white", "light")):
+            ThemeManager.apply_theme(theme_key, self.app)
+            with patch("nemov.views.sms_view.SmsView.refresh_balance", return_value=None):
+                view = SmsView()
+            try:
+                view.resize(1280, 320)
+                view._wallet_balance_toman = 250_000
+                view._wallet_loaded = True
+                view._update_wallet_button_text()
+                view._apply_balance_card_style()
+                view.show()
+                self.app.processEvents()
+
+                # 1) Initial closed state renders crisp downward chevron icon
+                self.assertFalse(view._wallet_menu_open)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+                self.assertFalse(view.btn_wallet.icon().isNull())
+                view.grab().save(f"C:/Users/user/.gemini/antigravity/brain/38286b00-c4a5-4e2e-b521-f8e3e469d089/wallet_qa_menu_toggle_{suffix}_closed.png")
+
+                # 2) Clicking btn_wallet opens menu with fade-in animation and flips chevron upward
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertTrue(view._wallet_menu_open)
+                self.assertIsNotNone(view._wallet_menu)
+                self.assertTrue(view._wallet_menu.isVisible())
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "up")
+                self.assertEqual(view._wallet_menu._fade_anim.endValue(), 1.0)
+                self.assertEqual(view._wallet_menu._fade_anim.duration(), 150)
+                # Finish fade-in so menu grab is fully opaque for Visual QA
+                view._wallet_menu._fade_anim.setCurrentTime(150)
+                view._wallet_menu.setWindowOpacity(1.0)
+                self.app.processEvents()
+
+                # 3) Balance update while open preserves upward chevron
+                view._on_wallet_balance_updated(320_000)
+                self.assertIn("۳۲۰,۰۰۰", view.btn_wallet.text())
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "up")
+
+                # Composite capture of header + popup menu positioned right below btn_wallet
+                canvas = view.grab()
+                menu_px = view._wallet_menu.grab()
+                btn_origin = view.btn_wallet.mapTo(view, QPoint(0, 0))
+                menu_x = btn_origin.x() + view.btn_wallet.width() - view._wallet_menu.sizeHint().width()
+                menu_y = btn_origin.y() + view.btn_wallet.height() + 4
+                painter = QPainter(canvas)
+                painter.drawPixmap(menu_x, menu_y, menu_px)
+                painter.end()
+                canvas.save(f"C:/Users/user/.gemini/antigravity/brain/38286b00-c4a5-4e2e-b521-f8e3e469d089/wallet_qa_menu_toggle_{suffix}_open.png")
+
+                # 4) Clicking btn_wallet again starts smooth fade-out & flips chevron downward immediately
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertFalse(view._wallet_menu_open)
+                self.assertTrue(view._wallet_menu._closing)
+                self.assertEqual(view._wallet_menu._fade_anim.endValue(), 0.0)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+                # Clicking again mid-close animation must NOT reopen
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertFalse(view._wallet_menu_open)
+                # Finish fade-out animation cleanly
+                view._wallet_menu._on_fade_finished()
+                self.app.processEvents()
+                self.assertFalse(view._wallet_menu.isVisible())
+                self.assertEqual(view._wallet_menu.windowOpacity(), 1.0)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+
+                # 5) Simulate Windows outside-click replay: aboutToHide with cursor ON btn_wallet -> immediate click stays CLOSED
+                btn_center_global = view.btn_wallet.mapToGlobal(view.btn_wallet.rect().center())
+                with patch.object(QCursor, "pos", return_value=btn_center_global):
+                    view._on_wallet_menu_about_to_hide()
+                self.assertTrue(view._wallet_menu_closed_by_btn)
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertFalse(view._wallet_menu_open)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+
+                # Subsequent click reopens cleanly
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertTrue(view._wallet_menu_open)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "up")
+
+                # 6) Outside click (cursor NOT on btn_wallet) flips to down & immediate click reopens
+                outside_global = view.mapToGlobal(QPoint(5, 300))
+                with patch.object(QCursor, "pos", return_value=outside_global):
+                    view._wallet_menu.close()
+                    self.app.processEvents()
+                self.assertFalse(view._wallet_menu_open)
+                self.assertFalse(view._wallet_menu_closed_by_btn)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+
+                view.btn_wallet.click()
+                self.app.processEvents()
+                self.assertTrue(view._wallet_menu_open)
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "up")
+
+                # Close via animated close & finish before testing balance update while closed
+                view.btn_wallet.click()
+                view._wallet_menu._on_fade_finished()
+                self.app.processEvents()
+                view._on_wallet_balance_updated(410_000)
+                self.assertIn("۴۱۰,۰۰۰", view.btn_wallet.text())
+                self.assertEqual(view.btn_wallet.property("wallet_arrow"), "down")
+            finally:
+                if view._wallet_menu is not None:
+                    view._wallet_menu.close()
+                view.close()
+
 
 if __name__ == "__main__":
     unittest.main()

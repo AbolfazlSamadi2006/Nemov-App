@@ -1,13 +1,17 @@
 import re
+import time
 from datetime import datetime
+from typing import Optional
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QComboBox,
     QLineEdit, QTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QFrame,
     QMessageBox, QTabWidget, QRadioButton, QButtonGroup, QCheckBox, QAbstractItemView,
     QProgressBar, QScrollArea, QDialog, QSizePolicy, QApplication, QCompleter, QMenu
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QPoint
-from PyQt6.QtGui import QColor, QBrush, QFont
+from PyQt6.QtCore import (
+    Qt, pyqtSignal, QThread, QTimer, QPoint, QSize, QPropertyAnimation, QEasingCurve
+)
+from PyQt6.QtGui import QColor, QBrush, QFont, QCursor, QIcon, QPainter, QPen, QPixmap
 
 import config
 from nemov.services.sms_service import SmsService, DEFAULT_SMS_TEMPLATES
@@ -24,6 +28,80 @@ class SmsBalanceThread(QThread):
     def run(self):
         res = SmsService.get_balance()
         self.finished_signal.emit(res)
+
+
+class _SmoothWalletMenu(QMenu):
+    """QMenu subclass with matching smooth fade-in and fade-out animations."""
+
+    closing_started = pyqtSignal(bool)  # True when closed by clicking toggle button
+    ANIM_DURATION_MS = 150
+
+    def __init__(self, parent=None, toggle_button: Optional[QPushButton] = None):
+        super().__init__(parent)
+        self._toggle_button = toggle_button
+        self._closing = False
+        self._fade_anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade_anim.finished.connect(self._on_fade_finished)
+
+    def _on_fade_finished(self):
+        if self._closing:
+            self._closing = False
+            super().hide()
+            self.setWindowOpacity(1.0)
+
+    def animated_popup(self, pos: QPoint):
+        if self._fade_anim.state() == QPropertyAnimation.State.Running:
+            self._fade_anim.stop()
+        self._closing = False
+        self.setWindowOpacity(0.0)
+        self.popup(pos)
+        self._fade_anim.setDuration(self.ANIM_DURATION_MS)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.start()
+
+    def animated_close(self, by_toggle_button: bool = False):
+        if self._closing or not self.isVisible():
+            return
+        self._closing = True
+        self.closing_started.emit(by_toggle_button)
+        start_val = max(0.0, min(1.0, float(self.windowOpacity())))
+        if self._fade_anim.state() == QPropertyAnimation.State.Running:
+            self._fade_anim.stop()
+        self._fade_anim.setDuration(self.ANIM_DURATION_MS)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._fade_anim.setStartValue(start_val)
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
+
+    def _is_on_toggle_button(self, global_pos: QPoint) -> bool:
+        if self._toggle_button is None:
+            return False
+        try:
+            local = self._toggle_button.mapFromGlobal(global_pos)
+            return self._toggle_button.rect().contains(local)
+        except Exception:
+            return False
+
+    def mousePressEvent(self, event):
+        if not self.rect().contains(event.pos()):
+            try:
+                gpos = event.globalPosition().toPoint()
+            except Exception:
+                gpos = QCursor.pos()
+            on_btn = self._is_on_toggle_button(gpos)
+            self.animated_close(by_toggle_button=on_btn)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.animated_close(by_toggle_button=False)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class WalletBalanceThread(QThread):
@@ -297,6 +375,10 @@ class SmsView(QWidget):
         self._balance_state = "loading"
         self._wallet_balance_toman = 0
         self._wallet_loaded = False
+        self._wallet_menu_open = False
+        self._wallet_menu_closed_at = 0.0
+        self._wallet_menu_closed_by_btn = False
+        self._wallet_menu: Optional[QMenu] = None
         self._all_members = []
         self._selected_member_ids = set()
         self._chip_buttons = []
@@ -404,6 +486,7 @@ class SmsView(QWidget):
                     border-color: {a_bd};
                 }}
             """)
+            self._update_wallet_button_text()
         if hasattr(self, "btn_refresh_bal"):
             self.btn_refresh_bal.setStyleSheet(refresh_btn_qss)
         if hasattr(self, "btn_refresh_history"):
@@ -754,9 +837,11 @@ class SmsView(QWidget):
         wallet_box.addWidget(self.card_balance, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Wallet balance pill button with dropdown menu (Top-up & History)
-        self.btn_wallet = QPushButton("💰 اعتبار کیف پول: ۰ تومان ▾")
+        self.btn_wallet = QPushButton("اعتبار کیف پول: ۰ تومان")
         self.btn_wallet.setObjectName("btnWalletMenu")
         self.btn_wallet.setFixedHeight(38)
+        self.btn_wallet.setIconSize(QSize(12, 12))
+        self.btn_wallet.setProperty("wallet_arrow", "down")
         self.btn_wallet.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_wallet.setToolTip("مشاهده و مدیریت اعتبار کیف پول")
         self.btn_wallet.clicked.connect(self._show_wallet_menu)
@@ -1456,16 +1541,67 @@ class SmsView(QWidget):
         self._wallet_loaded = True
         self._update_wallet_button_text()
 
+    @staticmethod
+    def _make_wallet_chevron_icon(color_hex: str, pointing_up: bool = False) -> QIcon:
+        size = 12
+        dpr = 2
+        px = QPixmap(size * dpr, size * dpr)
+        px.setDevicePixelRatio(dpr)
+        px.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(px)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(color_hex), 1.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        if pointing_up:
+            painter.drawLine(2, 8, 6, 4)
+            painter.drawLine(6, 4, 10, 8)
+        else:
+            painter.drawLine(2, 4, 6, 8)
+            painter.drawLine(6, 8, 10, 4)
+        painter.end()
+        return QIcon(px)
+
     def _update_wallet_button_text(self):
         if not hasattr(self, "btn_wallet"):
             return
         formatted = f"{int(self._wallet_balance_toman):,}".translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-        self.btn_wallet.setText(f"💰 اعتبار کیف پول: {formatted} تومان ▾")
-
-    def _build_wallet_menu(self) -> QMenu:
+        is_open = bool(getattr(self, "_wallet_menu_open", False))
         pal = ThemeManager.get_current_palette()
-        menu = QMenu(self)
+        _, a_fg, _, _ = ThemeManager.get_tone_colors("amber", pal)
+        self.btn_wallet.setText(f" اعتبار کیف پول: {formatted} تومان")
+        self.btn_wallet.setIcon(self._make_wallet_chevron_icon(a_fg, pointing_up=is_open))
+        self.btn_wallet.setIconSize(QSize(12, 12))
+        self.btn_wallet.setProperty("wallet_arrow", "up" if is_open else "down")
+
+    def _on_wallet_menu_about_to_show(self):
+        self._wallet_menu_open = True
+        self._wallet_menu_closed_by_btn = False
+        self._update_wallet_button_text()
+
+    def _on_wallet_menu_closing_started(self, by_toggle_button: bool = False):
+        self._wallet_menu_open = False
+        self._wallet_menu_closed_at = time.monotonic()
+        self._wallet_menu_closed_by_btn = bool(by_toggle_button)
+        self._update_wallet_button_text()
+
+    def _on_wallet_menu_about_to_hide(self):
+        self._wallet_menu_open = False
+        self._wallet_menu_closed_at = time.monotonic()
+        if not self._wallet_menu_closed_by_btn:
+            try:
+                local_pos = self.btn_wallet.mapFromGlobal(QCursor.pos())
+                self._wallet_menu_closed_by_btn = self.btn_wallet.rect().contains(local_pos)
+            except Exception:
+                self._wallet_menu_closed_by_btn = False
+        self._update_wallet_button_text()
+
+    def _build_wallet_menu(self) -> _SmoothWalletMenu:
+        pal = ThemeManager.get_current_palette()
+        menu = _SmoothWalletMenu(self, toggle_button=self.btn_wallet)
         menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        menu.aboutToShow.connect(self._on_wallet_menu_about_to_show)
+        menu.closing_started.connect(self._on_wallet_menu_closing_started)
+        menu.aboutToHide.connect(self._on_wallet_menu_about_to_hide)
         try:
             menu.setStyleSheet(ThemeManager.get_popup_menu_qss(pal))
         except Exception:
@@ -1477,9 +1613,23 @@ class SmsView(QWidget):
         return menu
 
     def _show_wallet_menu(self):
+        if self._wallet_menu is not None and getattr(self._wallet_menu, "_closing", False):
+            return
+        if self._wallet_menu_open:
+            if self._wallet_menu is not None:
+                self._wallet_menu.animated_close(by_toggle_button=True)
+            return
+        if self._wallet_menu_closed_by_btn and (time.monotonic() - self._wallet_menu_closed_at) < 0.35:
+            self._wallet_menu_closed_by_btn = False
+            return
+        self._wallet_menu_closed_by_btn = False
         menu = self._build_wallet_menu()
-        pos = self.btn_wallet.mapToGlobal(QPoint(0, self.btn_wallet.height() + 4))
-        menu.exec(pos)
+        self._wallet_menu = menu
+        menu.adjustSize()
+        pos = self.btn_wallet.mapToGlobal(
+            QPoint(self.btn_wallet.width() - menu.sizeHint().width(), self.btn_wallet.height() + 4)
+        )
+        menu.animated_popup(pos)
 
     def show_wallet_topup_dialog(self):
         from nemov.views.components.wallet_topup_dialog import WalletTopupDialog
