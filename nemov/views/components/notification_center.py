@@ -203,13 +203,16 @@ class _FloatingBellBadge(QWidget):
         self.hide()
 
     def sync(self):
-        b_txt = self._bell_btn.badge_text()
-        if not b_txt or not self._bell_btn.isVisible():
-            self.hide()
-            return
-        parent = self.parentWidget()
-        if parent is None:
-            self.hide()
+        try:
+            b_txt = self._bell_btn.badge_text()
+            if not b_txt or not self._bell_btn.isVisible():
+                self.hide()
+                return
+            parent = self.parentWidget()
+            if parent is None:
+                self.hide()
+                return
+        except RuntimeError:
             return
         f = QFont("Vazirmatn")
         f.setPixelSize(9)
@@ -289,9 +292,12 @@ class NotificationBellButton(QPushButton):
         return self._badge_overlay
 
     def _sync_badge(self):
-        ov = self._ensure_badge_overlay()
-        if ov is not None:
-            ov.sync()
+        try:
+            ov = self._ensure_badge_overlay()
+            if ov is not None:
+                ov.sync()
+        except RuntimeError:
+            return
 
     @property
     def unread_count(self) -> int:
@@ -1275,6 +1281,9 @@ class NotificationToastManager(QObject):
                 card.hide()
                 card.deleteLater()
 
+    def on_theme_changed(self, _theme_key: str = ""):
+        self.apply_theme()
+
     def apply_theme(self, palette=None):
         self._palette = palette or _get_palette()
         pal = self._palette
@@ -1282,20 +1291,26 @@ class NotificationToastManager(QObject):
         bg = pal.bg_elevated if pal else "#181818"
         fg = "#FDE68A" if is_dark else "#B45309"
         bd = "#D97706" if is_dark else "#F59E0B"
-        self.overflow_pill.setStyleSheet(f"""
-            QPushButton#notifToastOverflowPill {{
-                background-color: {bg};
-                color: {fg};
-                border: 1px solid {bd};
-                border-radius: 14px;
-                padding: 0 12px;
-                font-size: 10.5px;
-                font-weight: bold;
-            }}
-            QPushButton#notifToastOverflowPill:hover {{
-                background-color: {bd};
-                color: #FFFFFF;
-            }}
-        """)
-        for card in self.visible_cards:
-            card.apply_theme(pal)
+        try:
+            self.overflow_pill.setStyleSheet(f"""
+                QPushButton#notifToastOverflowPill {{
+                    background-color: {bg};
+                    color: {fg};
+                    border: 1px solid {bd};
+                    border-radius: 14px;
+                    padding: 0 12px;
+                    font-size: 10.5px;
+                    font-weight: bold;
+                }}
+                QPushButton#notifToastOverflowPill:hover {{
+                    background-color: {bd};
+                    color: #FFFFFF;
+                }}
+            """)
+        except RuntimeError:
+            return
+        for card in list(self.visible_cards):
+            try:
+                card.apply_theme(pal)
+            except RuntimeError:
+                continue

@@ -118,7 +118,7 @@ class MainWindow(QMainWindow):
         self.sidebar.new_notifications_arrived.connect(self.toast_manager.push_notifications)
         try:
             from nemov.utils.theme_manager import ThemeManager
-            ThemeManager.theme_changed.connect(lambda _k: self.toast_manager.apply_theme())
+            ThemeManager.theme_changed.connect(self.toast_manager.on_theme_changed)
         except Exception:
             pass
 
