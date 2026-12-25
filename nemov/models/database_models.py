@@ -29,6 +29,7 @@ class User(Base):
     full_name = Column(String(100), nullable=True)
     phone = Column(String(20), nullable=True)
     email = Column(String(120), nullable=True)
+    gender = Column(String(10), nullable=True, default="male")
     birth_date_shamsi = Column(String(10), nullable=True)
     photo_path = Column(String(255), nullable=True)
     recovery_code = Column(String(100), nullable=True)

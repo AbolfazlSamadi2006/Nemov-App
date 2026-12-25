@@ -2,10 +2,39 @@ from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QLineEdit, QPushButton, QDialog, QVBoxLayout,
     QGridLayout, QLabel, QComboBox
 )
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import pyqtSignal, Qt, QRectF, QSize
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 import jdatetime
 from nemov.utils.jalali_date import get_today_shamsi, parse_shamsi
 from nemov.utils.theme_manager import ThemeManager
+
+
+def _make_calendar_icon(size: int = 17, color: str = "#FFFFFF") -> QIcon:
+    """Draws a crisp 2x DPR vector calendar icon (never relies on emoji fonts)."""
+    s = size * 2
+    pm = QPixmap(s, s)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    # Outer calendar body
+    p.drawRoundedRect(QRectF(4.0, 8.0, s - 8.0, s - 12.0), 3.4, 3.4)
+    # Header divider line
+    p.drawLine(4, 15, s - 4, 15)
+    # Top binding rings
+    p.drawLine(11, 4, 11, 10)
+    p.drawLine(s - 11, 4, s - 11, 10)
+    # Minimal 2x2 day dots
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(color))
+    for rx in (s * 0.34, s * 0.66):
+        for ry in (s * 0.60, s * 0.77):
+            p.drawEllipse(QRectF(rx - 2.0, ry - 2.0, 4.0, 4.0))
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
 
 class JalaliCalendarDialog(QDialog):
     date_selected = pyqtSignal(str)
@@ -225,7 +254,10 @@ class JalaliDatePicker(QWidget):
 
         self.line_edit.textChanged.connect(self.date_changed.emit)
 
-        self.btn_calendar = QPushButton("📅")
+        self.btn_calendar = QPushButton("")
+        self.btn_calendar.setIcon(_make_calendar_icon(17, "#FFFFFF"))
+        self.btn_calendar.setIconSize(QSize(17, 17))
+        self.btn_calendar.setToolTip("انتخاب تاریخ از تقویم شمسی")
         self.btn_calendar.setFixedWidth(42)
         self.btn_calendar.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_calendar.setStyleSheet("""
@@ -234,8 +266,6 @@ class JalaliDatePicker(QWidget):
                 color: #FFFFFF;
                 border: 1px solid #B91C1C;
                 border-radius: 6px;
-                font-size: 16px;
-                font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif;
                 padding: 0px;
                 margin: 0px;
             }

@@ -333,8 +333,10 @@ def verify_recovery_credentials(phone: str, recovery_code: str) -> User:
     finally:
         session.close()
 
-def register_trainer(first_name: str, last_name: str, phone: str, birth_date_shamsi: str, username: str, password: str, recovery_code: str, photo_path: str = None, email: str = None) -> User:
+def register_trainer(first_name: str, last_name: str, phone: str, birth_date_shamsi: str, username: str, password: str, recovery_code: str, photo_path: str = None, email: str = None, gender: str = "male") -> User:
     """Registers a new trainer account in the system."""
+    from nemov.utils.image_utils import normalize_gender_key
+    norm_gender = normalize_gender_key(gender)
     session = get_session()
     try:
         clean_user = normalize_digits(username).lower()
@@ -351,6 +353,7 @@ def register_trainer(first_name: str, last_name: str, phone: str, birth_date_sha
             full_name=f"{first_name.strip()} {last_name.strip()}",
             phone=normalize_digits(phone),
             email=email.strip().lower() if (email and email.strip()) else None,
+            gender=norm_gender,
             birth_date_shamsi=birth_date_shamsi.strip() if birth_date_shamsi else None,
             photo_path=photo_path,
             recovery_code=normalize_digits(recovery_code),
@@ -391,6 +394,7 @@ def get_all_trainers() -> list:
                 "password": u.plain_password or "-",
                 "phone": u.phone or "-",
                 "email": u.email or "-",
+                "gender": getattr(u, "gender", None) or "male",
                 "birth_date_shamsi": u.birth_date_shamsi or "-",
                 "recovery_code": u.recovery_code or "-",
                 "photo_path": u.photo_path or "",
@@ -426,8 +430,9 @@ def find_user_by_email_or_phone(identity: str) -> User:
     finally:
         session.close()
 
-def update_trainer_profile(user_id: int, first_name: str, last_name: str, phone: str, birth_date_shamsi: str, photo_path: str, username: str, password: str = None, recovery_code: str = None, new_password: str = None, email: str = None) -> bool:
+def update_trainer_profile(user_id: int, first_name: str, last_name: str, phone: str, birth_date_shamsi: str, photo_path: str, username: str, password: str = None, recovery_code: str = None, new_password: str = None, email: str = None, gender: str = None) -> bool:
     """Updates trainer's profile and credentials."""
+    from nemov.utils.image_utils import normalize_gender_key
     session = get_session()
     try:
         user = session.query(User).filter(User.id == user_id).first()
@@ -452,6 +457,8 @@ def update_trainer_profile(user_id: int, first_name: str, last_name: str, phone:
             user.phone = normalize_digits(phone)
         if email is not None:
             user.email = email.strip().lower() if email.strip() else None
+        if gender is not None:
+            user.gender = normalize_gender_key(gender)
         if birth_date_shamsi:
             user.birth_date_shamsi = birth_date_shamsi.strip()
         if photo_path is not None:
