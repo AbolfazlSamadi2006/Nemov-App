@@ -16,6 +16,10 @@ from nemov.views.components.undo_delete_banner import UndoDeleteBanner
 from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
 from nemov.utils.theme_manager import ThemeManager
 from nemov.views.trainer_register_dialog import _make_eye_icon
+from nemov.views.components.telegram_assistant_dialog import (
+    TelegramAssistantDialog,
+    make_telegram_icon,
+)
 
 
 class CloudBackupThread(QThread):
@@ -224,6 +228,37 @@ class BackupView(QWidget):
             )
         if hasattr(self, "lbl_adm_desc"):
             self.lbl_adm_desc.setStyleSheet(f"color: {pal.text_secondary}; font-size: 13px;")
+        if hasattr(self, "telegram_assistant_card"):
+            tg_bg = "#0C2130" if pal.is_dark else "#F0F9FF"
+            tg_bd = "#1E5B7D" if pal.is_dark else "#BAE6FD"
+            self.telegram_assistant_card.setStyleSheet(
+                f"QFrame#telegramAssistantCard {{ background-color: {tg_bg}; border: 1px solid {tg_bd}; border-radius: 10px; }}"
+            )
+            if hasattr(self, "lbl_tg_title"):
+                self.lbl_tg_title.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {pal.text_primary}; background: transparent; border: none;")
+            if hasattr(self, "lbl_tg_sub"):
+                self.lbl_tg_sub.setStyleSheet(f"font-size: 12px; color: {pal.text_secondary}; background: transparent; border: none;")
+            if hasattr(self, "btn_telegram_assistant"):
+                self.btn_telegram_assistant.setIcon(make_telegram_icon("#FFFFFF", 16))
+                self.btn_telegram_assistant.setIconSize(QSize(16, 16))
+                self.btn_telegram_assistant.setStyleSheet("""
+                    QPushButton {
+                        background-color: #229ED9;
+                        color: #FFFFFF;
+                        border: none;
+                        border-radius: 8px;
+                        padding: 0px 14px;
+                        font-size: 12px;
+                        font-weight: bold;
+                    }
+                    QPushButton:hover {
+                        background-color: #1B87BA;
+                    }
+                    QPushButton:pressed {
+                        background-color: #15709C;
+                    }
+                """)
+            self._refresh_tg_status_pill(pal)
 
         # Tab 2: Backup
         for fr in (getattr(self, "backup_toolbar_frame", None), getattr(self, "backup_table_header_frame", None)):
@@ -1027,6 +1062,44 @@ class BackupView(QWidget):
 
         layout_prof.addLayout(row_prof_actions)
         layout.addWidget(profile_box)
+
+        # Compact Telegram Assistant card directly below profile_box
+        self._tg_connected = False
+        self.telegram_assistant_card = QFrame()
+        self.telegram_assistant_card.setObjectName("telegramAssistantCard")
+        tg_card_lay = QHBoxLayout(self.telegram_assistant_card)
+        tg_card_lay.setContentsMargins(16, 12, 16, 12)
+        tg_card_lay.setSpacing(12)
+
+        tg_icon_lbl = QLabel()
+        tg_icon_lbl.setFixedSize(40, 40)
+        tg_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tg_icon_lbl.setStyleSheet("background-color: #229ED9; border-radius: 10px; border: none;")
+        tg_icon_lbl.setPixmap(make_telegram_icon("#FFFFFF", 22).pixmap(QSize(22, 22)))
+        tg_card_lay.addWidget(tg_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        tg_text_col = QVBoxLayout()
+        tg_text_col.setSpacing(2)
+        self.lbl_tg_title = QLabel("دستیار هوشمند تلگرام نمو")
+        self.lbl_tg_sub = QLabel("اتصال یک‌کلیکی با کد QR برای مدیریت اشتراک، کیف پول، پیامک و بکاپ از موبایل")
+        self.lbl_tg_sub.setWordWrap(True)
+        tg_text_col.addWidget(self.lbl_tg_title)
+        tg_text_col.addWidget(self.lbl_tg_sub)
+        tg_card_lay.addLayout(tg_text_col, 1)
+
+        self.lbl_tg_status = QLabel("متصل نشده")
+        self.lbl_tg_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_tg_status.setFixedHeight(26)
+        tg_card_lay.addWidget(self.lbl_tg_status, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.btn_telegram_assistant = QPushButton(" اتصال / مدیریت ربات تلگرام")
+        self.btn_telegram_assistant.setFixedHeight(36)
+        self.btn_telegram_assistant.setIconSize(QSize(16, 16))
+        self.btn_telegram_assistant.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_telegram_assistant.clicked.connect(self.open_telegram_assistant)
+        tg_card_lay.addWidget(self.btn_telegram_assistant, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        layout.addWidget(self.telegram_assistant_card)
 
         # BOX 2: Admin Trainers Management & Account Deletion (Admin Only)
         self.box_admin_trainers = QGroupBox("👥 مدیریت مربیان و حذف حساب‌ها (مخصوص مدیر ارشد سیستم)")
@@ -2841,6 +2914,40 @@ class BackupView(QWidget):
                 QMessageBox.information(self, "موفقیت", "اطلاعات دیتابیس و تصاویر با موفقیت بازگردانی شد. لطفا برنامه را یکبار باز و بست کنید.")
             except Exception as e:
                 QMessageBox.critical(self, "خطا", f"خطا در بازگردانی: {str(e)}")
+
+    def _refresh_tg_status_pill(self, pal=None):
+        if not hasattr(self, "lbl_tg_status"):
+            return
+        if pal is None:
+            pal = ThemeManager.get_current_palette()
+        if getattr(self, "_tg_connected", False):
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("emerald", pal)
+            self.lbl_tg_status.setText("متصل")
+            self.lbl_tg_status.setStyleSheet(
+                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+                f"border-radius: 13px; padding: 0px 12px; font-size: 11px; font-weight: bold;"
+            )
+        else:
+            bg = "#1E293B" if pal.is_dark else "#E2E8F0"
+            fg = "#94A3B8" if pal.is_dark else "#475569"
+            bd = "#334155" if pal.is_dark else "#CBD5E1"
+            self.lbl_tg_status.setText("متصل نشده")
+            self.lbl_tg_status.setStyleSheet(
+                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+                f"border-radius: 13px; padding: 0px 12px; font-size: 11px; font-weight: bold;"
+            )
+
+    def _set_tg_status_connected(self, connected: bool):
+        self._tg_connected = bool(connected)
+        try:
+            self._refresh_tg_status_pill()
+        except RuntimeError:
+            pass
+
+    def open_telegram_assistant(self):
+        dlg = TelegramAssistantDialog(parent=self)
+        dlg.connection_status_changed.connect(self._set_tg_status_connected)
+        dlg.exec()
 
     def delete_current_trainer_account(self):
         u = CurrentUser.get()

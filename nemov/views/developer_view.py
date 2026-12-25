@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QComboBox, QScrollArea, QFrame, QTabWidget, QTextBrowser,
     QProgressBar, QApplication
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QUrl
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QUrl
 from PyQt6.QtGui import QPixmap, QDesktopServices
 import config
 from nemov.auth.authentication import (
@@ -16,6 +16,10 @@ from nemov.services.update_service import (
     UpdateService, UpdateCheckWorker, UpdateDownloadWorker, format_bytes
 )
 from nemov.utils.theme_manager import ThemeManager
+from nemov.views.components.telegram_assistant_dialog import (
+    TelegramAssistantDialog,
+    make_telegram_icon,
+)
 
 
 class DeveloperView(QWidget):
@@ -167,6 +171,26 @@ class DeveloperView(QWidget):
                 lbl.setStyleSheet(f"font-size: 14px; color: {pal.text_primary};")
         if hasattr(self, "lbl_dev_photo_edit") and (not self.selected_dev_photo_path or not os.path.exists(self.selected_dev_photo_path)):
             self.lbl_dev_photo_edit.setStyleSheet(f"border: 1px solid {pal.border}; border-radius: 30px; color: {pal.text_muted};")
+        if hasattr(self, "btn_telegram_assistant"):
+            self.btn_telegram_assistant.setIcon(make_telegram_icon("#FFFFFF", 16))
+            self.btn_telegram_assistant.setIconSize(QSize(16, 16))
+            self.btn_telegram_assistant.setStyleSheet("""
+                QPushButton {
+                    background-color: #229ED9;
+                    color: #FFFFFF;
+                    border: none;
+                    border-radius: 8px;
+                    padding: 0px 14px;
+                    font-size: 12.5px;
+                    font-weight: bold;
+                }
+                QPushButton:hover {
+                    background-color: #1B87BA;
+                }
+                QPushButton:pressed {
+                    background-color: #15709C;
+                }
+            """)
         if hasattr(self, "btn_save_dev"):
             self.btn_save_dev.setStyleSheet(f"""
                 QPushButton {{ background-color: #065F46; color: white; border-radius: 6px; font-weight: bold; font-size: 13px; }}
@@ -325,6 +349,19 @@ class DeveloperView(QWidget):
         layout_lic.addWidget(self.btn_save_license)
         layout_lic.addStretch()
         layout_app.addLayout(layout_lic)
+
+        row_tg = QHBoxLayout()
+        row_tg.setContentsMargins(0, 6, 0, 0)
+        row_tg.setSpacing(10)
+        self.btn_telegram_assistant = QPushButton(" دستیار هوشمند تلگرام نمو  \u200e@nemovapp_bot\u200e")
+        self.btn_telegram_assistant.setFixedHeight(36)
+        self.btn_telegram_assistant.setIcon(make_telegram_icon("#FFFFFF", 16))
+        self.btn_telegram_assistant.setIconSize(QSize(16, 16))
+        self.btn_telegram_assistant.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_telegram_assistant.clicked.connect(self.open_telegram_assistant)
+        row_tg.addWidget(self.btn_telegram_assistant)
+        row_tg.addStretch()
+        layout_app.addLayout(row_tg)
 
         layout.addWidget(app_box)
 
@@ -989,6 +1026,10 @@ class DeveloperView(QWidget):
             QMessageBox.information(self, "موفقیت", "اطلاعات برنامه‌نویس با موفقیت به‌روزرسانی شد.")
         except Exception as e:
             QMessageBox.critical(self, "خطا", f"خطا در ثبت اطلاعات برنامه‌نویس: {str(e)}")
+
+    def open_telegram_assistant(self):
+        dlg = TelegramAssistantDialog(parent=self)
+        dlg.exec()
 
     def save_license_status(self):
         if not CurrentUser.is_admin():

@@ -2148,6 +2148,69 @@ async def api_telegram_webhook(
     return JSONResponse(result if isinstance(result, dict) else {"ok": True})
 
 
+@app.post("/api/telegram/link-token")
+async def api_telegram_link_token(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("phone", ""))
+    if not phone:
+        return JSONResponse(
+            {"success": False, "detail": "شماره موبایل واردشده معتبر نیست."},
+            status_code=400,
+        )
+
+    trainer_name = str(body.get("trainer_name") or "").strip()[:120]
+    bot_username = os.environ.get("TELEGRAM_BOT_USERNAME", "nemovapp_bot").strip().lstrip("@") or "nemovapp_bot"
+    tok_info = db.create_telegram_link_token(phone=phone, trainer_name=trainer_name, ttl_seconds=600)
+    token = tok_info["token"]
+    start_param = f"link_{token}"
+    links = db.get_telegram_links_by_phone(phone)
+    primary = links[0] if links else None
+    return JSONResponse({
+        "success": True,
+        "token": token,
+        "bot_username": bot_username,
+        "deep_link": f"https://t.me/{bot_username}?start={start_param}",
+        "start_param": start_param,
+        "expires_in": int(tok_info.get("expires_in") or 600),
+        "connected": bool(primary),
+        "telegram_username": str(primary.get("telegram_username") or "") if primary else "",
+        "full_name": str(primary.get("full_name") or "") if primary else "",
+        "linked_at": str(primary.get("linked_at") or "") if primary else "",
+    })
+
+
+@app.get("/api/telegram/status")
+def api_telegram_status(phone: str = "", x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    norm_phone = normalize_iran_mobile(phone)
+    if not norm_phone:
+        return JSONResponse(
+            {"success": False, "detail": "شماره موبایل واردشده معتبر نیست."},
+            status_code=400,
+        )
+    bot_username = os.environ.get("TELEGRAM_BOT_USERNAME", "nemovapp_bot").strip().lstrip("@") or "nemovapp_bot"
+    links = db.get_telegram_links_by_phone(norm_phone)
+    primary = links[0] if links else None
+    return JSONResponse({
+        "success": True,
+        "phone": norm_phone,
+        "connected": bool(primary),
+        "telegram_username": str(primary.get("telegram_username") or "") if primary else "",
+        "full_name": str(primary.get("full_name") or "") if primary else "",
+        "linked_at": str(primary.get("linked_at") or "") if primary else "",
+        "bot_username": bot_username,
+    })
+
+
 cloud_app = app
 try:
     from .asgi_router import HostDispatchASGI

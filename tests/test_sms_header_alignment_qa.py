@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QFontDatabase
 from PyQt6.QtWidgets import QApplication, QHBoxLayout
 
@@ -56,43 +55,50 @@ class TestSmsHeaderAlignmentQA(unittest.TestCase):
         self.app.processEvents()
         return sv
 
-    def test_01_sms_header_inline_balance_and_uniform_heights(self):
+    def test_01_sms_header_model1_option_a_unified_capsule(self):
+        from nemov.views.components.telegram_assistant_dialog import TelegramIconButton
+
         sv = self._create_sms_view()
         try:
-            # Inline horizontal layout & exact caption
+            # Unified emerald capsule card_balance containing caption + val + "+ شارژ"
             self.assertIsInstance(sv.card_balance.layout(), QHBoxLayout)
-            self.assertEqual(sv.lbl_b_caption.text(), "اعتبار پیامک باقیمانده:")
+            self.assertEqual(sv.lbl_b_caption.text(), "پیامک:")
+            self.assertEqual(sv.btn_buy_pkg.text(), "+ شارژ")
+            self.assertIs(sv.btn_buy_pkg.parentWidget(), sv.card_balance)
 
-            # Test all balance states
             sv.on_balance_received({"success": True, "remaining": 92, "total_credited": 100})
+            sv.on_wallet_balance_received({"success": True, "balance_toman": 50000})
             self.app.processEvents()
             self.assertEqual(sv.lbl_balance_val.text(), "92 عدد")
             self.assertEqual(sv._balance_state, "positive")
+            self.assertIn("کیف پول:", sv.btn_wallet.text())
 
-            # Uniform 38px height across card_balance, btn_refresh_bal, and btn_buy_pkg
+            # Uniform 38px outer height across card_balance, btn_wallet, btn_refresh_bal, btn_telegram_bot
             self.assertEqual(sv.card_balance.height(), 38)
+            self.assertEqual(sv.btn_buy_pkg.height(), 28)
+            self.assertEqual(sv.btn_wallet.height(), 38)
             self.assertEqual(sv.btn_refresh_bal.height(), 38)
-            self.assertEqual(sv.btn_buy_pkg.height(), 38)
+            self.assertEqual(sv.btn_refresh_bal.width(), 38)
+            self.assertEqual(sv.btn_refresh_bal.text(), "")
+            self.assertIsInstance(sv.btn_telegram_bot, TelegramIconButton)
+            self.assertEqual(sv.btn_telegram_bot.height(), 38)
+            self.assertEqual(sv.btn_telegram_bot.width(), 38)
 
-            # Vertical alignment & horizontal RTL order + uniform 8px spacing
+            # Vertical alignment inside header bar
             g_card = sv.card_balance.geometry()
+            g_wal = sv.btn_wallet.geometry()
             g_ref = sv.btn_refresh_bal.geometry()
-            g_buy = sv.btn_buy_pkg.geometry()
+            g_tg = sv.btn_telegram_bot.geometry()
+            self.assertLessEqual(abs(g_card.y() - g_wal.y()), 1)
+            self.assertLessEqual(abs(g_wal.y() - g_ref.y()), 1)
+            self.assertLessEqual(abs(g_ref.y() - g_tg.y()), 1)
 
-            self.assertLessEqual(abs(g_card.y() - g_ref.y()), 1)
-            self.assertLessEqual(abs(g_ref.y() - g_buy.y()), 1)
-            self.assertGreater(g_card.x(), g_ref.x())
-            self.assertGreater(g_ref.x(), g_buy.x())
-
-            gap1 = g_card.x() - (g_ref.x() + g_ref.width())
-            gap2 = g_ref.x() - (g_buy.x() + g_buy.width())
-            self.assertEqual(gap1, 8)
-            self.assertEqual(gap2, 8)
-
-            # Inline RTL caption & value inside card_balance without vertical clipping
-            self.assertGreater(sv.lbl_b_caption.geometry().x(), sv.lbl_balance_val.geometry().x())
-            self.assertTrue(sv.card_balance.rect().contains(sv.lbl_b_caption.geometry()))
-            self.assertTrue(sv.card_balance.rect().contains(sv.lbl_balance_val.geometry()))
+            # Inside card_balance: caption, value, and "+ شارژ" fit with zero clipping
+            for child in (sv.lbl_b_caption, sv.lbl_balance_val, sv.btn_buy_pkg):
+                self.assertTrue(
+                    sv.card_balance.rect().contains(child.geometry()),
+                    f"Clipped child {child.objectName() or child.text()}: {child.geometry()} vs {sv.card_balance.rect()}",
+                )
 
             # Boundary states: zero_wait, zero_expired, offline
             for payload, expected_state in (
@@ -117,6 +123,7 @@ class TestSmsHeaderAlignmentQA(unittest.TestCase):
         sv = self._create_sms_view()
         try:
             sv.on_balance_received({"success": True, "remaining": 92, "total_credited": 100})
+            sv.on_wallet_balance_received({"success": True, "balance_toman": 50000})
             self.app.processEvents()
 
             ThemeManager.apply_theme("crimson_fury", self.app, animate=False)

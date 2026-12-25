@@ -21,6 +21,26 @@ from nemov.database.connection import SessionLocal
 from nemov.models.database_models import Member, SystemSetting
 from nemov.utils.jalali_date import get_today_shamsi, is_membership_active
 from nemov.utils.theme_manager import ThemeManager
+from nemov.views.components.telegram_assistant_dialog import (
+    TelegramAssistantDialog,
+    TelegramIconButton,
+    make_refresh_icon,
+)
+
+
+class _TelegramStatusThread(QThread):
+    finished_signal = pyqtSignal(dict)
+
+    def __init__(self, phone: str):
+        super().__init__()
+        self.phone = phone
+
+    def run(self):
+        try:
+            res = SmsService.get_telegram_connection_status(self.phone)
+        except Exception:
+            res = {"success": False, "connected": False}
+        self.finished_signal.emit(res if isinstance(res, dict) else {"success": False, "connected": False})
 
 
 class SmsBalanceThread(QThread):
@@ -533,6 +553,12 @@ class SmsView(QWidget):
             ThemeManager.theme_changed.disconnect(self._on_theme_changed)
         except (RuntimeError, TypeError):
             pass
+        tg_thr = getattr(self, "_tg_status_thread", None)
+        if tg_thr is not None:
+            try:
+                tg_thr.finished_signal.disconnect(self._on_tg_status_received)
+            except (RuntimeError, TypeError):
+                pass
         for tbl_attr in ("table_members", "table_history"):
             tbl = getattr(self, tbl_attr, None)
             if tbl is not None and hasattr(tbl, "stop_smooth_scroll"):
@@ -543,29 +569,34 @@ class SmsView(QWidget):
         if pal is None:
             pal = ThemeManager.get_current_palette()
         state = getattr(self, "_balance_state", "loading")
-        if hasattr(self, "lbl_b_caption"):
-            _, b_fg, _, _ = ThemeManager.get_tone_colors("blue", pal)
-            self.lbl_b_caption.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {b_fg}; background: transparent; border: none;")
 
         if state == "positive":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("emerald", pal)
-            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            cap_col = fg
+            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 9px; }}")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "zero_wait":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("amber", pal)
-            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            cap_col = fg
+            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 9px; }}")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 12px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "zero_expired":
             bg, fg, bd, _ = ThemeManager.get_tone_colors("rose", pal)
-            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; font-weight: bold; color: {fg}; background: transparent; border: none;")
+            cap_col = fg
+            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 9px; }}")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 12px; font-weight: bold; color: {fg}; background: transparent; border: none;")
         elif state == "offline":
-            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 13px; color: {pal.text_muted}; background: transparent; border: none;")
+            cap_col = pal.text_muted
+            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 9px; }}")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 12px; color: {pal.text_muted}; background: transparent; border: none;")
         else:
             _, b_fg, _, _ = ThemeManager.get_tone_colors("blue", pal)
-            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 8px; }}")
-            self.lbl_balance_val.setStyleSheet(f"font-size: 14px; font-weight: bold; color: {b_fg}; background: transparent; border: none;")
+            cap_col = b_fg
+            self.card_balance.setStyleSheet(f"QFrame#cardBalance {{ background-color: {pal.bg_surface}; border: 1px solid {pal.border_light}; border-radius: 9px; }}")
+            self.lbl_balance_val.setStyleSheet(f"font-size: 12px; font-weight: bold; color: {b_fg}; background: transparent; border: none;")
+
+        if hasattr(self, "lbl_b_caption"):
+            self.lbl_b_caption.setStyleSheet(f"font-size: 12px; font-weight: 500; color: {cap_col}; background: transparent; border: none;")
 
     def _apply_theme_style(self):
         pal = ThemeManager.get_current_palette()
@@ -631,7 +662,27 @@ class SmsView(QWidget):
             """)
             self._update_wallet_button_text()
         if hasattr(self, "btn_refresh_bal"):
-            self.btn_refresh_bal.setStyleSheet(refresh_btn_qss)
+            self.btn_refresh_bal.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {pal.btn_sec_bg};
+                    color: {pal.btn_sec_text};
+                    border: 1px solid {pal.btn_sec_border};
+                    border-radius: 9px;
+                    padding: 0px;
+                }}
+                QPushButton:hover {{
+                    background-color: {pal.btn_sec_hover};
+                    border-color: {pal.input_focus_border};
+                }}
+                QPushButton:disabled {{
+                    background-color: {pal.bg_surface};
+                    border: 1px solid {pal.border_light};
+                }}
+            """)
+            self.btn_refresh_bal.setIcon(make_refresh_icon(pal.btn_sec_text, 18))
+            self.btn_refresh_bal.setIconSize(QSize(18, 18))
+        if hasattr(self, "btn_telegram_bot"):
+            self.btn_telegram_bot.apply_theme(pal)
         if hasattr(self, "btn_refresh_history"):
             self.btn_refresh_history.setStyleSheet(sec_btn_qss)
         if hasattr(self, "btn_run_check_now"):
@@ -987,7 +1038,7 @@ class SmsView(QWidget):
         title_box.addWidget(lbl_sub)
         header_layout.addLayout(title_box, 1)
 
-        # Wallet Info
+        # Wallet & SMS Unified Header Controls (Model 1 Option A)
         wallet_box = QHBoxLayout()
         wallet_box.setSpacing(8)
 
@@ -995,17 +1046,42 @@ class SmsView(QWidget):
         self.card_balance.setObjectName("cardBalance")
         self.card_balance.setFixedHeight(38)
         cb_layout = QHBoxLayout(self.card_balance)
-        cb_layout.setContentsMargins(14, 0, 14, 0)
-        cb_layout.setSpacing(6)
+        cb_layout.setContentsMargins(4, 4, 12, 4)
+        cb_layout.setSpacing(10)
         cb_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        self.lbl_b_caption = QLabel("اعتبار پیامک باقیمانده:")
-        self.lbl_balance_val = QLabel("در حال دریافت...")
+
+        self.lbl_b_caption = QLabel("پیامک:")
+        self.lbl_balance_val = QLabel("در حال دریافت")
+        self.btn_buy_pkg = QPushButton("+ شارژ")
+        self.btn_buy_pkg.setFixedHeight(28)
+        self.btn_buy_pkg.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_buy_pkg.setToolTip("خرید و شارژ بسته پیامکی")
+        self.btn_buy_pkg.setStyleSheet("""
+            QPushButton {
+                background-color: #10B981;
+                color: #FFFFFF;
+                border: none;
+                border-radius: 7px;
+                padding: 0px 12px;
+                font-size: 12px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #059669;
+            }
+            QPushButton:pressed {
+                background-color: #047857;
+            }
+        """)
+        self.btn_buy_pkg.clicked.connect(self.show_recharge_dialog)
+
         cb_layout.addWidget(self.lbl_b_caption, 0, Qt.AlignmentFlag.AlignVCenter)
         cb_layout.addWidget(self.lbl_balance_val, 0, Qt.AlignmentFlag.AlignVCenter)
+        cb_layout.addWidget(self.btn_buy_pkg, 0, Qt.AlignmentFlag.AlignVCenter)
         wallet_box.addWidget(self.card_balance, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # Wallet balance pill button with dropdown menu (Top-up & History)
-        self.btn_wallet = QPushButton("اعتبار کیف پول: ۰ تومان")
+        # Compact Wallet balance pill button with dropdown menu (Top-up & History)
+        self.btn_wallet = QPushButton("کیف پول: ۰ تومان")
         self.btn_wallet.setObjectName("btnWalletMenu")
         self.btn_wallet.setFixedHeight(38)
         self.btn_wallet.setIconSize(QSize(12, 12))
@@ -1015,36 +1091,23 @@ class SmsView(QWidget):
         self.btn_wallet.clicked.connect(self._show_wallet_menu)
         wallet_box.addWidget(self.btn_wallet, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        # Refresh & Recharge Buttons (side-by-side horizontally with uniform height)
+        # Compact Icon Buttons: Refresh & Telegram Assistant (uniform 38x38)
         btn_box = QHBoxLayout()
         btn_box.setSpacing(8)
 
-        self.btn_refresh_bal = QPushButton("🔄 به‌روزرسانی موجودی")
-        self.btn_refresh_bal.setFixedHeight(38)
+        self.btn_refresh_bal = QPushButton("")
+        self.btn_refresh_bal.setFixedSize(38, 38)
+        self.btn_refresh_bal.setIconSize(QSize(18, 18))
+        self.btn_refresh_bal.setToolTip("به‌روزرسانی موجودی پیامک و کیف پول")
         self.btn_refresh_bal.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_refresh_bal.clicked.connect(self.refresh_balance)
 
-        self.btn_buy_pkg = QPushButton("⚡ شارژ بسته پیامکی")
-        self.btn_buy_pkg.setFixedHeight(38)
-        self.btn_buy_pkg.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_buy_pkg.setStyleSheet("""
-            QPushButton {
-                background-color: #059669;
-                color: #FFFFFF;
-                border: none;
-                border-radius: 8px;
-                padding: 0px 14px;
-                font-size: 12px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #047857;
-            }
-        """)
-        self.btn_buy_pkg.clicked.connect(self.show_recharge_dialog)
+        self.btn_telegram_bot = TelegramIconButton(self)
+        self.btn_telegram_bot.setToolTip("دستیار هوشمند تلگرام نمو")
+        self.btn_telegram_bot.clicked.connect(self.show_telegram_assistant_dialog)
 
         btn_box.addWidget(self.btn_refresh_bal, 0, Qt.AlignmentFlag.AlignVCenter)
-        btn_box.addWidget(self.btn_buy_pkg, 0, Qt.AlignmentFlag.AlignVCenter)
+        btn_box.addWidget(self.btn_telegram_bot, 0, Qt.AlignmentFlag.AlignVCenter)
         wallet_box.addLayout(btn_box)
 
         header_layout.addLayout(wallet_box)
@@ -1693,7 +1756,7 @@ class SmsView(QWidget):
     # =========================================================================
 
     def refresh_balance(self):
-        self.lbl_balance_val.setText("در حال استعلام...")
+        self.lbl_balance_val.setText("در حال استعلام")
         self._balance_state = "loading"
         self._apply_balance_card_style()
         self.btn_refresh_bal.setEnabled(False)
@@ -1705,6 +1768,31 @@ class SmsView(QWidget):
         self.wallet_bal_thread = WalletBalanceThread()
         self.wallet_bal_thread.finished_signal.connect(self.on_wallet_balance_received)
         self.wallet_bal_thread.start()
+
+        # Non-blocking check for Telegram connection status dot (only if phone configured)
+        try:
+            phone = str(SmsService.get_trainer_phone() or "").strip()
+        except Exception:
+            phone = ""
+        if phone and phone != "-" and hasattr(self, "btn_telegram_bot"):
+            prev_thr = getattr(self, "_tg_status_thread", None)
+            if prev_thr is None or not prev_thr.isRunning():
+                self._tg_status_thread = _TelegramStatusThread(phone)
+                self._tg_status_thread.finished_signal.connect(self._on_tg_status_received)
+                self._tg_status_thread.start()
+
+    def _on_tg_status_received(self, res: dict):
+        try:
+            if hasattr(self, "btn_telegram_bot") and isinstance(res, dict) and res.get("success"):
+                self.btn_telegram_bot.set_connected(bool(res.get("connected")))
+        except RuntimeError:
+            pass
+
+    def show_telegram_assistant_dialog(self):
+        dlg = TelegramAssistantDialog(parent=self)
+        if hasattr(self, "btn_telegram_bot"):
+            dlg.connection_status_changed.connect(self.btn_telegram_bot.set_connected)
+        dlg.exec()
 
     def on_wallet_balance_received(self, res: dict):
         if isinstance(res, dict) and res.get("success"):
@@ -1752,7 +1840,7 @@ class SmsView(QWidget):
         is_open = bool(getattr(self, "_wallet_menu_open", False))
         pal = ThemeManager.get_current_palette()
         _, a_fg, _, _ = ThemeManager.get_tone_colors("amber", pal)
-        self.btn_wallet.setText(f" اعتبار کیف پول: {formatted} تومان")
+        self.btn_wallet.setText(f" کیف پول: {formatted} تومان")
         self.btn_wallet.setIcon(self._make_wallet_chevron_icon(a_fg, pointing_up=is_open))
         self.btn_wallet.setIconSize(QSize(12, 12))
         self.btn_wallet.setProperty("wallet_arrow", "up" if is_open else "down")

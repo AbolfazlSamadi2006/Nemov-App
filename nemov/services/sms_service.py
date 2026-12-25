@@ -109,6 +109,7 @@ class SmsService:
     SMS_UNIT_PRICE_TOMAN = 300
     WALLET_MIN_TOPUP_TOMAN = 10_000
     WALLET_MAX_TOPUP_TOMAN = 1_000_000
+    TELEGRAM_BOT_USERNAME = "nemovapp_bot"
     DUPLICATE_WINDOW_HOURS = DUPLICATE_WINDOW_HOURS
     DEFAULT_DUPLICATE_WINDOW_HOURS = DEFAULT_DUPLICATE_WINDOW_HOURS
     SMS_TYPE_LABELS_FA = SMS_TYPE_LABELS_FA
@@ -414,6 +415,98 @@ class SmsService:
         except Exception as e:
             logger.warning(f"Error fetching wallet balance: {e}")
             return {"success": False, "balance_toman": 0, "detail": f"خطا در اتصال به سرور: {str(e)}"}
+
+    # =========================================================================
+    # Telegram Assistant Deep-Link & Connection Status APIs
+    # =========================================================================
+
+    @classmethod
+    def get_telegram_link_info(
+        cls,
+        phone: Optional[str] = None,
+        trainer_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Requests a single-use deep-link QR token and current Telegram connection status."""
+        norm_phone = cls.normalize_phone_number(phone if phone is not None else cls.get_trainer_phone())
+        bot_user = cls.TELEGRAM_BOT_USERNAME
+        fallback = {
+            "success": False,
+            "offline": True,
+            "phone": norm_phone,
+            "bot_username": bot_user,
+            "deep_link": f"https://t.me/{bot_user}",
+            "start_param": "",
+            "connected": False,
+            "telegram_username": "",
+            "full_name": "",
+            "linked_at": "",
+        }
+        if not norm_phone or norm_phone == "-":
+            fallback["offline"] = False
+            fallback["phone"] = ""
+            fallback["detail"] = "شماره موبایل مربی ثبت نشده است."
+            return fallback
+
+        resolved_name = (trainer_name if trainer_name is not None else cls.get_trainer_name()) or ""
+        url = f"{cls._get_base_url()}/api/telegram/link-token"
+        payload = {"phone": norm_phone, "trainer_name": resolved_name}
+        try:
+            req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=req_data, method="POST")
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.4")
+
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    data.setdefault("phone", norm_phone)
+                    data.setdefault("bot_username", bot_user)
+                    data.setdefault("offline", False)
+                    return data
+                return fallback
+        except Exception as exc:
+            logger.warning(f"Error fetching Telegram link token: {exc}")
+            return fallback
+
+    @classmethod
+    def get_telegram_connection_status(cls, phone: Optional[str] = None) -> Dict[str, Any]:
+        """Fetches whether the coach's phone is currently linked to the Telegram assistant bot."""
+        norm_phone = cls.normalize_phone_number(phone if phone is not None else cls.get_trainer_phone())
+        bot_user = cls.TELEGRAM_BOT_USERNAME
+        fallback = {
+            "success": False,
+            "offline": True,
+            "phone": norm_phone,
+            "connected": False,
+            "telegram_username": "",
+            "full_name": "",
+            "linked_at": "",
+            "bot_username": bot_user,
+        }
+        if not norm_phone or norm_phone == "-":
+            fallback["offline"] = False
+            fallback["phone"] = ""
+            return fallback
+
+        query = urllib.parse.urlencode({"phone": norm_phone})
+        url = f"{cls._get_base_url()}/api/telegram/status?{query}"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.4")
+
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    data.setdefault("phone", norm_phone)
+                    data.setdefault("bot_username", bot_user)
+                    data.setdefault("offline", False)
+                    return data
+                return fallback
+        except Exception as exc:
+            logger.warning(f"Error checking Telegram connection status: {exc}")
+            return fallback
 
     @classmethod
     def get_wallet_transactions(cls, trainer_phone: str = None, limit: int = 50) -> Dict[str, Any]:

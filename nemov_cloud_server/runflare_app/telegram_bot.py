@@ -422,6 +422,42 @@ class TelegramBotService:
             await self._prompt_otp_login(chat_id, prefix="🚪 از حساب کاربری خارج شدید.\n\n")
             return {"ok": True, "action": "logout"}
 
+        if text.startswith("/start ") and text.split(" ", 1)[1].strip().startswith("link_"):
+            payload = text.split(" ", 1)[1].strip()
+            token = payload[len("link_"):].strip()
+            rec = self.db.consume_telegram_link_token(token) if token else None
+            if rec and rec.get("phone"):
+                linked_phone = str(rec["phone"])
+                coach_name = str(rec.get("trainer_name") or "").strip()
+                if not coach_name:
+                    sub_info = self._get_coach_subscription_info(linked_phone)
+                    coach_name = str(sub_info.get("full_name") or "").strip()
+                if not coach_name:
+                    sms_acc = self.db.get_sms_account(linked_phone) or {}
+                    coach_name = str(sms_acc.get("trainer_name") or "").strip()
+                if not coach_name:
+                    coach_name = str(from_user.get("first_name") or "مربی").strip() or "مربی"
+                role_mode = "admin_as_coach" if is_admin_chat(chat_id) else "coach"
+                self.db.upsert_telegram_link(
+                    chat_id=chat_id,
+                    phone=linked_phone,
+                    telegram_username=username,
+                    full_name=coach_name,
+                    role_mode=role_mode,
+                    state_dict={},
+                    linked_at=datetime.now(timezone.utc).isoformat(),
+                )
+                await self._send_coach_menu(
+                    chat_id,
+                    prefix="✅ حساب مربی شما با موفقیت و بدون نیاز به کد تایید پیامکی متصل شد!\n\n",
+                )
+                return {"ok": True, "action": "deep_link_connected", "phone": linked_phone}
+            await self._prompt_otp_login(
+                chat_id,
+                prefix="⚠️ لینک اتصال منقضی یا قبلاً استفاده شده است. می‌توانید کد QR جدید بگیرید یا شماره موبایل خود را ارسال کنید.\n\n",
+            )
+            return {"ok": True, "action": "deep_link_expired"}
+
         if text.startswith("/start") or text.startswith("/menu"):
             self._clear_state(chat_id)
             if is_admin_chat(chat_id) and link.get("role_mode") != "admin_as_coach":
