@@ -146,7 +146,7 @@ class PasswordRecoveryDialog(QDialog):
         # OTP Verification Container (Hidden initially)
         self.otp_verify_box = QFrame()
         self.otp_verify_box.setObjectName("otp_verify_box")
-        self.otp_verify_box.setStyleSheet(f"QFrame#otp_verify_box {{ background-color: {palette.bg_surface}; border: 1px dashed {palette.primary}; border-radius: 8px; padding: 8px; }}")
+        self.otp_verify_box.setStyleSheet(f"QFrame#otp_verify_box {{ background-color: {palette.bg_surface}; border: 1px solid {palette.primary}; border-radius: 8px; padding: 8px; }}")
         otp_box_layout = QVBoxLayout(self.otp_verify_box)
         otp_box_layout.setSpacing(6)
 

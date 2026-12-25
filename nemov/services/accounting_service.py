@@ -6,6 +6,7 @@ from nemov.models.database_models import ClubExpense, TuitionPayment, Member, Us
 from nemov.utils.jalali_date import (
     get_today_shamsi, parse_shamsi, format_shamsi, is_valid_shamsi
 )
+from nemov.utils.persian_input import parse_persian_float, persian_search_variants
 from nemov.utils.logger import log_info, log_error
 
 EXPENSE_CATEGORIES = [
@@ -77,42 +78,72 @@ class AccountingService:
             session.close()
 
     @staticmethod
+    def _parse_date_bound(raw_date):
+        if not raw_date:
+            return None
+        s = str(raw_date).strip()
+        if not s:
+            return None
+        try:
+            return parse_shamsi(s)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _in_date_range(raw_date: str, start_jdate, end_jdate) -> bool:
+        if start_jdate is None and end_jdate is None:
+            return True
+        if not raw_date:
+            return False
+        try:
+            jdate = parse_shamsi(raw_date)
+        except Exception:
+            return False
+        if start_jdate is not None and jdate < start_jdate:
+            return False
+        if end_jdate is not None and jdate > end_jdate:
+            return False
+        return True
+
+    @staticmethod
+    def _norm_sort_date(raw_date: str) -> str:
+        if not raw_date:
+            return ""
+        return format_shamsi(raw_date) if is_valid_shamsi(raw_date) else str(raw_date)
+
+    @staticmethod
     def get_financial_summary(start_date=None, end_date=None, user_id=None):
         """
         Calculates total income, total expense, and net profit for given date range and optional trainer.
         """
+        start_jd = AccountingService._parse_date_bound(format_shamsi(start_date) if (start_date and is_valid_shamsi(start_date)) else start_date)
+        end_jd = AccountingService._parse_date_bound(format_shamsi(end_date) if (end_date and is_valid_shamsi(end_date)) else end_date)
         session = get_session()
         try:
             # 1. Income query (Tuition payments)
-            inc_query = session.query(
-                func.coalesce(func.sum(TuitionPayment.amount), 0.0),
-                func.count(TuitionPayment.id)
-            )
+            inc_query = session.query(TuitionPayment)
             if user_id is not None and user_id > 0:
                 inc_query = inc_query.filter(TuitionPayment.user_id == user_id)
-            if start_date:
-                inc_query = inc_query.filter(TuitionPayment.payment_date_shamsi >= start_date)
-            if end_date:
-                inc_query = inc_query.filter(TuitionPayment.payment_date_shamsi <= end_date)
-            
-            total_income, income_count = inc_query.first() or (0.0, 0)
+            inc_rows = inc_query.all()
+            total_income = 0.0
+            income_count = 0
+            for inc in inc_rows:
+                if AccountingService._in_date_range(inc.payment_date_shamsi, start_jd, end_jd):
+                    total_income += float(inc.amount or 0.0)
+                    income_count += 1
 
             # 2. Expense query (Club expenses)
-            exp_query = session.query(
-                func.coalesce(func.sum(ClubExpense.amount), 0.0),
-                func.count(ClubExpense.id)
-            )
+            exp_query = session.query(ClubExpense)
             if user_id is not None and user_id > 0:
                 exp_query = exp_query.filter(ClubExpense.user_id == user_id)
-            if start_date:
-                exp_query = exp_query.filter(ClubExpense.expense_date_shamsi >= start_date)
-            if end_date:
-                exp_query = exp_query.filter(ClubExpense.expense_date_shamsi <= end_date)
+            exp_rows = exp_query.all()
+            total_expense = 0.0
+            expense_count = 0
+            for exp in exp_rows:
+                if AccountingService._in_date_range(exp.expense_date_shamsi, start_jd, end_jd):
+                    total_expense += float(exp.amount or 0.0)
+                    expense_count += 1
 
-            total_expense, expense_count = exp_query.first() or (0.0, 0)
-
-            total_income = float(total_income or 0.0)
-            total_expense = float(total_expense or 0.0)
             net_profit = total_income - total_expense
 
             return {
@@ -131,6 +162,9 @@ class AccountingService:
         """
         Returns unified list of transactions (income and expenses), sorted by date descending.
         """
+        start_jd = AccountingService._parse_date_bound(format_shamsi(start_date) if (start_date and is_valid_shamsi(start_date)) else start_date)
+        end_jd = AccountingService._parse_date_bound(format_shamsi(end_date) if (end_date and is_valid_shamsi(end_date)) else end_date)
+        variants = persian_search_variants(search_query) if (search_query and search_query.strip()) else []
         session = get_session()
         try:
             items = []
@@ -145,22 +179,22 @@ class AccountingService:
 
                 if user_id is not None and user_id > 0:
                     query = query.filter(TuitionPayment.user_id == user_id)
-                if start_date:
-                    query = query.filter(TuitionPayment.payment_date_shamsi >= start_date)
-                if end_date:
-                    query = query.filter(TuitionPayment.payment_date_shamsi <= end_date)
-                if search_query and search_query.strip():
-                    pattern = f"%{search_query.strip()}%"
-                    query = query.filter(
-                        or_(
+                if variants:
+                    conds = []
+                    for v in variants:
+                        pattern = f"%{v}%"
+                        conds.extend([
                             Member.first_name.like(pattern),
                             Member.last_name.like(pattern),
-                            TuitionPayment.notes.like(pattern)
-                        )
-                    )
+                            (Member.first_name + " " + Member.last_name).like(pattern),
+                            TuitionPayment.notes.like(pattern),
+                        ])
+                    query = query.filter(or_(*conds))
 
-                incomes = query.order_by(TuitionPayment.payment_date_shamsi.desc(), TuitionPayment.id.desc()).all()
+                incomes = query.order_by(TuitionPayment.id.desc()).all()
                 for inc in incomes:
+                    if not AccountingService._in_date_range(inc.payment_date_shamsi, start_jd, end_jd):
+                        continue
                     member_name = inc.member.full_name if inc.member else "ورزشکار نامشخص"
                     trainer_name = inc.trainer.display_name if inc.trainer else (inc.member.trainer.display_name if (inc.member and inc.member.trainer) else "باشگاه")
                     pay_type = inc.payment_type or "شهریه دوره ماهانه"
@@ -188,22 +222,21 @@ class AccountingService:
 
                 if user_id is not None and user_id > 0:
                     query = query.filter(ClubExpense.user_id == user_id)
-                if start_date:
-                    query = query.filter(ClubExpense.expense_date_shamsi >= start_date)
-                if end_date:
-                    query = query.filter(ClubExpense.expense_date_shamsi <= end_date)
-                if search_query and search_query.strip():
-                    pattern = f"%{search_query.strip()}%"
-                    query = query.filter(
-                        or_(
+                if variants:
+                    conds = []
+                    for v in variants:
+                        pattern = f"%{v}%"
+                        conds.extend([
                             ClubExpense.title.like(pattern),
                             ClubExpense.category.like(pattern),
-                            ClubExpense.description.like(pattern)
-                        )
-                    )
+                            ClubExpense.description.like(pattern),
+                        ])
+                    query = query.filter(or_(*conds))
 
-                expenses = query.order_by(ClubExpense.expense_date_shamsi.desc(), ClubExpense.id.desc()).all()
+                expenses = query.order_by(ClubExpense.id.desc()).all()
                 for exp in expenses:
+                    if not AccountingService._in_date_range(exp.expense_date_shamsi, start_jd, end_jd):
+                        continue
                     trainer_name = exp.user.display_name if exp.user else "مدیر باشگاه"
                     items.append({
                         "id": exp.id,
@@ -219,8 +252,8 @@ class AccountingService:
                         "member_id": None
                     })
 
-            # Sort combined transactions by Shamsi date descending
-            items.sort(key=lambda x: (x["date_shamsi"], x["id"]), reverse=True)
+            # Sort combined transactions by normalized Shamsi date descending
+            items.sort(key=lambda x: (AccountingService._norm_sort_date(x["date_shamsi"]), x["id"]), reverse=True)
             return items
         finally:
             session.close()
@@ -228,9 +261,10 @@ class AccountingService:
     @staticmethod
     def add_expense(title: str, amount: float, expense_date_shamsi: str, category: str = "متفرقه", description: str = "", user_id: int = None) -> ClubExpense:
         """Adds a new club expense."""
+        parsed_amount = parse_persian_float(amount, 0.0)
         if not title or not title.strip():
             raise ValueError("عنوان هزینه نمی‌تواند خالی باشد.")
-        if amount <= 0:
+        if parsed_amount <= 0:
             raise ValueError("مبلغ هزینه باید بیشتر از صفر باشد.")
         if not is_valid_shamsi(expense_date_shamsi):
             raise ValueError("تاریخ واردشده معتبر نمی‌باشد (فرمت: YYYY/MM/DD).")
@@ -239,7 +273,7 @@ class AccountingService:
         try:
             exp = ClubExpense(
                 title=title.strip(),
-                amount=float(amount),
+                amount=parsed_amount,
                 expense_date_shamsi=format_shamsi(expense_date_shamsi),
                 category=category.strip() if category else "متفرقه",
                 description=description.strip() if description else None,
@@ -261,9 +295,10 @@ class AccountingService:
     @staticmethod
     def update_expense(expense_id: int, title: str, amount: float, expense_date_shamsi: str, category: str, description: str = "", user_id: int = None) -> bool:
         """Updates an existing club expense."""
+        parsed_amount = parse_persian_float(amount, 0.0)
         if not title or not title.strip():
             raise ValueError("عنوان هزینه نمی‌تواند خالی باشد.")
-        if amount <= 0:
+        if parsed_amount <= 0:
             raise ValueError("مبلغ هزینه باید بیشتر از صفر باشد.")
         if not is_valid_shamsi(expense_date_shamsi):
             raise ValueError("تاریخ واردشده معتبر نمی‌باشد.")
@@ -274,7 +309,7 @@ class AccountingService:
             if not exp:
                 raise ValueError("رکورد هزینه مورد نظر یافت نشد.")
             exp.title = title.strip()
-            exp.amount = float(amount)
+            exp.amount = parsed_amount
             exp.expense_date_shamsi = format_shamsi(expense_date_shamsi)
             exp.category = category.strip() if category else "متفرقه"
             exp.description = description.strip() if description else None
@@ -314,7 +349,8 @@ class AccountingService:
     @staticmethod
     def add_tuition_payment(member_id: int, amount: float, payment_date_shamsi: str, user_id: int = None, payment_type: str = "شهریه دوره ماهانه", notes: str = "") -> TuitionPayment:
         """Records a new tuition payment."""
-        if amount <= 0:
+        parsed_amount = parse_persian_float(amount, 0.0)
+        if parsed_amount <= 0:
             raise ValueError("مبلغ شهریه باید بزرگتر از صفر باشد.")
         if not is_valid_shamsi(payment_date_shamsi):
             raise ValueError("تاریخ پرداخت معتبر نمی‌باشد.")
@@ -331,7 +367,7 @@ class AccountingService:
             tp = TuitionPayment(
                 member_id=member_id,
                 user_id=actual_user_id,
-                amount=float(amount),
+                amount=parsed_amount,
                 payment_date_shamsi=format_shamsi(payment_date_shamsi),
                 payment_type=payment_type.strip() if payment_type else "شهریه دوره ماهانه",
                 notes=notes.strip() if notes else None
@@ -339,7 +375,7 @@ class AccountingService:
             session.add(tp)
 
             # Update member's current tuition fee
-            member.tuition_fee = float(amount)
+            member.tuition_fee = parsed_amount
 
             # Auto-renew membership expiration date if payment is for a monthly cycle
             norm_type = (payment_type or "").strip()
@@ -350,14 +386,14 @@ class AccountingService:
                 if not curr_exp or days_until_expire(curr_exp) < 0:
                     base_d = format_shamsi(payment_date_shamsi) if payment_date_shamsi else today_sh
                 else:
-                    base_d = curr_exp
+                    base_d = format_shamsi(curr_exp) if is_valid_shamsi(curr_exp) else curr_exp
                 member.membership_expire_shamsi = add_months_shamsi(base_d, 1)
                 member.status = "active"
 
             session.commit()
             session.refresh(tp)
             mark_data_changed()
-            log_info(f"شهریه برای عضو {member.full_name} به مبلغ {amount:,} ثبت شد.")
+            log_info(f"شهریه برای عضو {member.full_name} به مبلغ {parsed_amount:,} ثبت شد.")
             return tp
         except Exception as e:
             session.rollback()
@@ -369,7 +405,8 @@ class AccountingService:
     @staticmethod
     def update_tuition_payment(payment_id: int, amount: float, payment_date_shamsi: str, payment_type: str = "شهریه دوره ماهانه", notes: str = "") -> bool:
         """Updates an existing tuition payment record."""
-        if amount <= 0:
+        parsed_amount = parse_persian_float(amount, 0.0)
+        if parsed_amount <= 0:
             raise ValueError("مبلغ شهریه باید بزرگتر از صفر باشد.")
         if not is_valid_shamsi(payment_date_shamsi):
             raise ValueError("تاریخ پرداخت معتبر نمی‌باشد.")
@@ -379,7 +416,7 @@ class AccountingService:
             tp = session.query(TuitionPayment).filter(TuitionPayment.id == payment_id).first()
             if not tp:
                 raise ValueError("رکورد پرداخت مورد نظر یافت نشد.")
-            tp.amount = float(amount)
+            tp.amount = parsed_amount
             tp.payment_date_shamsi = format_shamsi(payment_date_shamsi)
             tp.payment_type = payment_type.strip() if payment_type else "شهریه دوره ماهانه"
             tp.notes = notes.strip() if notes else None

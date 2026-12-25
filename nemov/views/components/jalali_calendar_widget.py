@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import pyqtSignal, Qt, QRectF, QSize
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 import jdatetime
-from nemov.utils.jalali_date import get_today_shamsi, parse_shamsi
+from nemov.utils.jalali_date import format_shamsi, get_today_shamsi, is_valid_shamsi, normalize_digits, parse_shamsi
 from nemov.utils.theme_manager import ThemeManager
 
 
@@ -300,11 +300,17 @@ class JalaliDatePicker(QWidget):
     def set_date(self, date_str):
         self.line_edit.setText(date_str or "")
 
+    def _normalized_text(self) -> str:
+        raw = self.line_edit.text().strip()
+        if not raw:
+            return ""
+        return format_shamsi(raw) if is_valid_shamsi(raw) else normalize_digits(raw)
+
     def get_date(self) -> str:
-        return self.line_edit.text().strip()
+        return self._normalized_text()
 
     def text(self) -> str:
-        return self.line_edit.text().strip()
+        return self._normalized_text()
 
     def setText(self, date_str):
         self.line_edit.setText(date_str or "")

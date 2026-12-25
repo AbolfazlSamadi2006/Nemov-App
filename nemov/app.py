@@ -32,6 +32,11 @@ class NemovApplication:
         except Exception:
             pass
         try:
+            from nemov.utils.persian_input import install_persian_input_filter
+            self._persian_input_filter = install_persian_input_filter(self.app)
+        except Exception:
+            pass
+        try:
             from nemov.utils.dialog_backdrop import install_dialog_backdrop
             self._dialog_backdrop = install_dialog_backdrop(self.app)
         except Exception:

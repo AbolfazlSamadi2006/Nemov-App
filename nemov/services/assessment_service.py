@@ -1,6 +1,7 @@
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import PhysicalAssessment, Member
-from nemov.utils.jalali_date import get_today_shamsi
+from nemov.utils.jalali_date import format_shamsi, get_today_shamsi, is_valid_shamsi
+from nemov.utils.persian_input import parse_persian_float
 from nemov.utils.bmr_calculator import (
     calculate_bmr_tdee,
     calculate_age_from_shamsi,
@@ -29,10 +30,7 @@ def _mean_pair(right_val: float, left_val: float) -> float:
 
 
 def _f(data: dict, key: str) -> float:
-    try:
-        return float(data.get(key, 0.0) or 0.0)
-    except (ValueError, TypeError):
-        return 0.0
+    return parse_persian_float(data.get(key), 0.0)
 
 
 class AssessmentService:
@@ -80,9 +78,11 @@ class AssessmentService:
                 if auto_bf is not None:
                     body_fat = auto_bf
 
+            raw_date = str(data.get("assessment_date_shamsi") or "").strip()
+            norm_date = (format_shamsi(raw_date) if is_valid_shamsi(raw_date) else raw_date) if raw_date else get_today_shamsi()
             assessment = PhysicalAssessment(
                 member_id=member_id,
-                assessment_date_shamsi=data.get("assessment_date_shamsi") or get_today_shamsi(),
+                assessment_date_shamsi=norm_date,
                 height_cm=input_height if input_height > 0 else None,
                 weight_kg=weight_kg,
                 body_fat_percentage=body_fat,
@@ -216,7 +216,8 @@ class AssessmentService:
                     body_fat = auto_bf
 
             if "assessment_date_shamsi" in data and data["assessment_date_shamsi"]:
-                assessment.assessment_date_shamsi = data["assessment_date_shamsi"]
+                raw_date = str(data["assessment_date_shamsi"]).strip()
+                assessment.assessment_date_shamsi = format_shamsi(raw_date) if is_valid_shamsi(raw_date) else raw_date
             assessment.height_cm = input_height if input_height > 0 else None
             assessment.weight_kg = weight_kg
             assessment.body_fat_percentage = body_fat

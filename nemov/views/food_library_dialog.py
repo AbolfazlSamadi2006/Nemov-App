@@ -23,7 +23,7 @@ class FoodFormDialog(QDialog):
         layout.setSpacing(12)
 
         self.txt_name = QLineEdit()
-        self.txt_name.setPlaceholderText("نام ماده غذایی به فارسی...")
+        self.txt_name.setPlaceholderText("نام ماده غذایی به فارسی")
 
         self.combo_cat = QComboBox()
         self.combo_cat.addItem("برنج و نان (کربوهیدرات)", "rice")

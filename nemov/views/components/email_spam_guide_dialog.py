@@ -158,7 +158,7 @@ class EmailSpamGuideDialog(QDialog):
         lbl_email_box.setStyleSheet(f"""
             background-color: {palette.bg_input};
             color: {palette.primary};
-            border: 1px dashed {palette.primary};
+            border: 1px solid {palette.primary};
             border-radius: 6px;
             font-family: Consolas, monospace;
             font-size: 13px;

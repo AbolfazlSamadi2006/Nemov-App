@@ -1449,7 +1449,7 @@ QLabel#status_pill {{
 
 QLabel#logo_preview_box {{
     background-color: {palette.bg_surface};
-    border: 2px dashed {palette.border_light};
+    border: 2px solid {palette.border_light};
     border-radius: 12px;
     color: {palette.text_muted};
     font-size: 26px;

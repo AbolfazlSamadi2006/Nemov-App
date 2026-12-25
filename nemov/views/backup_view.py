@@ -4,7 +4,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox, QGroupBox, QGridLayout, QFrame, QDialog, QScrollArea, QProgressBar, QInputDialog, QCheckBox, QAbstractItemView, QTabWidget
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread, QPoint
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QTimer, QThread, QPoint
 from PyQt6.QtGui import QPixmap, QColor, QBrush
 import config
 from nemov.services.backup_service import BackupService
@@ -15,6 +15,7 @@ from nemov.views.components.jalali_calendar_widget import JalaliDatePicker
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
 from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
 from nemov.utils.theme_manager import ThemeManager
+from nemov.views.trainer_register_dialog import _make_eye_icon
 
 
 class CloudBackupThread(QThread):
@@ -217,7 +218,10 @@ class BackupView(QWidget):
 
         # Tab 1: Profile
         if hasattr(self, "lbl_trainer_photo") and not self.selected_photo_path:
-            self.lbl_trainer_photo.setStyleSheet(f"border: 1px dashed {pal.border}; border-radius: 32px; color: {pal.text_muted};")
+            self.lbl_trainer_photo.setStyleSheet(
+                f"border: 1px solid {pal.border}; border-radius: 36px; color: {pal.text_muted}; "
+                f"font-size: 11px; font-weight: bold; padding: 4px;"
+            )
         if hasattr(self, "lbl_adm_desc"):
             self.lbl_adm_desc.setStyleSheet(f"color: {pal.text_secondary}; font-size: 13px;")
 
@@ -309,7 +313,7 @@ class BackupView(QWidget):
             self.lbl_logo_preview.setStyleSheet(f"""
                 QLabel#logo_preview_box {{
                     background-color: {pal.bg_surface};
-                    border: 2px dashed {pal.border_light};
+                    border: 2px solid {pal.border_light};
                     border-radius: 12px;
                     color: {pal.text_muted};
                     font-size: 26px;
@@ -527,7 +531,7 @@ class BackupView(QWidget):
 
         self.lbl_club_phone = QLabel("شماره تماس باشگاه:")
         self.txt_club_phone = QLineEdit()
-        self.txt_club_phone.setPlaceholderText("مثال: 0911... یا 011...")
+        self.txt_club_phone.setPlaceholderText("مثال: 09111234567 یا 01133221100")
         self.txt_club_phone.setFixedHeight(34)
 
         self.lbl_club_address = QLabel("آدرس کامل مجموعه:")
@@ -802,10 +806,14 @@ class BackupView(QWidget):
         grid_prof.setVerticalSpacing(10)
 
         # Row 0: Photo & Names
-        self.lbl_trainer_photo = QLabel("📷 بدون عکس")
-        self.lbl_trainer_photo.setFixedSize(65, 65)
+        self.lbl_trainer_photo = QLabel("بدون\nعکس")
+        self.lbl_trainer_photo.setFixedSize(72, 72)
+        self.lbl_trainer_photo.setWordWrap(True)
         self.lbl_trainer_photo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_trainer_photo.setStyleSheet("border: 1px dashed #666; border-radius: 32px; color: #888;")
+        self.lbl_trainer_photo.setStyleSheet(
+            "border: 1px solid #666; border-radius: 36px; color: #888; "
+            "font-size: 11px; font-weight: bold; padding: 4px;"
+        )
 
         btn_change_photo = QPushButton("📷 تغییر عکس مربی")
         btn_change_photo.setFixedHeight(36)
@@ -914,31 +922,35 @@ class BackupView(QWidget):
             }
         """
 
-        btn_eye_pass = QPushButton("👁️")
-        btn_eye_pass.setFixedSize(42, 36)
-        btn_eye_pass.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_eye_pass.setStyleSheet(EYE_STYLE)
-        btn_eye_pass.clicked.connect(lambda: self.toggle_eye(self.txt_password, btn_eye_pass))
+        self.btn_eye_pass = QPushButton("")
+        self.btn_eye_pass.setFixedSize(42, 36)
+        self.btn_eye_pass.setIconSize(QSize(18, 18))
+        self.btn_eye_pass.setIcon(_make_eye_icon("#FFFFFF", crossed=False, size=18))
+        self.btn_eye_pass.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_eye_pass.setStyleSheet(EYE_STYLE)
+        self.btn_eye_pass.clicked.connect(lambda: self.toggle_eye(self.txt_password, self.btn_eye_pass))
         pass_box = QHBoxLayout()
         pass_box.setSpacing(4)
         pass_box.addWidget(self.txt_password)
-        pass_box.addWidget(btn_eye_pass)
+        pass_box.addWidget(self.btn_eye_pass)
 
         self.txt_recovery_code = QLineEdit()
         self.txt_recovery_code.setFixedHeight(36)
         self.txt_recovery_code.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_recovery_code.setPlaceholderText("رمز ریکاوری مخفی مربی")
 
-        btn_eye_rec = QPushButton("👁️")
-        btn_eye_rec.setFixedSize(42, 36)
-        btn_eye_rec.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_eye_rec.setStyleSheet(EYE_STYLE)
-        btn_eye_rec.clicked.connect(lambda: self.toggle_eye(self.txt_recovery_code, btn_eye_rec))
+        self.btn_eye_rec = QPushButton("")
+        self.btn_eye_rec.setFixedSize(42, 36)
+        self.btn_eye_rec.setIconSize(QSize(18, 18))
+        self.btn_eye_rec.setIcon(_make_eye_icon("#FFFFFF", crossed=False, size=18))
+        self.btn_eye_rec.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_eye_rec.setStyleSheet(EYE_STYLE)
+        self.btn_eye_rec.clicked.connect(lambda: self.toggle_eye(self.txt_recovery_code, self.btn_eye_rec))
 
         rec_box = QHBoxLayout()
         rec_box.setSpacing(4)
         rec_box.addWidget(self.txt_recovery_code)
-        rec_box.addWidget(btn_eye_rec)
+        rec_box.addWidget(self.btn_eye_rec)
 
         grid_prof.addWidget(QLabel("نام کاربری:"), 2, 1)
         grid_prof.addWidget(self.txt_username, 2, 2)
@@ -1333,10 +1345,12 @@ class BackupView(QWidget):
     def toggle_eye(self, field: QLineEdit, button: QPushButton):
         if field.echoMode() == QLineEdit.EchoMode.Password:
             field.setEchoMode(QLineEdit.EchoMode.Normal)
-            button.setText("🙈")
+            button.setText("")
+            button.setIcon(_make_eye_icon("#FFFFFF", crossed=True, size=18))
         else:
             field.setEchoMode(QLineEdit.EchoMode.Password)
-            button.setText("👁️")
+            button.setText("")
+            button.setIcon(_make_eye_icon("#FFFFFF", crossed=False, size=18))
 
     def choose_trainer_photo(self):
         from nemov.utils.image_source_chooser import get_image_file_path
@@ -1452,16 +1466,20 @@ class BackupView(QWidget):
         resolved = resolve_image_path(photo_path)
         if resolved:
             pixmap = QPixmap(resolved)
-            circ = get_circular_pixmap(pixmap, 65)
+            circ = get_circular_pixmap(pixmap, 72)
             self.lbl_trainer_photo.setPixmap(circ)
             self.lbl_trainer_photo.setText("")
             self.lbl_trainer_photo.setStyleSheet("border: none; background: transparent;")
             if hasattr(self, "btn_remove_photo"):
                 self.btn_remove_photo.setVisible(True)
         else:
+            pal = ThemeManager.get_current_palette()
             self.lbl_trainer_photo.setPixmap(QPixmap())
-            self.lbl_trainer_photo.setText("📷 بدون عکس")
-            self.lbl_trainer_photo.setStyleSheet("border: 1px dashed #666; border-radius: 32px; color: #888;")
+            self.lbl_trainer_photo.setText("بدون\nعکس")
+            self.lbl_trainer_photo.setStyleSheet(
+                f"border: 1px solid {pal.border}; border-radius: 36px; color: {pal.text_muted}; "
+                f"font-size: 11px; font-weight: bold; padding: 4px;"
+            )
             if hasattr(self, "btn_remove_photo"):
                 self.btn_remove_photo.setVisible(False)
 
@@ -1839,7 +1857,7 @@ class BackupView(QWidget):
                 self.lbl_logo_preview.setStyleSheet(f"""
                     QLabel#logo_preview_box {{
                         background-color: {p.bg_surface};
-                        border: 2px dashed {p.border_light};
+                        border: 2px solid {p.border_light};
                         border-radius: 12px;
                         color: {p.text_muted};
                         font-size: 26px;

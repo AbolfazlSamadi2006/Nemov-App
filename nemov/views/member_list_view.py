@@ -96,7 +96,7 @@ class MemberListView(QWidget):
         self._search_debounce_timer.timeout.connect(self._on_search_debounced)
 
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("جستجو بر اساس نام یا شماره تلفن...")
+        self.txt_search.setPlaceholderText("جستجو بر اساس نام یا شماره تلفن")
         self.txt_search.textChanged.connect(self._schedule_search_load)
         self.txt_search.returnPressed.connect(self._flush_search_load)
 

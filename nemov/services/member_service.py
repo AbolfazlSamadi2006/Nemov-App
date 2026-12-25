@@ -1,8 +1,41 @@
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import Member, HealthRecord, MedicalDocument
-from nemov.utils.jalali_date import get_today_shamsi, is_membership_active, normalize_digits
+from nemov.utils.jalali_date import (
+    format_shamsi,
+    get_today_shamsi,
+    is_membership_active,
+    is_valid_shamsi,
+    normalize_digits,
+)
+from nemov.utils.persian_input import parse_persian_float, persian_search_variants
 from sqlalchemy import or_
 from sqlalchemy.orm import joinedload
+
+_MEMBER_DATE_FIELDS = (
+    "birth_date_shamsi",
+    "registration_date_shamsi",
+    "insurance_date_shamsi",
+    "membership_start_shamsi",
+    "membership_expire_shamsi",
+)
+
+
+def _clean_member_phone(raw_phone) -> str:
+    if raw_phone is None:
+        return ""
+    s = normalize_digits(str(raw_phone)).strip()
+    if s == "-":
+        return "-"
+    return s.replace(" ", "").replace("-", "").replace("–", "").replace("—", "")
+
+
+def _norm_shamsi_opt(raw):
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return s
+    return format_shamsi(s) if is_valid_shamsi(s) else normalize_digits(s)
 
 class MemberService:
     @staticmethod
@@ -21,19 +54,18 @@ class MemberService:
 
 
             if search_query:
-                clean_q = " ".join(search_query.strip().split())
-                if clean_q:
-                    pattern = f"%{clean_q}%"
-                    phone_pattern = f"%{normalize_digits(clean_q)}%"
-                    query = query.filter(
-                        or_(
+                variants = persian_search_variants(search_query)
+                if variants:
+                    conds = []
+                    for v in variants:
+                        pattern = f"%{v}%"
+                        conds.extend([
                             Member.first_name.like(pattern),
                             Member.last_name.like(pattern),
                             (Member.first_name + " " + Member.last_name).like(pattern),
                             Member.phone.like(pattern),
-                            Member.phone.like(phone_pattern),
-                        )
-                    )
+                        ])
+                    query = query.filter(or_(*conds))
 
             members = query.order_by(Member.id.desc()).all()
             
@@ -89,12 +121,20 @@ class MemberService:
     def create_member(data: dict) -> Member:
         session = get_session()
         try:
-            h_val = float(data.get("height_cm")) if data.get("height_cm") is not None and float(data.get("height_cm", 0)) > 0 else None
-            w_val = float(data.get("initial_weight_kg")) if data.get("initial_weight_kg") is not None and float(data.get("initial_weight_kg", 0)) > 0 else None
-            
-            reg_date = (data.get("registration_date_shamsi") or "").strip() or get_today_shamsi()
-            raw_exp = (data.get("membership_expire_shamsi") or "").strip()
-            raw_start = (data.get("membership_start_shamsi") or "").strip()
+            raw_h = data.get("height_cm")
+            h_parsed = parse_persian_float(raw_h, 0.0) if raw_h is not None else 0.0
+            h_val = h_parsed if h_parsed > 0 else None
+            raw_w = data.get("initial_weight_kg")
+            w_parsed = parse_persian_float(raw_w, 0.0) if raw_w is not None else 0.0
+            w_val = w_parsed if w_parsed > 0 else None
+            raw_fee = data.get("tuition_fee")
+            fee_val = parse_persian_float(raw_fee, 0.0) if raw_fee is not None else None
+
+            reg_date = _norm_shamsi_opt(data.get("registration_date_shamsi")) or get_today_shamsi()
+            raw_exp = _norm_shamsi_opt(data.get("membership_expire_shamsi")) or ""
+            raw_start = _norm_shamsi_opt(data.get("membership_start_shamsi")) or ""
+            birth_date = _norm_shamsi_opt(data.get("birth_date_shamsi"))
+            ins_date = _norm_shamsi_opt(data.get("insurance_date_shamsi"))
             requested_status = data.get("status", "active")
 
             if requested_status == "archived" or not raw_start:
@@ -107,8 +147,7 @@ class MemberService:
             # Satisfy NOT NULL constraints in DB even when creating an archived member without dates
             start_date = raw_start or reg_date
             exp_date = raw_exp or start_date
-            raw_phone = data.get("phone")
-            phone_val = normalize_digits(str(raw_phone)).strip() if raw_phone is not None else ""
+            phone_val = _clean_member_phone(data.get("phone"))
 
             from nemov.auth.authentication import CurrentUser
             curr_user_id = data.get("user_id") or CurrentUser.get_id()
@@ -120,13 +159,13 @@ class MemberService:
                 phone=phone_val,
                 gender=data.get("gender", "male"),
                 job=data.get("job"),
-                birth_date_shamsi=data.get("birth_date_shamsi"),
+                birth_date_shamsi=birth_date,
                 height_cm=h_val,
                 initial_weight_kg=w_val,
                 activity_level=data.get("activity_level", "moderately_active"),
                 registration_date_shamsi=reg_date,
-                insurance_date_shamsi=data.get("insurance_date_shamsi"),
-                tuition_fee=float(data.get("tuition_fee", 0.0) or 0.0) if data.get("tuition_fee") is not None else None,
+                insurance_date_shamsi=ins_date,
+                tuition_fee=fee_val,
                 membership_type=data.get("membership_type", "12_sessions"),
                 membership_start_shamsi=start_date,
                 membership_expire_shamsi=exp_date,
@@ -164,7 +203,14 @@ class MemberService:
             for key, val in data.items():
                 if hasattr(member, key):
                     if key == "phone" and val is not None:
-                        val = normalize_digits(str(val)).strip()
+                        val = _clean_member_phone(val)
+                    elif key in _MEMBER_DATE_FIELDS and val is not None:
+                        val = _norm_shamsi_opt(val)
+                    elif key in ("height_cm", "initial_weight_kg") and val is not None:
+                        parsed_num = parse_persian_float(val, 0.0)
+                        val = parsed_num if parsed_num > 0 else None
+                    elif key == "tuition_fee" and val is not None:
+                        val = parse_persian_float(val, 0.0)
                     setattr(member, key, val)
             
             if member.status == "archived" or not member.membership_start_shamsi or not member.membership_start_shamsi.strip():

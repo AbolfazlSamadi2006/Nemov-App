@@ -326,7 +326,7 @@ class NutritionEditorView(QWidget):
         lbl_title = QLabel("عنوان رژیم:")
         self.txt_title = QLineEdit()
         self.txt_title.setFixedHeight(30)
-        self.txt_title.setPlaceholderText("مثلاً: رژیم افزایش حجم عضلانی...")
+        self.txt_title.setPlaceholderText("مثلاً: رژیم افزایش حجم عضلانی")
         self.txt_title.textEdited.connect(lambda: self._snapshot_change())
 
         lbl_top_member = QLabel("ورزشکار:")
@@ -2087,7 +2087,7 @@ class NutritionEditorView(QWidget):
 
         txt_notes = QLineEdit(str(data.get("notes", "")))
         txt_notes.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        txt_notes.setPlaceholderText("توضیحات اختصاصی...")
+        txt_notes.setPlaceholderText("توضیحات اختصاصی")
 
         btn_del = QPushButton("🗑️ حذف")
         btn_del.setObjectName("danger_button")

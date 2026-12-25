@@ -104,7 +104,7 @@ class TuitionPaymentDialog(QDialog):
         # 6. Notes
         layout.addWidget(QLabel("توضیحات (اختیاری):"))
         self.txt_notes = QLineEdit()
-        self.txt_notes.setPlaceholderText("شماره فیش، شماره پیگیری، نحوه پرداخت و ...")
+        self.txt_notes.setPlaceholderText("شماره فیش، شماره پیگیری یا نحوه پرداخت")
         layout.addWidget(self.txt_notes)
 
         # Buttons

@@ -282,7 +282,7 @@ class LogViewerDialog(QDialog):
         filter_layout.addWidget(self.combo_order)
 
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("🔍 جستجو در متن یا شماره لاگ‌ها...")
+        self.txt_search.setPlaceholderText("🔍 جستجو در متن یا شماره لاگ‌ها")
         self.txt_search.setFixedHeight(34)
         self.txt_search.setMinimumWidth(160)
         self.txt_search.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -487,7 +487,7 @@ class LogViewerDialog(QDialog):
                     card += f"""
                     <tr>
                         <td colspan='2' style='padding: 0 12px 12px 12px;'>
-                            <div style='background-color: {body_bg}; border: 1px dashed {border_color}; border-radius: 6px; color: {body_text_col}; font-family: Consolas, monospace; font-size: 11px; padding: 8px; direction: ltr; text-align: left; white-space: pre-wrap;'>{body_text}</div>
+                            <div style='background-color: {body_bg}; border: 1px solid {border_color}; border-radius: 6px; color: {body_text_col}; font-family: Consolas, monospace; font-size: 11px; padding: 8px; direction: ltr; text-align: left; white-space: pre-wrap;'>{body_text}</div>
                         </td>
                     </tr>
                     """

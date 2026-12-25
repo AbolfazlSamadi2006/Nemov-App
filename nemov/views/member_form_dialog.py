@@ -12,7 +12,7 @@ from nemov.views.components.field_validator import (
     MicroWarningLabel, validate_weight, validate_height, validate_phone,
     validate_birthdate_age, validate_tuition_amount
 )
-from nemov.utils.jalali_date import add_months_shamsi, days_until_expire, format_shamsi
+from nemov.utils.jalali_date import add_months_shamsi, days_until_expire, format_shamsi, normalize_digits
 from nemov.utils.image_utils import (
     get_cached_circular_avatar,
     get_circular_pixmap,
@@ -584,7 +584,7 @@ class MemberFormDialog(QDialog):
         s_lay.addWidget(self._make_field_label("یادداشت‌های مربی:"))
         self.txt_notes = QTextEdit()
         self.txt_notes.setAcceptRichText(False)
-        self.txt_notes.setPlaceholderText("توضیحات، هدف تمرینی یا نکات پزشکی...")
+        self.txt_notes.setPlaceholderText("توضیحات، هدف تمرینی یا نکات پزشکی")
         self.txt_notes.setFixedHeight(72)
         s_lay.addWidget(self.txt_notes)
 
@@ -1389,10 +1389,16 @@ class MemberFormDialog(QDialog):
     def get_data(self) -> dict:
         phone_val = self.txt_phone.text().strip()
         if phone_val != "-":
-            phone_val = phone_val.translate(_ENG_DIGITS_TRANS)
+            phone_val = normalize_digits(phone_val).replace(" ", "").replace("-", "")
 
         raw_fee = self.txt_tuition_fee.text().strip()
-        raw_fee_clean = raw_fee.translate(_ENG_DIGITS_TRANS).replace(',', '').replace(' ', '')
+        raw_fee_clean = (
+            normalize_digits(raw_fee)
+            .replace(",", "")
+            .replace("٬", "")
+            .replace("،", "")
+            .replace(" ", "")
+        )
         tuition_val = float(raw_fee_clean) if raw_fee_clean.isdigit() else None
 
         return {

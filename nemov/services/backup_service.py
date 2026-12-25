@@ -609,15 +609,20 @@ class BackupService:
             filepath = config.BACKUPS_DIR / default_filename
             filename = default_filename
 
-        with zipfile.ZipFile(filepath, "w", zipfile.ZIP_DEFLATED) as zipf:
-            if config.DB_PATH.exists():
-                zipf.write(config.DB_PATH, arcname="nemov.db")
-            if config.UPLOADS_DIR.exists():
-                for root, _, files in os.walk(config.UPLOADS_DIR):
-                    for file in files:
-                        full_p = Path(root) / file
-                        rel_p = full_p.relative_to(config.DATA_DIR)
-                        zipf.write(full_p, arcname=str(rel_p))
+        checkpoint_wal("PASSIVE")
+        if filepath.suffix.lower() == ".db":
+            if not _atomic_sqlite_backup(config.DB_PATH, filepath):
+                shutil.copy2(config.DB_PATH, filepath)
+        else:
+            with zipfile.ZipFile(filepath, "w", zipfile.ZIP_DEFLATED) as zipf:
+                if config.DB_PATH.exists():
+                    zipf.write(config.DB_PATH, arcname="nemov.db")
+                if config.UPLOADS_DIR.exists():
+                    for root, _, files in os.walk(config.UPLOADS_DIR):
+                        for file in files:
+                            full_p = Path(root) / file
+                            rel_p = full_p.relative_to(config.DATA_DIR)
+                            zipf.write(full_p, arcname=str(rel_p))
 
         file_size_mb = round(os.path.getsize(filepath) / (1024 * 1024), 2)
         shamsi_display = f"{gregorian_to_shamsi(now.date())} {now.strftime('%H:%M:%S')}"
@@ -679,18 +684,20 @@ class BackupService:
         if not os.path.exists(filepath):
             raise FileNotFoundError("فایل بک‌آپ یافت نشد.")
 
-        if filepath.endswith(".zip"):
+        if zipfile.is_zipfile(filepath):
             _remove_wal_sidecars(config.DB_PATH)
             with zipfile.ZipFile(filepath, "r") as zipf:
                 zipf.extractall(config.DATA_DIR)
-        elif filepath.endswith(".db"):
+        else:
             _remove_wal_sidecars(config.DB_PATH)
             shutil.copy2(filepath, config.DB_PATH)
-            try:
-                config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
-                _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
-                shutil.copy2(filepath, config.APPDATA_DATA_DIR / "nemov.db")
-            except Exception:
-                pass
+            db_is_temp = _is_inside_temp_dir(config.DB_PATH)
+            if not db_is_temp or _is_inside_temp_dir(config.APPDATA_DATA_DIR):
+                try:
+                    config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    _remove_wal_sidecars(config.APPDATA_DATA_DIR / "nemov.db")
+                    shutil.copy2(filepath, config.APPDATA_DATA_DIR / "nemov.db")
+                except Exception:
+                    pass
 
         create_local_backup()

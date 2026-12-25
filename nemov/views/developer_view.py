@@ -166,7 +166,7 @@ class DeveloperView(QWidget):
             if lbl is not None:
                 lbl.setStyleSheet(f"font-size: 14px; color: {pal.text_primary};")
         if hasattr(self, "lbl_dev_photo_edit") and (not self.selected_dev_photo_path or not os.path.exists(self.selected_dev_photo_path)):
-            self.lbl_dev_photo_edit.setStyleSheet(f"border: 1px dashed {pal.border}; border-radius: 30px; color: {pal.text_muted};")
+            self.lbl_dev_photo_edit.setStyleSheet(f"border: 1px solid {pal.border}; border-radius: 30px; color: {pal.text_muted};")
         if hasattr(self, "btn_save_dev"):
             self.btn_save_dev.setStyleSheet(f"""
                 QPushButton {{ background-color: #065F46; color: white; border-radius: 6px; font-weight: bold; font-size: 13px; }}
@@ -654,7 +654,7 @@ class DeveloperView(QWidget):
         self.lbl_dev_photo_edit = QLabel("📷 عکس")
         self.lbl_dev_photo_edit.setFixedSize(60, 60)
         self.lbl_dev_photo_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_dev_photo_edit.setStyleSheet("border: 1px dashed #666; border-radius: 30px; color: #888;")
+        self.lbl_dev_photo_edit.setStyleSheet("border: 1px solid #666; border-radius: 30px; color: #888;")
 
         btn_dev_photo = QPushButton("📷 تغییر عکس برنامه‌نویس")
         btn_dev_photo.setFixedHeight(36)
@@ -926,7 +926,7 @@ class DeveloperView(QWidget):
             pal = ThemeManager.get_current_palette()
             self.lbl_dev_photo_edit.setPixmap(QPixmap())
             self.lbl_dev_photo_edit.setText("📷")
-            self.lbl_dev_photo_edit.setStyleSheet(f"border: 1px dashed {pal.border}; border-radius: 30px; color: {pal.text_muted};")
+            self.lbl_dev_photo_edit.setStyleSheet(f"border: 1px solid {pal.border}; border-radius: 30px; color: {pal.text_muted};")
         self._loading_dev = False
         self.btn_save_dev.setEnabled(False)
         if hasattr(self, "btn_reset_dev"):

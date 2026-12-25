@@ -287,7 +287,7 @@ class ExerciseFormDialog(QDialog):
         vlay_form_fields.setSpacing(7)
 
         self.txt_name = QLineEdit()
-        self.txt_name.setPlaceholderText("نام حرکت به فارسی...")
+        self.txt_name.setPlaceholderText("نام حرکت به فارسی")
 
         self.combo_muscle = QComboBox()
         self.combo_muscle.addItem("انتخاب عضله هدف...", "")
@@ -317,7 +317,7 @@ class ExerciseFormDialog(QDialog):
 
         # Video URL Input
         self.txt_video_url = QLineEdit()
-        self.txt_video_url.setPlaceholderText("https://... (لینک آموزش ویدیویی از آپارات، یوتیوب، گوگل و...)")
+        self.txt_video_url.setPlaceholderText("لینک آموزش ویدیویی از آپارات یا یوتیوب (اختیاری)")
 
         # Local Media Selection Row
         row_media = QHBoxLayout()
@@ -355,7 +355,7 @@ class ExerciseFormDialog(QDialog):
         self.chk_corrective.setStyleSheet("font-weight: bold; color: #E0E0E0;")
 
         self.txt_desc = QTextEdit()
-        self.txt_desc.setPlaceholderText("توضیحات و نحوه اجرای صحیح...")
+        self.txt_desc.setPlaceholderText("توضیحات و نحوه اجرای صحیح")
         self.txt_desc.setMaximumHeight(65)
 
         vlay_form_fields.addWidget(QLabel("نام حرکت ورزشی:"))
@@ -1012,7 +1012,7 @@ class WorkoutLibraryView(QWidget):
         # Search Controls
         controls = QHBoxLayout()
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("جستجو در نام حرکات...")
+        self.txt_search.setPlaceholderText("جستجو در نام حرکات")
         self.txt_search.setMinimumWidth(125)
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)

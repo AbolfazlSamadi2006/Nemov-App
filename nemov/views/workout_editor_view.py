@@ -40,7 +40,7 @@ class ExerciseNotesDialog(QDialog):
         layout.addWidget(lbl_hint)
 
         self.txt_notes = QTextEdit()
-        self.txt_notes.setPlaceholderText("نکات اختصاصی مربی برای این حرکت، شیوه اجرا، دامنه حرکت، احتیاط‌ها و...")
+        self.txt_notes.setPlaceholderText("نکات اختصاصی مربی برای این حرکت، شیوه اجرا، دامنه حرکت و احتیاط‌ها")
         self.txt_notes.setText(self.result_notes)
         self.txt_notes.setStyleSheet("font-size: 12px; padding: 8px; border-radius: 6px;")
         layout.addWidget(self.txt_notes)
@@ -275,7 +275,7 @@ class WorkoutEditorView(QWidget):
         self.txt_title.setFixedHeight(32)
         self.txt_title.setMinimumWidth(260)
         self.txt_title.setStyleSheet("padding: 4px 10px;")
-        self.txt_title.setPlaceholderText("عنوان برنامه (مثلاً: برنامه حجمی ۴ روزه)...")
+        self.txt_title.setPlaceholderText("عنوان برنامه (مثلاً: برنامه حجمی ۴ روزه)")
         self.txt_title.textEdited.connect(lambda: self._snapshot_change())
 
         lbl_top_member = QLabel("ورزشکار:")

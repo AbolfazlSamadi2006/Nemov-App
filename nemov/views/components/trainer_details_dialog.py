@@ -229,7 +229,7 @@ class TrainerDetailsDialog(QDialog):
         self.txt_admin_new_pass = QLineEdit()
         self.txt_admin_new_pass.setFixedHeight(36)
         self.txt_admin_new_pass.setEchoMode(QLineEdit.EchoMode.Password)
-        self.txt_admin_new_pass.setPlaceholderText("کلمه عبور جدید را وارد کنید...")
+        self.txt_admin_new_pass.setPlaceholderText("کلمه عبور جدید را وارد کنید")
 
         self.btn_eye_new = self._create_eye_button(self.txt_admin_new_pass, palette, height=36)
         btn_eye_new = self.btn_eye_new

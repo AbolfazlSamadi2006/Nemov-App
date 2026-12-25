@@ -59,7 +59,7 @@ class FoodLibraryView(QWidget):
         # Search & Filter Controls
         controls = QHBoxLayout()
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("جستجو در نام مواد غذایی...")
+        self.txt_search.setPlaceholderText("جستجو در نام مواد غذایی")
         self.txt_search.textChanged.connect(self.load_foods)
 
         self.combo_cat = QComboBox()

@@ -47,7 +47,7 @@ class AssignTemplateDialog(QDialog):
 
         layout.addWidget(QLabel("یادداشت یا توضیحات مربی (اختیاری):"))
         self.txt_notes = QTextEdit()
-        self.txt_notes.setPlaceholderText("نکات و راهنمایی‌های مربی برای ورزشکار...")
+        self.txt_notes.setPlaceholderText("نکات و راهنمایی‌های مربی برای ورزشکار")
         self.txt_notes.setMaximumHeight(80)
         layout.addWidget(self.txt_notes)
 
@@ -186,7 +186,7 @@ class TemplatesManagerView(QWidget):
         row_filter.setSpacing(10)
 
         self.txt_search_workout = QLineEdit()
-        self.txt_search_workout.setPlaceholderText("🔍 جستجوی الگوی تمرینی بر اساس نام یا عنوان...")
+        self.txt_search_workout.setPlaceholderText("🔍 جستجوی الگوی تمرینی بر اساس نام یا عنوان")
         self.txt_search_workout.textChanged.connect(self.filter_workout_table)
 
         self.combo_filter_workout_goal = QComboBox()
@@ -258,7 +258,7 @@ class TemplatesManagerView(QWidget):
         row_filter.setSpacing(10)
 
         self.txt_search_nutrition = QLineEdit()
-        self.txt_search_nutrition.setPlaceholderText("🔍 جستجوی الگوی غذایی بر اساس نام یا عنوان...")
+        self.txt_search_nutrition.setPlaceholderText("🔍 جستجوی الگوی غذایی بر اساس نام یا عنوان")
         self.txt_search_nutrition.textChanged.connect(self.filter_nutrition_table)
 
         self.combo_filter_nutrition_goal = QComboBox()

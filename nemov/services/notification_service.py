@@ -2,7 +2,12 @@ from datetime import datetime
 from nemov.database.connection import SessionLocal, engine
 from nemov.models.database_models import Base, NotificationHistory, Member, SystemSetting
 from nemov.auth.authentication import CurrentUser
-from nemov.utils.jalali_date import get_today_shamsi
+from nemov.utils.jalali_date import (
+    days_until_expire,
+    format_shamsi,
+    get_today_shamsi,
+    is_valid_shamsi,
+)
 
 
 class NotificationService:
@@ -30,8 +35,14 @@ class NotificationService:
 
             members = session.query(Member).order_by(Member.id.asc()).all()
             for m in members:
-                if m.membership_expire_shamsi and m.membership_expire_shamsi <= today_shamsi:
-                    n_key = f"exp_hist_{m.id}_{m.membership_expire_shamsi}"
+                if getattr(m, "status", None) == "archived":
+                    continue
+                raw_exp = (m.membership_expire_shamsi or "").strip()
+                if not raw_exp or not is_valid_shamsi(raw_exp):
+                    continue
+                if days_until_expire(raw_exp) <= 0:
+                    norm_exp = format_shamsi(raw_exp)
+                    n_key = f"exp_hist_{m.id}_{norm_exp}"
                     exists = session.query(NotificationHistory).filter_by(notif_key=n_key).first()
                     if not exists:
                         session.add(NotificationHistory(
@@ -40,8 +51,8 @@ class NotificationService:
                             member_name=m.full_name,
                             notif_type="expire_today",
                             title=f"🚨 موعد شهریه: {m.full_name}",
-                            description=f"سررسید دوره عضویت {m.full_name} در تاریخ {m.membership_expire_shamsi}",
-                            date_shamsi=m.membership_expire_shamsi,
+                            description=f"سررسید دوره عضویت {m.full_name} در تاریخ {norm_exp}",
+                            date_shamsi=norm_exp,
                             notif_key=n_key,
                             is_read=True,
                             is_deleted=False

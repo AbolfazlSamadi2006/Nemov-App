@@ -218,7 +218,7 @@ class AccountingView(QWidget):
         r1_left.addWidget(self.lbl_search)
         self.txt_search = QLineEdit()
         self.txt_search.setFixedHeight(38)
-        self.txt_search.setPlaceholderText("جستجو در عنوان، نام طرف حساب یا توضیحات...")
+        self.txt_search.setPlaceholderText("جستجو در عنوان، نام طرف حساب یا توضیحات")
         self.txt_search.textChanged.connect(self.on_filter_changed)
         r1_left.addWidget(self.txt_search)
         filter_grid.addLayout(r1_left, 0, 1)

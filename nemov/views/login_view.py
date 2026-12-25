@@ -2,14 +2,14 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QMessageBox, QFrame,
     QCheckBox, QCompleter
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QStringListModel, QThread, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QStringListModel, QThread, QTimer
 from PyQt6.QtGui import QPixmap, QIcon
 import config
 from nemov.auth.authentication import authenticate_user, is_app_license_active, check_username_exists
 from nemov.utils.security import normalize_digits
 from nemov.utils.credential_manager import CredentialManager
 from nemov.views.password_recovery_dialog import PasswordRecoveryDialog
-from nemov.views.trainer_register_dialog import TrainerRegisterDialog
+from nemov.views.trainer_register_dialog import TrainerRegisterDialog, _make_eye_icon
 from nemov.views.cloud_restore_dialog import CloudRestoreDialog
 from nemov.utils.theme_manager import ThemeManager
 
@@ -227,9 +227,10 @@ class LoginView(QWidget):
         self.txt_password.returnPressed.connect(self.do_login)
         self.txt_password.textChanged.connect(self.clear_pass_error)
 
-        self.btn_eye = QPushButton("👁️")
+        self.btn_eye = QPushButton("")
         self.btn_eye.setObjectName("eye_button")
         self.btn_eye.setFixedSize(44, 40)
+        self.btn_eye.setIconSize(QSize(18, 18))
         self.btn_eye.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_eye.setToolTip("نمایش / پنهان‌سازی کلمه عبور")
         self.btn_eye.clicked.connect(lambda: self.toggle_password(self.txt_password, self.btn_eye))
@@ -406,8 +407,6 @@ class LoginView(QWidget):
                     color: {primary_text};
                     border: 1px solid {palette.primary_hover};
                     border-radius: 6px;
-                    font-size: 16px;
-                    font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif;
                     padding: 0px;
                     margin: 0px;
                 }}
@@ -415,6 +414,8 @@ class LoginView(QWidget):
                     background-color: {palette.primary_hover};
                 }}
             """)
+            is_open = hasattr(self, "txt_password") and self.txt_password.echoMode() == QLineEdit.EchoMode.Normal
+            self.btn_eye.setIcon(_make_eye_icon(primary_text or "#FFFFFF", crossed=is_open, size=18))
 
         # 7. Remember Checkbox
         if hasattr(self, "chk_remember"):
@@ -587,7 +588,7 @@ class LoginView(QWidget):
                 QPushButton#dev_otp_button {{
                     background-color: {dev_bg};
                     color: {dev_color};
-                    border: 1.5px dashed {dev_border};
+                    border: 1.5px solid {dev_border};
                     border-radius: 6px;
                     font-size: 13px;
                     font-weight: bold;
@@ -710,12 +711,16 @@ class LoginView(QWidget):
             """)
 
     def toggle_password(self, field: QLineEdit, button: QPushButton):
+        pal = ThemeManager.get_current_palette()
+        icon_col = getattr(pal, "primary_text", "#FFFFFF") or "#FFFFFF"
         if field.echoMode() == QLineEdit.EchoMode.Password:
             field.setEchoMode(QLineEdit.EchoMode.Normal)
-            button.setText("🙈")
+            button.setText("")
+            button.setIcon(_make_eye_icon(icon_col, crossed=True, size=18))
         else:
             field.setEchoMode(QLineEdit.EchoMode.Password)
-            button.setText("👁️")
+            button.setText("")
+            button.setIcon(_make_eye_icon(icon_col, crossed=False, size=18))
 
     def open_forgot_dialog(self):
         dlg = PasswordRecoveryDialog(self)

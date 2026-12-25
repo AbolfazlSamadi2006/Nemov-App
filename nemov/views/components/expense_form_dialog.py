@@ -31,7 +31,7 @@ class ExpenseFormDialog(QDialog):
         # 1. Expense Title
         layout.addWidget(QLabel("عنوان هزینه / شرح پرداخت: *"))
         self.txt_title = QLineEdit()
-        self.txt_title.setPlaceholderText("مثلاً: خرید روغن دستگاه‌ها، قبض برق، خرید مکمل ...")
+        self.txt_title.setPlaceholderText("مثلاً: خرید روغن دستگاه‌ها، قبض برق یا خرید مکمل")
         layout.addWidget(self.txt_title)
 
         # 2. Category
@@ -80,7 +80,7 @@ class ExpenseFormDialog(QDialog):
         layout.addWidget(QLabel("توضیحات تکمیلی (اختیاری):"))
         self.txt_desc = QTextEdit()
         self.txt_desc.setFixedHeight(65)
-        self.txt_desc.setPlaceholderText("هرگونه توضیحات اضافه، نام فروشگاه یا جزئیات ...")
+        self.txt_desc.setPlaceholderText("هرگونه توضیحات اضافه، نام فروشگاه یا جزئیات")
         layout.addWidget(self.txt_desc)
 
         # Buttons
