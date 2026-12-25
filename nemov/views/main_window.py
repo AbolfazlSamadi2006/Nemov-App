@@ -103,11 +103,24 @@ class MainWindow(QMainWindow):
         self.sidebar.draft_clicked.connect(self.open_unfinished_draft)
         self.sidebar.draft_discard_requested.connect(self.discard_unfinished_draft)
         self.sidebar.notifications_marked_read.connect(self._on_sidebar_notifications_marked_read)
+        self.sidebar.notification_history_requested.connect(self.open_notification_history)
         self.sidebar.collapse_toggled.connect(self._on_sidebar_user_toggled)
         self.sidebar.subscription_manage_requested.connect(self.open_license_account_dialog)
         self.sidebar.subscription_renew_requested.connect(self.open_renew_checkout_url)
         self.sidebar.subscription_refresh_requested.connect(self._trigger_license_heartbeat)
         main_layout.addWidget(self.sidebar)
+
+        # Bottom-left Bubble Toast Stack Manager
+        from nemov.views.components.notification_center import NotificationToastManager
+        self.toast_manager = NotificationToastManager(self)
+        self.toast_manager.item_clicked.connect(self._on_notification_item_clicked)
+        self.toast_manager.overflow_clicked.connect(self.sidebar.open_notification_popover)
+        self.sidebar.new_notifications_arrived.connect(self.toast_manager.push_notifications)
+        try:
+            from nemov.utils.theme_manager import ThemeManager
+            ThemeManager.theme_changed.connect(lambda _k: self.toast_manager.apply_theme())
+        except Exception:
+            pass
 
         # Stacked Container for Views wrapped with top Connectivity & Subscription Bars
         content_host = QWidget()
@@ -161,6 +174,16 @@ class MainWindow(QMainWindow):
         self._bg_update_timer.setInterval(15 * 60 * 1000)  # 15 minutes
         self._bg_update_timer.timeout.connect(self._on_periodic_update_check)
         self._bg_update_timer.start()
+
+        # Trigger initial login toast stack shortly after window settles
+        QTimer.singleShot(250, self._safe_initial_notif_refresh)
+
+    def _safe_initial_notif_refresh(self):
+        if hasattr(self, "sidebar") and self.sidebar and self.isVisible():
+            try:
+                self.sidebar.refresh_notifications()
+            except Exception:
+                pass
 
     @property
     def view_members(self):
@@ -256,6 +279,8 @@ class MainWindow(QMainWindow):
                 pass
 
     def _on_sidebar_notifications_marked_read(self):
+        if hasattr(self, "toast_manager") and self.toast_manager:
+            self.toast_manager.clear_all(animate=False)
         if hasattr(self, "update_banner") and self.update_banner:
             self.update_banner.hide_banner()
         if self._view_backup is not None:
@@ -263,6 +288,33 @@ class MainWindow(QMainWindow):
                 self._view_backup.load_notification_history()
             except Exception:
                 pass
+
+    def _on_notification_item_clicked(self, item: dict):
+        if not isinstance(item, dict):
+            return
+        cat = str(item.get("category") or "").lower()
+        target_id = item.get("target_id")
+        try:
+            if cat == "draft":
+                self.open_unfinished_draft(str(target_id or ""))
+            elif cat in ("birthday", "expiration") and target_id is not None:
+                self.open_member_detail(int(target_id))
+            elif cat == "update":
+                self._open_update_page_from_notification()
+        except Exception:
+            pass
+
+    def open_notification_history(self):
+        if hasattr(self, "sidebar") and self.sidebar:
+            self.sidebar.navigate("backup")
+        try:
+            vb = self.view_backup
+            if hasattr(vb, "tabs") and hasattr(vb, "tab_logs_notifs"):
+                vb.tabs.setCurrentWidget(vb.tab_logs_notifs)
+            if hasattr(vb, "load_notification_history"):
+                vb.load_notification_history()
+        except Exception:
+            pass
 
     @property
     def view_accounting(self):

@@ -136,6 +136,8 @@ class Sidebar(QFrame):
     draft_clicked = pyqtSignal(str)  # Emits unfinished draft_id
     draft_discard_requested = pyqtSignal(str)  # Emits draft_id dismissed via ✕ button
     notifications_marked_read = pyqtSignal()
+    new_notifications_arrived = pyqtSignal(list)
+    notification_history_requested = pyqtSignal()
     collapse_toggled = pyqtSignal(bool)  # True = collapsed, False = expanded
     subscription_manage_requested = pyqtSignal()
     subscription_renew_requested = pyqtSignal()
@@ -163,6 +165,9 @@ class Sidebar(QFrame):
         self._nav_meta = {}
         self._current_nav_id: str = "dashboard"
         self._excluded_draft_ids: set[str] = set()
+        self._toasted_notif_ids: set[str] = set()
+        self._notif_items: list[dict] = []
+        self._total_notifs: int = 0
         self.init_ui()
         self.refresh_notifications()
         self.refresh_branding()
@@ -276,7 +281,7 @@ class Sidebar(QFrame):
         self.brand_cluster.setObjectName("sidebarBrandCluster")
         brand_top = QHBoxLayout(self.brand_cluster)
         brand_top.setContentsMargins(0, 0, 0, 0)
-        brand_top.setSpacing(15)
+        brand_top.setSpacing(10)
 
         self.logo_lbl = QLabel()
         self.logo_lbl.setObjectName("sidebarLogo")
@@ -322,11 +327,22 @@ class Sidebar(QFrame):
         self.btn_toggle_sidebar.clicked.connect(self.toggle_collapsed)
 
         # In RTL visual flow: brand cluster on right, flexible space in middle, controls on far left
+        from nemov.views.components.notification_center import NotificationBellButton, NotificationPopover
+        self.btn_notif_bell = NotificationBellButton(size=28)
+        self.btn_notif_bell.clicked.connect(self.open_notification_popover)
+
+        self._notif_popover = NotificationPopover(parent=self)
+        self._notif_popover.item_clicked.connect(self._on_popover_item_clicked)
+        self._notif_popover.draft_discard_requested.connect(self._on_draft_delete_clicked)
+        self._notif_popover.mark_all_read_requested.connect(self.on_mark_all_notifications_read)
+        self._notif_popover.history_requested.connect(self.notification_history_requested.emit)
+
         toggle_slot = QWidget()
         toggle_slot.setObjectName("sidebarToggleSlot")
         toggle_slot_lay = QHBoxLayout(toggle_slot)
         toggle_slot_lay.setContentsMargins(0, 0, 0, 0)
         toggle_slot_lay.setSpacing(4)
+        toggle_slot_lay.addWidget(self.btn_notif_bell, 0, Qt.AlignmentFlag.AlignVCenter)
         toggle_slot_lay.addWidget(self.btn_theme_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         toggle_slot_lay.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignVCenter)
 
@@ -413,8 +429,13 @@ class Sidebar(QFrame):
         self.btn_collapsed_sub.setToolTip("وضعیت اشتراک")
         self.btn_collapsed_sub.clicked.connect(self._on_sub_chip_clicked)
 
+        self.btn_collapsed_notif_bell = NotificationBellButton(size=30)
+        self.btn_collapsed_notif_bell.setFixedSize(38, 28)
+        self.btn_collapsed_notif_bell.clicked.connect(self.open_notification_popover)
+
         c_header.addWidget(self.collapsed_logo_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_expand_sidebar, 0, Qt.AlignmentFlag.AlignHCenter)
+        c_header.addWidget(self.btn_collapsed_notif_bell, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_collapsed_theme_toggle, 0, Qt.AlignmentFlag.AlignHCenter)
         c_header.addWidget(self.btn_collapsed_sub, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.collapsed_header_widget)
@@ -592,6 +613,28 @@ class Sidebar(QFrame):
         self._apply_responsive_metrics()
         self._apply_theme_style()
 
+    def open_notification_popover(self):
+        if not hasattr(self, "_notif_popover") or self._notif_popover is None:
+            return
+        anchor = (
+            self.btn_collapsed_notif_bell
+            if getattr(self, "_visual_collapsed", False) and hasattr(self, "btn_collapsed_notif_bell")
+            else self.btn_notif_bell
+        )
+        self._notif_popover.toggle_for_button(anchor, animate=True)
+
+    def _on_popover_item_clicked(self, item: dict):
+        cat = str((item or {}).get("category") or "").lower()
+        target_id = (item or {}).get("target_id")
+        if cat == "draft":
+            self.draft_clicked.emit(str(target_id or ""))
+        elif cat == "birthday" and target_id is not None:
+            self.member_birthday_clicked.emit(int(target_id))
+        elif cat == "expiration" and target_id is not None:
+            self.member_expiration_clicked.emit(int(target_id))
+        elif cat == "update":
+            self._on_update_notif_clicked()
+
     def on_mark_all_notifications_read(self):
         try:
             from nemov.services.notification_service import NotificationService
@@ -604,7 +647,10 @@ class Sidebar(QFrame):
                 UpdateService.mark_notification_seen()
         except Exception:
             pass
+        self._toasted_notif_ids.clear()
         self.refresh_notifications()
+        if hasattr(self, "_notif_popover") and self._notif_popover is not None:
+            self._notif_popover.set_items(self._notif_items)
         self.notifications_marked_read.emit()
 
     def _on_draft_delete_clicked(self, draft_id: str):
@@ -634,6 +680,7 @@ class Sidebar(QFrame):
         upcoming_count = 0
         exp_count = 0
         update_count = 0
+        notif_items: list[dict] = []
 
         try:
             from nemov.services.notification_service import NotificationService
@@ -664,10 +711,20 @@ class Sidebar(QFrame):
 
                 for draft in drafts:
                     did = draft.get("draft_id", "")
-                    sec_title = draft.get("section_title", "بخش")
+                    sec_title = draft.get("section_title", "برنامه‌ریزی")
                     d_title = draft.get("title") or sec_title
                     d_summary = draft.get("summary") or ""
                     d_time = draft.get("updated_shamsi") or ""
+                    notif_items.append({
+                        "id": f"draft:{did}",
+                        "category": "draft",
+                        "badge_text": "پیش‌نویس",
+                        "text": f"کار ناتمام: {d_title}" + (f" — {d_summary}" if d_summary else ""),
+                        "section_title": sec_title,
+                        "action_label": "ادامه برنامه",
+                        "target_id": did,
+                        "updated_shamsi": d_time,
+                    })
 
                     row_w = QWidget()
                     row_w.setFixedHeight(34)
@@ -744,9 +801,20 @@ class Sidebar(QFrame):
                     if delta == 0:
                         raw_text = f"🎂 امروز تولد: {member.full_name}"
                         tooltip_text = f"🎂 امروز تولد {member.full_name} است\n(جهت مشاهده پرونده عضو کلیک کنید)"
+                        clean_msg = f"امروز تولد {member.full_name} است"
                     else:
                         raw_text = f"🎉 تولد فردا: {member.full_name}"
                         tooltip_text = f"🎉 فردا تولد {member.full_name} است\n(جهت مشاهده پرونده عضو کلیک کنید)"
+                        clean_msg = f"فردا تولد {member.full_name} است"
+                    notif_items.append({
+                        "id": f"bday:{_nid or member.id}:{delta}",
+                        "category": "birthday",
+                        "badge_text": "تولد",
+                        "text": clean_msg,
+                        "section_title": "پرونده عضو",
+                        "action_label": "رفتن به بخش",
+                        "target_id": member.id,
+                    })
 
                     btn = SidebarNotifButton(scroll_area=self.notif_inner_scroll)
                     btn.setFixedHeight(34)
@@ -791,9 +859,20 @@ class Sidebar(QFrame):
                     if delta == 0:
                         raw_text = f"🚨 موعد شهریه: {member.full_name}"
                         tooltip_text = f"🚨 امروز موعد شهریه {member.full_name} است\n(جهت مشاهده پرونده عضو کلیک کنید)"
+                        clean_msg = f"امروز موعد شهریه {member.full_name} است"
                     else:
                         raw_text = f"⏳ سررسید فردا: {member.full_name}"
                         tooltip_text = f"⏳ فردا پایان شهریه {member.full_name} است\n(جهت مشاهده پرونده عضو کلیک کنید)"
+                        clean_msg = f"فردا پایان شهریه {member.full_name} است"
+                    notif_items.append({
+                        "id": f"exp:{_nid or member.id}:{delta}",
+                        "category": "expiration",
+                        "badge_text": "شهریه",
+                        "text": clean_msg,
+                        "section_title": "پرونده عضو",
+                        "action_label": "رفتن به بخش",
+                        "target_id": member.id,
+                    })
 
                     btn = SidebarNotifButton(scroll_area=self.notif_inner_scroll)
                     btn.setFixedHeight(34)
@@ -840,6 +919,15 @@ class Sidebar(QFrame):
                     update_count = 1
                     raw_text = f"🚀 نسخه جدید نِمو \u200E({new_tag})\u200E"
                     tooltip_text = f"نسخه جدید {new_tag} منتشر شده است.\n(جهت مشاهده تغییرات و دریافت کلیک فرمایید)"
+                    notif_items.append({
+                        "id": f"update:{new_tag}",
+                        "category": "update",
+                        "badge_text": "آپدیت جدید",
+                        "text": f"نسخه جدید نِمو ({new_tag}) منتشر شده است.",
+                        "section_title": "درباره و به‌روزرسانی",
+                        "action_label": "رفتن به بخش",
+                        "target_id": new_tag,
+                    })
 
                     btn = SidebarNotifButton(scroll_area=self.notif_inner_scroll)
                     btn.setFixedHeight(34)
@@ -886,6 +974,7 @@ class Sidebar(QFrame):
         total_notifs = draft_count + upcoming_count + exp_count + update_count
         readable_notifs = upcoming_count + exp_count + update_count
         self._total_notifs = total_notifs
+        self._notif_items = list(notif_items)
 
         if hasattr(self, "btn_mark_all_read"):
             self.btn_mark_all_read.setVisible(readable_notifs > 0)
@@ -893,10 +982,31 @@ class Sidebar(QFrame):
         fa_count = str(total_notifs).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
         self.lbl_notif_badge.setText(f" {fa_count} ")
 
-        if total_notifs == 0:
-            self.unified_notif_card.setVisible(False)
-        else:
-            self.unified_notif_card.setVisible(True)
+        # Always keep the legacy bottom sidebar card permanently hidden (Notification Center lives in bell + popover)
+        self.unified_notif_card.setVisible(False)
+        if hasattr(self, "btn_collapsed_notif"):
+            self.btn_collapsed_notif.setVisible(False)
+
+        # Immediately & simultaneously update both bells + popover
+        if hasattr(self, "btn_notif_bell"):
+            self.btn_notif_bell.set_unread_count(total_notifs)
+        if hasattr(self, "btn_collapsed_notif_bell"):
+            self.btn_collapsed_notif_bell.set_unread_count(total_notifs)
+        if hasattr(self, "_notif_popover") and self._notif_popover is not None:
+            self._notif_popover.set_items(notif_items)
+
+        # Emit newly arrived items simultaneously when listeners are connected
+        try:
+            active_ids = {it["id"] for it in notif_items}
+            self._toasted_notif_ids.intersection_update(active_ids)
+            if self.receivers(self.new_notifications_arrived) > 0:
+                new_items = [it for it in notif_items if it["id"] not in self._toasted_notif_ids]
+                if new_items:
+                    for it in new_items:
+                        self._toasted_notif_ids.add(it["id"])
+                    self.new_notifications_arrived.emit(new_items)
+        except Exception:
+            pass
 
         self._update_notif_scroll_height()
 
@@ -1075,53 +1185,11 @@ class Sidebar(QFrame):
         self._update_notif_scroll_height()
 
     def _update_notif_scroll_height(self):
-        total = getattr(self, "_total_notifs", 0)
-        if total == 0:
+        # Legacy bottom notification card stays permanently hidden in both expanded & collapsed modes.
+        if hasattr(self, "unified_notif_card"):
             self.unified_notif_card.setVisible(False)
-            if hasattr(self, "btn_collapsed_notif"):
-                self.btn_collapsed_notif.setVisible(False)
-            return
-
-        fa_count = str(total).translate(str.maketrans('0123456789', '۰۱۲۳۴۵۶۷۸۹'))
-        if getattr(self, "_visual_collapsed", False):
-            self.unified_notif_card.setVisible(False)
-            if hasattr(self, "btn_collapsed_notif"):
-                self.btn_collapsed_notif.setText(f"🔔 {fa_count}")
-                self.btn_collapsed_notif.setToolTip(f"یادآوری‌های روز ({fa_count} مورد) — کلیک برای مشاهده")
-                self.btn_collapsed_notif.setVisible(True)
-            return
-
         if hasattr(self, "btn_collapsed_notif"):
             self.btn_collapsed_notif.setVisible(False)
-        self.unified_notif_card.setVisible(True)
-
-        # Total height needed to show all items without any scrolling
-        needed_all_h = (total * 34) + max(0, total - 1) * 4 + 4
-        self.notif_items_container.setFixedHeight(needed_all_h)
-
-        # Maximum items visible at once based on sidebar height:
-        # - Compact / TV screens (height < 720): 1 full item visible (38px) with smooth wheel scrolling for others
-        # - Standard screens (720 <= height < 880): up to 2 items visible (76px)
-        # - Tall / maximized screens (height >= 880): up to 3 items visible (114px)
-        h = self.height() if self.height() > 100 else 760
-        if h < 720:
-            max_visible_items = 1
-        elif h >= 880 and total >= 3:
-            max_visible_items = 3
-        else:
-            max_visible_items = 2
-
-        if total <= max_visible_items:
-            # All items fit cleanly without scrollbar
-            scroll_h = needed_all_h
-            self.notif_inner_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        else:
-            scroll_h = (max_visible_items * 34) + (max_visible_items - 1) * 4 + 4
-            self.notif_inner_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-
-        self.notif_inner_scroll.setFixedHeight(scroll_h)
-        # Card fixed height = scroll_h + header (~22px) + layout spacing (6px) + card padding (16px) = scroll_h + 44px
-        self.unified_notif_card.setFixedHeight(scroll_h + 44)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1374,8 +1442,15 @@ class Sidebar(QFrame):
                 }}
             """)
 
-        # 5. Unified notification card and controls
+        # 5. Notification Center Bell & Popover (+ keep legacy card hidden)
+        if hasattr(self, "btn_notif_bell"):
+            self.btn_notif_bell.apply_theme(palette)
+        if hasattr(self, "btn_collapsed_notif_bell"):
+            self.btn_collapsed_notif_bell.apply_theme(palette)
+        if hasattr(self, "_notif_popover") and self._notif_popover is not None:
+            self._notif_popover.apply_theme(palette)
         if hasattr(self, "unified_notif_card"):
+            self.unified_notif_card.setVisible(False)
             self.unified_notif_card.setStyleSheet(f"""
                 QFrame#unifiedNotifCard {{
                     background-color: {palette.bg_card};
