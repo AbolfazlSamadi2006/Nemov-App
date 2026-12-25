@@ -1,12 +1,13 @@
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QMessageBox, QFrame, QScrollArea, QStackedWidget, QSizePolicy, QCompleter
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QThread, QStringListModel
+from PyQt6.QtCore import Qt, pyqtSignal, QSize, QTimer, QThread, QStringListModel
 from nemov.auth.authentication import (
     verify_recovery_credentials, update_trainer_profile, CurrentUser, find_user_by_email_or_phone
 )
 from nemov.services.sms_service import SmsService
 from nemov.utils.theme_manager import ThemeManager
+from nemov.views.trainer_register_dialog import _make_eye_icon
 
 
 class AutoResizingStackedWidget(QStackedWidget):
@@ -438,9 +439,11 @@ class PasswordRecoveryDialog(QDialog):
 
     def _create_eye_button(self, field: QLineEdit, palette) -> QPushButton:
         """Creates a compact eye toggle button without #secondary_button padding clipping."""
-        btn = QPushButton("👁️")
+        btn = QPushButton("")
         btn.setObjectName("eye_button")
         btn.setFixedSize(44, 38)
+        btn.setIconSize(QSize(18, 18))
+        btn.setIcon(_make_eye_icon(palette.primary_text or "#FFFFFF", crossed=False, size=18))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip("نمایش / پنهان‌سازی کلمه عبور")
         btn.setStyleSheet(f"""
@@ -449,8 +452,6 @@ class PasswordRecoveryDialog(QDialog):
                 color: {palette.primary_text};
                 border: 1px solid {palette.primary_hover};
                 border-radius: 6px;
-                font-size: 16px;
-                font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif;
                 padding: 0px;
                 margin: 0px;
             }}
@@ -465,12 +466,16 @@ class PasswordRecoveryDialog(QDialog):
         return btn
 
     def toggle_eye(self, field: QLineEdit, btn: QPushButton):
+        pal = ThemeManager.get_current_palette()
+        icon_col = getattr(pal, "primary_text", "#FFFFFF") or "#FFFFFF"
         if field.echoMode() == QLineEdit.EchoMode.Password:
             field.setEchoMode(QLineEdit.EchoMode.Normal)
-            btn.setText("🙈")
+            btn.setText("")
+            btn.setIcon(_make_eye_icon(icon_col, crossed=True, size=18))
         else:
             field.setEchoMode(QLineEdit.EchoMode.Password)
-            btn.setText("👁️")
+            btn.setText("")
+            btn.setIcon(_make_eye_icon(icon_col, crossed=False, size=18))
 
     def _mask_phone(self, phone: str) -> str:
         clean = SmsService.normalize_phone_number(phone)

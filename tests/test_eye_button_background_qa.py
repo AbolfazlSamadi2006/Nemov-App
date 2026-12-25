@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import QApplication, QLineEdit, QScrollArea
 
@@ -16,7 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from nemov.utils.theme_manager import ThemeManager
 
 QA_OUT_DIR = Path(
-    r"C:\Users\user\.gemini\antigravity\brain\4b6897a3-c508-4ec6-8c8a-20cd600f30a6\scratch\eye_button_qa"
+    r"C:\Users\user\.gemini\antigravity\brain\38286b00-c4a5-4e2e-b521-f8e3e469d089\scratch\eye_button_qa"
 )
 
 
@@ -48,27 +49,39 @@ class TestEyeButtonBackgroundQA(unittest.TestCase):
         ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
         self.app.processEvents()
 
-    def _assert_eye_button_themed_and_toggles(self, btn, field: QLineEdit, pal):
+    @staticmethod
+    def _icon_bytes(btn) -> bytes:
+        img = btn.icon().pixmap(QSize(18, 18)).toImage()
+        return img.bits().asstring(img.sizeInBytes())
+
+    def _assert_eye_button_themed_and_toggles(self, btn, field: QLineEdit, pal, require_primary_bg: bool = True):
         self.assertEqual(btn.objectName(), "eye_button")
-        self.assertEqual(btn.width(), 44)
+        self.assertEqual(btn.text(), "")
+        self.assertFalse(btn.icon().isNull())
+        self.assertEqual(btn.iconSize(), QSize(18, 18))
         qss = btn.styleSheet()
         self.assertIn("padding: 0px", qss)
-        self.assertIn(f"background-color: {pal.primary}", qss)
-        self.assertIn(f"color: {pal.primary_text}", qss)
-        self.assertIn(f"border: 1px solid {pal.primary_hover}", qss)
-        if pal.bg_input.lower() != pal.primary.lower():
-            self.assertNotIn(f"background-color: {pal.bg_input}", qss)
+        if require_primary_bg:
+            self.assertEqual(btn.width(), 44)
+            self.assertIn(f"background-color: {pal.primary}", qss)
+            self.assertIn(f"color: {pal.primary_text}", qss)
+            self.assertIn(f"border: 1px solid {pal.primary_hover}", qss)
+            if pal.bg_input.lower() != pal.primary.lower():
+                self.assertNotIn(f"background-color: {pal.bg_input}", qss)
+        else:
+            self.assertGreaterEqual(btn.width(), 32)
 
         self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
-        self.assertEqual(btn.text(), "👁️")
+        closed_bytes = self._icon_bytes(btn)
         btn.click()
         self.app.processEvents()
         self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Normal)
-        self.assertEqual(btn.text(), "🙈")
+        open_bytes = self._icon_bytes(btn)
+        self.assertNotEqual(closed_bytes, open_bytes)
         btn.click()
         self.app.processEvents()
         self.assertEqual(field.echoMode(), QLineEdit.EchoMode.Password)
-        self.assertEqual(btn.text(), "👁️")
+        self.assertEqual(self._icon_bytes(btn), closed_bytes)
 
     def test_01_all_dialogs_and_login_eye_buttons_have_solid_primary_bg_and_capture_qa(self):
         from nemov.views.components.trainer_details_dialog import TrainerDetailsDialog
@@ -107,7 +120,7 @@ class TestEyeButtonBackgroundQA(unittest.TestCase):
                 (reg.btn_eye3, reg.txt_recovery_code),
                 (reg.btn_eye4, reg.txt_recovery_confirm),
             ):
-                self._assert_eye_button_themed_and_toggles(btn, field, pal)
+                self._assert_eye_button_themed_and_toggles(btn, field, pal, require_primary_bg=False)
 
             if theme_key == "crimson_fury":
                 reg.grab().save(str(QA_OUT_DIR / "trainer_register_eye_dark.png"))

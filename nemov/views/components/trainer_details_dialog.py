@@ -2,12 +2,13 @@ import os
 from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QLineEdit, QMessageBox, QGridLayout
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QPixmap
 
 from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
 from nemov.auth.authentication import update_trainer_profile
 from nemov.utils.theme_manager import ThemeManager
+from nemov.views.trainer_register_dialog import _make_eye_icon
 
 
 class TrainerDetailsDialog(QDialog):
@@ -268,9 +269,11 @@ class TrainerDetailsDialog(QDialog):
 
     def _create_eye_button(self, field: QLineEdit, palette, height: int = 34) -> QPushButton:
         """Creates a compact eye toggle button without #secondary_button padding clipping."""
-        btn = QPushButton("👁️")
+        btn = QPushButton("")
         btn.setObjectName("eye_button")
         btn.setFixedSize(44, height)
+        btn.setIconSize(QSize(18, 18))
+        btn.setIcon(_make_eye_icon(palette.primary_text or "#FFFFFF", crossed=False, size=18))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip("نمایش / پنهان‌سازی")
         btn.setAutoDefault(False)
@@ -281,8 +284,6 @@ class TrainerDetailsDialog(QDialog):
                 color: {palette.primary_text};
                 border: 1px solid {palette.primary_hover};
                 border-radius: 6px;
-                font-size: 16px;
-                font-family: "Segoe UI Emoji", "Noto Color Emoji", "Apple Color Emoji", sans-serif;
                 padding: 0px;
                 margin: 0px;
             }}
@@ -297,12 +298,16 @@ class TrainerDetailsDialog(QDialog):
         return btn
 
     def _toggle_eye(self, field: QLineEdit, btn: QPushButton):
+        pal = ThemeManager.get_current_palette()
+        icon_col = getattr(pal, "primary_text", "#FFFFFF") or "#FFFFFF"
         if field.echoMode() == QLineEdit.EchoMode.Password:
             field.setEchoMode(QLineEdit.EchoMode.Normal)
-            btn.setText("🙈")
+            btn.setText("")
+            btn.setIcon(_make_eye_icon(icon_col, crossed=True, size=18))
         else:
             field.setEchoMode(QLineEdit.EchoMode.Password)
-            btn.setText("👁️")
+            btn.setText("")
+            btn.setIcon(_make_eye_icon(icon_col, crossed=False, size=18))
 
     def _toggle_reset_password_box(self):
         visible = not self.reset_pass_box.isVisible()
