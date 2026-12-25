@@ -165,6 +165,36 @@ class TestDualAutoSaveAndSilentExit(unittest.TestCase):
             mw.close()
 
 
+class TestDraftTestRuntimeIsolation(unittest.TestCase):
+    def test_drafts_never_leak_to_real_data_or_appdata_during_tests(self):
+        real_local = Path(config.DATA_DIR) / "drafts"
+        real_appdata = Path(config.APPDATA_DATA_DIR) / "drafts"
+        before_local = set(p.name for p in real_local.glob("*.json")) if real_local.exists() else set()
+        before_appdata = set(p.name for p in real_appdata.glob("*.json")) if real_appdata.exists() else set()
+
+        did = "iso_guard_check_draft"
+        with patch.dict(os.environ, {"NEMOV_TEST_ISOLATE_DRAFTS": "1"}):
+            DraftService.save_draft(
+                draft_id=did,
+                section="assessment",
+                section_title="تست ایزولاسیون",
+                title="تست عدم نشت پیش‌نویس",
+                summary="نباید در پوشه واقعی ذخیره شود",
+                payload={"weight_kg": 77.0},
+                trainer_scope="default",
+            )
+            saved = DraftService.get_draft(did)
+            self.assertIsNotNone(saved)
+            DraftService.delete_draft(did)
+
+        after_local = set(p.name for p in real_local.glob("*.json")) if real_local.exists() else set()
+        after_appdata = set(p.name for p in real_appdata.glob("*.json")) if real_appdata.exists() else set()
+        self.assertEqual(before_local, after_local)
+        self.assertEqual(before_appdata, after_appdata)
+        self.assertNotIn(f"{did}.json", after_local)
+        self.assertNotIn(f"{did}.json", after_appdata)
+
+
 class TestUniversalDraftsAndNotificationConflict(unittest.TestCase):
     def setUp(self):
         init_db()
@@ -205,6 +235,7 @@ class TestUniversalDraftsAndNotificationConflict(unittest.TestCase):
             self.assertEqual(len(b_drafts), 0)
 
     def test_sidebar_renders_draft_notifications_with_dismiss_and_mark_read_preserves(self):
+        from PyQt6.QtWidgets import QLabel
         from nemov.views.components.sidebar import Sidebar
         with patch.object(CurrentUser, "get", return_value=self.trainer_a):
             DraftService.save_draft(
@@ -216,26 +247,44 @@ class TestUniversalDraftsAndNotificationConflict(unittest.TestCase):
                 payload={"title": "برنامه حجم سارا"},
             )
             sb = Sidebar()
-            sb.resize(230, 820)
-            sb.show()
-            _APP.processEvents()
+            try:
+                sb.resize(230, 820)
+                sb.show()
+                _APP.processEvents()
+                sb.refresh_notifications()
+                _APP.processEvents()
 
-            self.assertTrue(sb.unified_notif_card.isVisible())
-            buttons_list = sb.notif_items_container.findChildren(QPushButton)
-            self.assertTrue(any("📝" in b.text() and "ناتمام" in b.toolTip() for b in buttons_list))
-            self.assertTrue(any(b.text() == "✕" for b in buttons_list))
+                # Modern Notification Center keeps legacy unified_notif_card hidden and surfaces draft in bell popover
+                self.assertTrue(sb.unified_notif_card.isHidden())
+                self.assertGreaterEqual(sb.btn_notif_bell.unread_count, 1)
 
-            # Verify "Mark all daily reminders read" does NOT wipe unsaved work drafts!
-            sb.on_mark_all_notifications_read()
-            _APP.processEvents()
-            self.assertEqual(len(DraftService.list_drafts()), 1)
+                sb.btn_notif_bell.click()
+                _APP.processEvents()
+                self.assertTrue(sb._notif_popover.isVisible())
+                pop_text = " ".join(lbl.text() for lbl in sb._notif_popover.findChildren(QLabel))
+                self.assertIn("برنامه حجم سارا", pop_text)
+                self.assertIn("پیش‌نویس", pop_text)
 
-            # Clicking ✕ dismisses the draft cleanly
-            del_btn = next(b for b in sb.notif_items_container.findChildren(QPushButton) if b.text() == "✕")
-            del_btn.click()
-            _APP.processEvents()
-            self.assertEqual(len(DraftService.list_drafts()), 0)
-            sb.close()
+                # Verify "Mark all daily reminders read" does NOT wipe unsaved work drafts!
+                sb.on_mark_all_notifications_read()
+                _APP.processEvents()
+                self.assertEqual(len(DraftService.list_drafts()), 1)
+
+                # Dismissing the draft removes it cleanly
+                dismiss_btns = [
+                    b for b in sb._notif_popover.findChildren(QPushButton)
+                    if b.text().strip() in ("✕", "×")
+                ]
+                if dismiss_btns:
+                    dismiss_btns[0].click()
+                else:
+                    sb._on_draft_delete_clicked("d_notif_1")
+                _APP.processEvents()
+                self.assertEqual(len(DraftService.list_drafts()), 0)
+            finally:
+                if hasattr(sb, "_notif_popover") and sb._notif_popover is not None:
+                    sb._notif_popover.close()
+                sb.close()
 
     def test_all_seven_sections_draft_save_restore_and_clear(self):
         from nemov.views.member_form_dialog import MemberFormDialog

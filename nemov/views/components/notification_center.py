@@ -1182,9 +1182,13 @@ class NotificationToastManager(QObject):
         self.overflow_clicked.emit()
 
     def eventFilter(self, obj, event):
-        if obj is self.host_window and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
-            self.reposition()
-        return super().eventFilter(obj, event)
+        try:
+            host = getattr(self, "host_window", None)
+            if host is not None and obj is host and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+                self.reposition()
+            return super().eventFilter(obj, event)
+        except (AttributeError, RuntimeError):
+            return False
 
     def push_notifications(self, items: List[Dict[str, Any]], *, animate: bool = True):
         if not items:

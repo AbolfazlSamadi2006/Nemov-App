@@ -7,6 +7,8 @@ and live Sidebar Notification Bar synchronization.
 import json
 import os
 import re
+import sys
+import tempfile
 import time
 import uuid
 import weakref
@@ -86,11 +88,32 @@ def _sanitize_draft_id(draft_id: str) -> str:
     return clean or f"draft_{uuid.uuid4().hex[:10]}"
 
 
+def _is_inside_temp_dir(path: Path) -> bool:
+    """Returns True when `path` resides inside the OS temporary directory."""
+    try:
+        return Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except Exception:
+        return False
+
+
+def _is_test_runtime() -> bool:
+    """Detects pytest / automated test execution so drafts never leak to real user folders."""
+    return bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("NEMOV_TEST_ISOLATE_DRAFTS") == "1"
+        or "pytest" in sys.modules
+    )
+
+
 def _get_drafts_dirs() -> list[Path]:
     primary = Path(config.DATA_DIR) / "drafts"
     appdata = Path(config.APPDATA_DATA_DIR) / "drafts"
+    if _is_test_runtime() and not _is_inside_temp_dir(primary):
+        iso_dir = Path(tempfile.gettempdir()) / "nemov_test_drafts" / f"pid_{os.getpid()}"
+        iso_dir.mkdir(parents=True, exist_ok=True)
+        return [iso_dir]
     primary.mkdir(parents=True, exist_ok=True)
-    if appdata != primary:
+    if appdata != primary and (not _is_inside_temp_dir(primary) or _is_inside_temp_dir(appdata)):
         appdata.mkdir(parents=True, exist_ok=True)
         return [primary, appdata]
     return [primary]
