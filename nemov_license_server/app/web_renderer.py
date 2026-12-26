@@ -130,7 +130,7 @@ def render_layout(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title} | سامانه اشتراک نِمو</title>
   <link rel="icon" type="image/webp" href="{bp}/static/nemov_logo.webp" />
-  <link rel="stylesheet" href="{bp}/static/store.css?v=20261221-logo-theme2" />
+  <link rel="stylesheet" href="{bp}/static/store.css?v=20261226-nav-cta-hover" />
 </head>
 <body>
   <div class="nemov-ambient-bg" aria-hidden="true">
@@ -1419,13 +1419,28 @@ def render_payment_result_page(result: dict[str, Any], settings: Settings, base_
             </div>
 
             <div class="no-print" style="display:flex;gap:12px;flex-wrap:wrap;">
-              <a href="{bp}/dashboard" class="btn btn-primary" style="flex:1;">مشاهده در پنل اشتراک من</a>
+              <a id="nemov-return-btn" href="nemov://payment-return?type=license&amp;status=success&amp;invoice={inv}" data-deep-link="nemov://payment-return?type=license&amp;status=success&amp;invoice={inv}" class="btn btn-primary" style="flex:1;display:none;">بازگشت به نرم‌افزار نِمو</a>
+              <a href="{bp}/dashboard" class="btn btn-secondary" style="flex:1;">مشاهده در پنل اشتراک من</a>
               <button type="button" onclick="window.print()" class="btn btn-secondary">چاپ فاکتور</button>
             </div>
           </div>
         </section>
         """
-        return render_layout("رسید پرداخت موفق", body, settings, active_nav="dashboard", base_path=bp)
+        license_script = """
+        <script>
+          (function () {
+            var isWinDesktop = /Windows/i.test(navigator.userAgent || "") && !/Phone|Mobile|Android/i.test(navigator.userAgent || "");
+            if (!isWinDesktop) return;
+            var btn = document.getElementById("nemov-return-btn");
+            if (!btn) return;
+            var dl = btn.getAttribute("data-deep-link") || "";
+            if (!dl || dl.indexOf("nemov://") !== 0) return;
+            btn.style.display = "inline-flex";
+            setTimeout(function () { window.location.href = dl; }, 700);
+          })();
+        </script>
+        """
+        return render_layout("رسید پرداخت موفق", body, settings, active_nav="dashboard", extra_scripts=license_script, base_path=bp)
 
     retry_href = (
         f"{bp}/checkout?plan={html.escape(str(pay['plan_code']))}&amp;period={html.escape(str(pay['period_code']))}"
