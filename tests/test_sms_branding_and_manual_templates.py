@@ -249,6 +249,12 @@ class TestSmsBrandingAndManualTemplates(unittest.TestCase):
                 sv.on_balance_received({"success": True, "remaining": 50, "total_credited": 100})
                 keys = [sv.combo_templates.itemData(i) for i in range(sv.combo_templates.count())]
                 self.assertEqual(keys, ["holiday", "hours", "tuition", "welcome", "birthday"])
+                labels = [sv.combo_templates.itemText(i) for i in range(sv.combo_templates.count())]
+                self.assertTrue(any("اعلام تعطیلی باشگاه" in t for t in labels))
+                for lbl_txt in labels:
+                    self.assertNotIn("الگوی تاییدشده", lbl_txt)
+                    for tid in ("146877", "385003", "183344", "676700", "875172", "۱۴۶۸۷۷", "۳۸۵۰۰۳", "۱۸۳۳۴۴", "۶۷۶۷۰۰", "۸۷۵۱۷۲"):
+                        self.assertNotIn(tid, lbl_txt)
 
                 # Switch to tuition: auto-deselects bulk selection so coach picks explicitly
                 idx_tui = sv.combo_templates.findData("tuition")

@@ -712,7 +712,11 @@ class TestAssessmentHealthFlowAndVisualQA(unittest.TestCase):
                 view._update_view_toggle_styles()
                 self.app.processEvents()
 
-                # 1) Wheel-lock check on spin_right_arm and spin_weight
+                # 1) Wheel-lock check on spin_right_arm and spin_weight (and redundant hint label removed)
+                from PyQt6.QtWidgets import QLabel
+                all_assess_labels = [lbl.text() for lbl in view.findChildren(QLabel)]
+                self.assertFalse(any("با چرخ موس فقط صفحه اسکرول" in t for t in all_assess_labels))
+                self.assertFalse(hasattr(view, "lbl_limbs_hint"))
                 for spin, expected in ((view.spin_right_arm, 38.5), (view.spin_weight, 82.0)):
                     ev = QWheelEvent(
                         QPointF(10, 10),

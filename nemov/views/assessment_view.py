@@ -776,10 +776,8 @@ class AssessmentView(QWidget):
 
         limbs_hdr = QHBoxLayout()
         self.lbl_sec_limbs = QLabel("۳. اندام‌های تفکیک‌شده راست و چپ (بررسی قرینگی)")
-        self.lbl_limbs_hint = QLabel("با چرخ موس فقط صفحه اسکرول می‌شود")
         limbs_hdr.addWidget(self.lbl_sec_limbs)
         limbs_hdr.addStretch(1)
-        limbs_hdr.addWidget(self.lbl_limbs_hint)
         l_lay.addLayout(limbs_hdr)
 
         # Unified column header row (replaces repeated سمت راست / سمت چپ labels)
@@ -1838,9 +1836,6 @@ class AssessmentView(QWidget):
             lbl.setStyleSheet(
                 f"font-size: 13px; font-weight: bold; color: {pal.text_primary}; background: transparent; border: none;"
             )
-        self.lbl_limbs_hint.setStyleSheet(
-            f"font-size: 10.5px; color: {pal.text_muted}; background: transparent; border: none;"
-        )
         for lbl in [self.lbl_dt, self.lbl_h, self.lbl_w, self.lbl_f, *self._torso_labels, *self._limb_side_labels]:
             lbl.setStyleSheet(
                 f"font-size: 11px; color: {pal.text_secondary}; background: transparent; border: none;"
