@@ -202,6 +202,61 @@ class TestAdminSmsLogsFilter(unittest.TestCase):
             finally:
                 tp.unlink(missing_ok=True)
 
+    def test_sms_admin_subtabs_default_deep_link_fallback_and_js(self):
+        self._seed_logs()
+        cases = [
+            ("/dashboard?tab=messages", "accounts"),
+            ("/dashboard?tab=messages&sub=purchases", "purchases"),
+            ("/dashboard?tab=messages&sub=logs", "logs"),
+            ("/dashboard?tab=messages&sub=invalid_tab", "accounts"),
+        ]
+        meta = {
+            "accounts": ("btnSmsSubAccounts", "smsSubPanelAccounts"),
+            "purchases": ("btnSmsSubPurchases", "smsSubPanelPurchases"),
+            "logs": ("btnSmsSubLogs", "smsSubPanelLogs"),
+        }
+        with patch.object(rf_main.db, "get_all_backups", return_value=[]), \
+             patch.object(rf_main.db, "list_sms_recharge_orders", return_value=[]), \
+             patch.object(rf_main.s3, "list_media", side_effect=AssertionError("S3 must not be called")):
+            for url, expected_sub in cases:
+                resp = self.client.get(url, cookies=self.cookies)
+                self.assertEqual(resp.status_code, 200)
+                html_text = resp.text
+                self.assertIn('role="tablist"', html_text)
+                for key, (btn_id, panel_id) in meta.items():
+                    btn_match = re.search(rf'<button[^>]*id="{btn_id}"[^>]*>', html_text)
+                    panel_match = re.search(rf'<div[^>]*id="{panel_id}"[^>]*>', html_text)
+                    self.assertIsNotNone(btn_match, f"Missing {btn_id} for {url}")
+                    self.assertIsNotNone(panel_match, f"Missing {panel_id} for {url}")
+                    if key == expected_sub:
+                        self.assertIn('aria-selected="true"', btn_match.group(0))
+                        self.assertIn('class="subtab-btn active"', btn_match.group(0))
+                        self.assertIn('class="subtab-panel active"', panel_match.group(0))
+                    else:
+                        self.assertIn('aria-selected="false"', btn_match.group(0))
+                        self.assertIn('class="subtab-btn "', btn_match.group(0))
+                        self.assertIn('class="subtab-panel "', panel_match.group(0))
+
+                m = re.search(r"<script>(.*?)</script>", html_text, re.DOTALL)
+                self.assertIsNotNone(m)
+                js = m.group(1)
+                self.assertNotIn("{{", js)
+                self.assertNotIn("}}", js)
+                self.assertIn("function switchSmsSubTab(", js)
+                self.assertIn("switchSmsSubTab('accounts');", js)
+                qf_match = re.search(r"function quickFillRecharge\(.*?\n\}", js, re.DOTALL)
+                self.assertIsNotNone(qf_match)
+                self.assertIn("switchSmsSubTab('accounts')", qf_match.group(0))
+                if expected_sub == "logs" and shutil.which("node"):
+                    with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                        tf.write(js)
+                        tp = Path(tf.name)
+                    try:
+                        proc = subprocess.run(["node", "--check", str(tp)], capture_output=True, text=True)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    finally:
+                        tp.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

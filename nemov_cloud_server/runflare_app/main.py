@@ -677,6 +677,8 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
         default_tab = "messages"
     elif host.startswith("storage.") or tab_param == "media":
         default_tab = "media"
+    sub_param = request.query_params.get("sub", "").strip().lower()
+    default_sms_sub = sub_param if sub_param in ("accounts", "purchases", "logs") else "accounts"
 
     trainers = db.get_all_backups()
     total_size = sum(float(t.get("file_size_mb", 0) or 0) for t in trainers)
@@ -713,6 +715,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
         media_lazy=True,
         media_cached_count=cached_count,
         sms_log_trainers=sms_log_trainers,
+        default_sms_sub=default_sms_sub,
     )
     return HTMLResponse(content=html_content)
 
