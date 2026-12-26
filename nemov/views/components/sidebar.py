@@ -285,50 +285,39 @@ class Sidebar(QFrame):
 
         self.logo_lbl = QLabel()
         self.logo_lbl.setObjectName("sidebarLogo")
-        self.logo_lbl.setFixedSize(46, 46)
+        self.logo_lbl.setFixedSize(38, 38)
         self.logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_path = config.BASE_DIR / "resources" / "images" / "nemov_logo.png"
         if not icon_path.exists():
             icon_path = config.BASE_DIR / "resources" / "images" / "app_icon.png"
         if icon_path.exists():
-            pix = QPixmap(str(icon_path)).scaled(46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(str(icon_path)).scaled(38, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self.logo_lbl.setPixmap(pix)
         else:
             self.logo_lbl.setText("🔥")
-            self.logo_lbl.setStyleSheet("font-size: 32px; background: transparent;")
+            self.logo_lbl.setStyleSheet("font-size: 28px; background: transparent;")
 
         self.title_lbl = QLabel(config.APP_NAME)
         self.title_lbl.setObjectName("sidebarBrandTitle")
         self.title_lbl.setContentsMargins(0, 0, 0, 0)
         self.title_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
 
-        # In RTL: logo on far right, fixed 15px gap -> title "نِمو" sits close to logo
+        # In RTL: logo on far right -> title sits close to logo
         brand_top.addWidget(self.logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_top.addWidget(self.title_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.btn_theme_toggle = QPushButton()
-        self.btn_theme_toggle.setObjectName("sidebarThemeToggleBtn")
-        self.btn_theme_toggle.setFixedSize(28, 28)
-        self.btn_theme_toggle.setIconSize(QSize(16, 16))
-        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_theme_toggle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.btn_theme_toggle.clicked.connect(self._toggle_day_night_theme)
-        self.btn_theme_toggle.customContextMenuRequested.connect(
-            lambda pos: self._open_theme_pair_menu(self.btn_theme_toggle.mapToGlobal(pos))
-        )
-
         self.btn_toggle_sidebar = QPushButton()
-        self.btn_toggle_sidebar.setObjectName("sidebarToggleBtn")
+        self.btn_toggle_sidebar.setObjectName("sidebarGhostToggleBtn")
         self.btn_toggle_sidebar.setFixedSize(28, 28)
-        self.btn_toggle_sidebar.setIconSize(QSize(17, 17))
+        self.btn_toggle_sidebar.setIconSize(QSize(18, 18))
         self.btn_toggle_sidebar.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_sidebar.setToolTip("جمع کردن سایدبار")
         self.btn_toggle_sidebar.setAccessibleName("جمع کردن سایدبار")
         self.btn_toggle_sidebar.clicked.connect(self.toggle_collapsed)
 
-        # In RTL visual flow: brand cluster on right, flexible space in middle, controls on far left
+        # In RTL visual flow: brand cluster on right, flexible space in middle, ghost controls on far left
         from nemov.views.components.notification_center import NotificationBellButton, NotificationPopover
-        self.btn_notif_bell = NotificationBellButton(size=28)
+        self.btn_notif_bell = NotificationBellButton(size=28, ghost=True)
         self.btn_notif_bell.clicked.connect(self.open_notification_popover)
 
         self._notif_popover = NotificationPopover(parent=self)
@@ -341,9 +330,8 @@ class Sidebar(QFrame):
         toggle_slot.setObjectName("sidebarToggleSlot")
         toggle_slot_lay = QHBoxLayout(toggle_slot)
         toggle_slot_lay.setContentsMargins(0, 0, 0, 0)
-        toggle_slot_lay.setSpacing(4)
+        toggle_slot_lay.setSpacing(8)
         toggle_slot_lay.addWidget(self.btn_notif_bell, 0, Qt.AlignmentFlag.AlignVCenter)
-        toggle_slot_lay.addWidget(self.btn_theme_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         toggle_slot_lay.addWidget(self.btn_toggle_sidebar, 0, Qt.AlignmentFlag.AlignVCenter)
 
         header.addWidget(self.brand_cluster, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -600,12 +588,25 @@ class Sidebar(QFrame):
         btn_dev.clicked.connect(lambda: self.navigate("developer"))
         self.buttons["developer"] = btn_dev
 
+        self.btn_theme_toggle = QPushButton()
+        self.btn_theme_toggle.setObjectName("sidebarThemeToggleBtn")
+        self.btn_theme_toggle.setFixedSize(36, 36)
+        self.btn_theme_toggle.setIconSize(QSize(16, 16))
+        self.btn_theme_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_theme_toggle.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.btn_theme_toggle.clicked.connect(self._toggle_day_night_theme)
+        self.btn_theme_toggle.customContextMenuRequested.connect(
+            lambda pos: self._open_theme_pair_menu(self.btn_theme_toggle.mapToGlobal(pos))
+        )
+
         self.btn_logout = btn_logout
         self.btn_dev = btn_dev
         self.bottom_grid.addWidget(btn_logout, 0, 0)
         self.bottom_grid.addWidget(btn_dev, 0, 1)
+        self.bottom_grid.addWidget(self.btn_theme_toggle, 0, 2)
         self.bottom_grid.setColumnStretch(0, 1)
         self.bottom_grid.setColumnStretch(1, 1)
+        self.bottom_grid.setColumnStretch(2, 0)
         layout.addLayout(self.bottom_grid)
 
         # Set default active page
@@ -1065,6 +1066,8 @@ class Sidebar(QFrame):
         if hasattr(self, "btn_logout"):
             self.btn_logout.setFixedHeight(bot_h)
             self.btn_dev.setFixedHeight(bot_h)
+        if hasattr(self, "btn_theme_toggle") and not getattr(self, "_visual_collapsed", False):
+            self.btn_theme_toggle.setFixedSize(bot_h, bot_h)
 
         self.nav_container.setObjectName("navContainer")
         self._apply_theme_style()
@@ -1153,9 +1156,14 @@ class Sidebar(QFrame):
         if hasattr(self, "bottom_grid"):
             self.bottom_grid.removeWidget(self.btn_logout)
             self.bottom_grid.removeWidget(self.btn_dev)
+            if hasattr(self, "btn_theme_toggle"):
+                self.bottom_grid.removeWidget(self.btn_theme_toggle)
             if collapsed:
                 self.bottom_grid.setColumnStretch(0, 0)
                 self.bottom_grid.setColumnStretch(1, 0)
+                self.bottom_grid.setColumnStretch(2, 0)
+                if hasattr(self, "btn_theme_toggle"):
+                    self.btn_theme_toggle.setVisible(False)
                 self.btn_dev.setText("👨‍💻")
                 self.btn_logout.setText("🚪")
                 self.btn_dev.setFixedSize(48, 34)
@@ -1174,8 +1182,13 @@ class Sidebar(QFrame):
                 self.btn_dev.setText("👨‍💻  درباره")
                 self.bottom_grid.addWidget(self.btn_logout, 0, 0)
                 self.bottom_grid.addWidget(self.btn_dev, 0, 1)
+                if hasattr(self, "btn_theme_toggle"):
+                    self.btn_theme_toggle.setFixedSize(bot_h, bot_h)
+                    self.btn_theme_toggle.setVisible(True)
+                    self.bottom_grid.addWidget(self.btn_theme_toggle, 0, 2)
                 self.bottom_grid.setColumnStretch(0, 1)
                 self.bottom_grid.setColumnStretch(1, 1)
+                self.bottom_grid.setColumnStretch(2, 0)
 
         # Sync progress text adaptation
         if self._sync_active and hasattr(self, "lbl_sync_title"):
@@ -1241,10 +1254,10 @@ class Sidebar(QFrame):
             from PyQt6.QtGui import QPixmap
             import os
 
-            # 1. Update logo (46x46 expanded, 34x34 collapsed)
+            # 1. Update logo (38x38 expanded, 34x34 collapsed)
             active_logo = BrandingService.get_active_logo_path()
             if active_logo and os.path.exists(active_logo):
-                pix = QPixmap(active_logo).scaled(46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                pix = QPixmap(active_logo).scaled(38, 38, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
                 if not pix.isNull():
                     self.logo_lbl.setPixmap(pix)
                 if hasattr(self, "collapsed_logo_lbl"):
@@ -1253,7 +1266,7 @@ class Sidebar(QFrame):
                         self.collapsed_logo_lbl.setPixmap(cpix)
             else:
                 self.logo_lbl.setText("🔥")
-                self.logo_lbl.setStyleSheet("font-size: 32px;")
+                self.logo_lbl.setStyleSheet("font-size: 28px;")
                 if hasattr(self, "collapsed_logo_lbl"):
                     self.collapsed_logo_lbl.setText("🔥")
                     self.collapsed_logo_lbl.setStyleSheet("font-size: 22px;")
@@ -1309,11 +1322,21 @@ class Sidebar(QFrame):
                 background: transparent;
                 border: none;
             }}
+            QPushButton#sidebarGhostToggleBtn {{
+                background: transparent;
+                border: none;
+                border-radius: 7px;
+                padding: 0px;
+            }}
+            QPushButton#sidebarGhostToggleBtn:hover {{
+                background-color: {palette.btn_sec_hover};
+                border: none;
+            }}
             QPushButton#sidebarToggleBtn,
             QPushButton#sidebarThemeToggleBtn {{
                 background-color: {palette.btn_sec_bg};
                 border: 1px solid {palette.btn_sec_border};
-                border-radius: 7px;
+                border-radius: 8px;
                 padding: 0px;
             }}
             QPushButton#sidebarToggleBtn:hover,
@@ -1356,10 +1379,10 @@ class Sidebar(QFrame):
 
         icon_color = palette.text_primary if palette.is_dark else palette.text_secondary
         if hasattr(self, "btn_toggle_sidebar"):
-            self.btn_toggle_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=False))
+            self.btn_toggle_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=False, size=18))
         if hasattr(self, "btn_expand_sidebar"):
-            self.btn_expand_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=True))
-        dn_icon = self._make_day_night_icon(icon_color, is_dark=bool(palette.is_dark))
+            self.btn_expand_sidebar.setIcon(self._make_sidebar_toggle_icon(icon_color, collapsed=True, size=18))
+        dn_icon = self._make_day_night_icon(icon_color, is_dark=bool(palette.is_dark), size=16)
         dn_tip = (
             "تغییر به حالت روز (کلیک راست: انتخاب جفت لایت)"
             if palette.is_dark

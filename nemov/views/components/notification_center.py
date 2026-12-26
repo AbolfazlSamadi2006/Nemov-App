@@ -222,8 +222,9 @@ class _FloatingBellBadge(QWidget):
         bw = max(16, fm.horizontalAdvance(b_txt) + 7)
         self.setFixedSize(bw, bh)
         origin = self._bell_btn.mapTo(parent, QPoint(0, 0))
-        x = max(1, origin.x() - int(bw * 0.56))
-        y = max(1, origin.y() - int(bh * 0.56))
+        factor = 0.42 if getattr(self._bell_btn, "_ghost", False) else 0.56
+        x = max(1, origin.x() - int(bw * factor))
+        y = max(1, origin.y() - int(bh * factor))
         self.move(x, y)
         self.raise_()
         self.show()
@@ -257,11 +258,12 @@ class NotificationBellButton(QPushButton):
     counter badge (top-left). Badge is completely hidden when unread_count == 0.
     """
 
-    def __init__(self, parent=None, size: int = 28):
+    def __init__(self, parent=None, size: int = 28, ghost: bool = False):
         super().__init__(parent)
         self._unread_count: int = 0
         self._open_state: bool = False
         self._hovered: bool = False
+        self._ghost: bool = bool(ghost)
         self._palette = _get_palette()
         self._badge_overlay: Optional[_FloatingBellBadge] = None
         self.setObjectName("notifBellBtn")
@@ -381,18 +383,32 @@ class NotificationBellButton(QPushButton):
             fill = QColor(accent.red(), accent.green(), accent.blue(), 46 if is_dark else 26)
             border = accent
             icon_col = QColor(pal.primary_hover if (pal and is_dark) else (pal.primary if pal else "#DC2626"))
+            p.setBrush(fill)
+            p.setPen(QPen(border, 1.0))
+            p.drawRoundedRect(bg_rect, 7.0, 7.0)
+        elif self._ghost:
+            if self._hovered:
+                fill = QColor(pal.btn_sec_hover if pal else "#303030")
+                p.setBrush(fill)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawRoundedRect(bg_rect, 7.0, 7.0)
+                icon_col = QColor(pal.text_primary if pal else "#FFFFFF")
+            else:
+                icon_col = QColor(pal.text_primary if (pal and is_dark) else (pal.text_secondary if pal else "#E0E0E0"))
         elif self._hovered:
             fill = QColor(pal.btn_sec_hover if pal else "#303030")
             border = QColor(pal.border_light if pal else "#444444")
             icon_col = QColor(pal.text_primary if pal else "#FFFFFF")
+            p.setBrush(fill)
+            p.setPen(QPen(border, 1.0))
+            p.drawRoundedRect(bg_rect, 7.0, 7.0)
         else:
             fill = QColor(pal.btn_sec_bg if pal else "#252525")
             border = QColor(pal.btn_sec_border if pal else "#3D3D3D")
             icon_col = QColor(pal.text_secondary if pal else "#E0E0E0")
-
-        p.setBrush(fill)
-        p.setPen(QPen(border, 1.0))
-        p.drawRoundedRect(bg_rect, 7.0, 7.0)
+            p.setBrush(fill)
+            p.setPen(QPen(border, 1.0))
+            p.drawRoundedRect(bg_rect, 7.0, 7.0)
 
         # Crisp vector bell icon centered — 100% unobstructed by floating outer badge
         bell_size = min(w, h) * 0.64

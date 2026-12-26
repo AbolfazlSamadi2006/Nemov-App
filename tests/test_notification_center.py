@@ -527,6 +527,106 @@ class NotificationCenterQATest(unittest.TestCase):
             config.APPDATA_DATA_DIR = orig_appdata
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def test_07_sidebar_model3_header_and_bottom_theme_geometry_and_visual_qa(self):
+        from PyQt6.QtCore import QRect, QSize, Qt
+
+        def _global_rect_in(parent: QWidget, child: QWidget) -> QRect:
+            return QRect(child.mapTo(parent, QPoint(0, 0)), child.size())
+
+        for club_name in ("صمدی", "باشگاه بدنسازی آرسام"):
+            with patch("nemov.services.branding_service.BrandingService.get_club_info", return_value={"club_name": club_name}), \
+                 patch("nemov.services.notification_service.NotificationService.sync_and_get_unread_sidebar_notifications", return_value=([], [])), \
+                 patch("nemov.services.update_service.UpdateService.is_notification_pending", return_value=False):
+                ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
+                sb = Sidebar()
+                try:
+                    sb.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+                    sb.resize(230, 740)
+                    sb.show()
+                    sb.btn_notif_bell.set_unread_count(1)
+                    self.app.processEvents()
+
+                    # Header toggle_slot contains ONLY ghost bell + ghost collapse button
+                    toggle_slot = sb.findChild(QWidget, "sidebarToggleSlot")
+                    self.assertIsNotNone(toggle_slot)
+                    visible_slot_btns = [b for b in toggle_slot.findChildren(QPushButton) if b.isVisible()]
+                    self.assertEqual(len(visible_slot_btns), 2)
+                    self.assertIn(sb.btn_notif_bell, visible_slot_btns)
+                    self.assertIn(sb.btn_toggle_sidebar, visible_slot_btns)
+                    self.assertTrue(sb.btn_notif_bell._ghost)
+                    self.assertEqual(sb.btn_toggle_sidebar.objectName(), "sidebarGhostToggleBtn")
+                    self.assertEqual(sb.btn_toggle_sidebar.iconSize(), QSize(18, 18))
+                    self.assertEqual(sb.logo_lbl.size(), QSize(38, 38))
+
+                    # btn_theme_toggle moved to bottom_grid beside btn_logout and btn_dev
+                    self.assertNotIsInstance(sb.btn_theme_toggle.parentWidget(), type(None))
+                    self.assertIsNot(sb.btn_theme_toggle.parentWidget(), toggle_slot)
+                    self.assertEqual(sb.bottom_grid.indexOf(sb.btn_theme_toggle), 2)
+                    self.assertTrue(sb.btn_theme_toggle.isVisible())
+                    self.assertEqual(sb.btn_theme_toggle.iconSize(), QSize(16, 16))
+
+                    # Zero badge overlap with collapse button or title label
+                    badge = sb.btn_notif_bell._badge_overlay
+                    self.assertIsNotNone(badge)
+                    self.assertTrue(badge.isVisible())
+                    r_badge = badge.geometry()
+                    r_collapse = _global_rect_in(sb, sb.btn_toggle_sidebar)
+                    r_title = _global_rect_in(sb, sb.title_lbl)
+                    self.assertFalse(
+                        r_badge.intersects(r_collapse),
+                        f"Badge overlaps collapse button for {club_name!r}: {r_badge} vs {r_collapse}",
+                    )
+                    self.assertFalse(
+                        r_badge.intersects(r_title),
+                        f"Badge overlaps title label for {club_name!r}: {r_badge} vs {r_title}",
+                    )
+
+                    # Collapsed <-> expanded cycle hides/restores bottom btn_theme_toggle
+                    sb.set_collapsed(True, animate=False)
+                    self.app.processEvents()
+                    self.assertFalse(sb.btn_theme_toggle.isVisible())
+                    self.assertTrue(sb.btn_collapsed_theme_toggle.isVisible())
+                    if club_name == "صمدی":
+                        sb.btn_collapsed_notif_bell.set_unread_count(1)
+                        self.app.processEvents()
+                        sb.grab().save(f"{QA_DIR}/sidebar_model3_qa_collapsed_dark.png")
+
+                    sb.set_collapsed(False, animate=False)
+                    self.app.processEvents()
+                    self.assertTrue(sb.btn_theme_toggle.isVisible())
+                    self.assertEqual(sb.btn_theme_toggle.size(), QSize(getattr(sb, "_bot_h", 36), getattr(sb, "_bot_h", 36)))
+
+                    if club_name == "صمدی":
+                        # Save Dark expanded QA PNG
+                        sb.btn_notif_bell.set_unread_count(1)
+                        self.app.processEvents()
+                        sb.grab().save(f"{QA_DIR}/sidebar_model3_qa_dark.png")
+
+                        # Clicking bottom btn_theme_toggle switches Dark -> Light
+                        import time
+                        sb.btn_theme_toggle.click()
+                        deadline = time.monotonic() + 0.30
+                        while time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(0.015)
+                        self.assertFalse(ThemeManager.get_current_palette().is_dark)
+                        sb.btn_notif_bell.set_unread_count(1)
+                        self.app.processEvents()
+                        sb.grab().save(f"{QA_DIR}/sidebar_model3_qa_light.png")
+
+                        # Switch back to Dark
+                        sb.btn_theme_toggle.click()
+                        deadline = time.monotonic() + 0.30
+                        while time.monotonic() < deadline:
+                            self.app.processEvents()
+                            time.sleep(0.015)
+                        self.assertTrue(ThemeManager.get_current_palette().is_dark)
+                finally:
+                    if hasattr(sb, "_notif_popover") and sb._notif_popover is not None:
+                        sb._notif_popover.close()
+                    sb.close()
+                    ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
+
 
 if __name__ == "__main__":
     unittest.main()

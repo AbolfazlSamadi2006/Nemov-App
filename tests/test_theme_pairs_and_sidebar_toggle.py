@@ -142,13 +142,17 @@ class TestThemePairsAndSidebarToggle(unittest.TestCase):
             self.assertTrue(sb.btn_toggle_sidebar.isVisible())
             self.assertIn("روز", sb.btn_theme_toggle.toolTip())
 
-            g_theme = sb.btn_theme_toggle.geometry()
+            g_bell = sb.btn_notif_bell.geometry()
             g_col = sb.btn_toggle_sidebar.geometry()
-            self.assertFalse(g_theme.intersects(g_col), f"Header buttons overlap: {g_theme} vs {g_col}")
+            self.assertFalse(g_bell.intersects(g_col), f"Header buttons overlap: {g_bell} vs {g_col}")
 
             brand_rect = sb.brand_cluster.geometry()
-            slot_rect = sb.btn_theme_toggle.parentWidget().geometry()
+            slot_rect = sb.btn_toggle_sidebar.parentWidget().geometry()
             self.assertFalse(brand_rect.intersects(slot_rect), f"Brand cluster overlaps toggle slot: {brand_rect} vs {slot_rect}")
+
+            g_theme = sb.btn_theme_toggle.geometry()
+            self.assertFalse(g_theme.intersects(sb.btn_logout.geometry()), f"Theme toggle overlaps logout: {g_theme} vs {sb.btn_logout.geometry()}")
+            self.assertFalse(g_theme.intersects(sb.btn_dev.geometry()), f"Theme toggle overlaps dev: {g_theme} vs {sb.btn_dev.geometry()}")
 
             # Verify logo <-> title spacing stays preserved
             logo_left = sb.logo_lbl.mapTo(sb, QPoint(0, 0)).x()
