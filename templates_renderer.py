@@ -183,7 +183,11 @@ def render_dashboard_page(
     media_lazy: bool = False,
     media_cached_count: int | None = None,
     sms_log_trainers: list | None = None,
+    default_sms_sub: str = "accounts",
 ) -> str:
+    norm_sms_sub = str(default_sms_sub or "accounts").strip().lower()
+    if norm_sms_sub not in ("accounts", "purchases", "logs"):
+        norm_sms_sub = "accounts"
     trainer_rows = []
     for idx, t in enumerate(trainers):
         phone = t.get("phone", "")
@@ -410,7 +414,7 @@ def render_dashboard_page(
                 </div>""" if sms_recharges_list else """
                 <div class="empty-state"><p style="font-size: 15px;">هنوز هیچ خرید آنلاین بسته‌ی پیامکی ثبت نشده است.</p></div>"""
 
-    return f"""<!DOCTYPE html>
+    html_out = f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
     <meta charset="UTF-8">
@@ -433,6 +437,12 @@ def render_dashboard_page(
         .tab-btn.active {{ background-color: #8B0000; color: #FFFFFF; border-color: #8B0000; box-shadow: 0 4px 12px rgba(139, 0, 0, 0.35); }}
         .tab-panel {{ display: none; }}
         .tab-panel.active {{ display: block; }}
+        .subtabs-nav {{ background-color: #18181B; border: 1px solid #27272A; border-radius: 10px; padding: 6px; display: flex; gap: 8px; margin-bottom: 20px; overflow-x: auto; white-space: nowrap; }}
+        .subtab-btn {{ background: transparent; color: #A1A1AA; min-height: 40px; padding: 9px 16px; border-radius: 8px; border: 1px solid transparent; font-family: var(--font-heading); font-size: 13px; font-weight: bold; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; flex-shrink: 0; transition: all 0.2s; }}
+        .subtab-btn:hover {{ background-color: #27272A; color: #FFFFFF; }}
+        .subtab-btn.active {{ background-color: rgba(139, 0, 0, 0.25); color: #FFFFFF; border-color: #8B0000; }}
+        .subtab-panel {{ display: none; }}
+        .subtab-panel.active {{ display: block; }}
         .stats-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 24px; }}
         .stat-card {{ background-color: #18181B; border: 1px solid #27272A; border-radius: 12px; padding: 18px; display: flex; align-items: center; gap: 14px; }}
         .stat-icon {{ width: 48px; height: 48px; flex-shrink: 0; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 22px; }}
@@ -519,6 +529,12 @@ def render_dashboard_page(
             </div>
         </div>
         <div id="panelMessages" class="tab-panel {'active' if default_tab == 'messages' else ''}">
+            <div class="subtabs-nav" role="tablist" aria-label="زیربخش‌های سامانه پیامکی">
+                <button type="button" id="btnSmsSubAccounts" role="tab" aria-selected="{'true' if norm_sms_sub == 'accounts' else 'false'}" class="subtab-btn {'active' if norm_sms_sub == 'accounts' else ''}" onclick="switchSmsSubTab('accounts')">⚡ اعتبار و شارژ مربیان ({to_fa_num(len(sms_list))})</button>
+                <button type="button" id="btnSmsSubPurchases" role="tab" aria-selected="{'true' if norm_sms_sub == 'purchases' else 'false'}" class="subtab-btn {'active' if norm_sms_sub == 'purchases' else ''}" onclick="switchSmsSubTab('purchases')">💳 خریدهای آنلاین بسته ({to_fa_num(len(sms_recharges or []))})</button>
+                <button type="button" id="btnSmsSubLogs" role="tab" aria-selected="{'true' if norm_sms_sub == 'logs' else 'false'}" class="subtab-btn {'active' if norm_sms_sub == 'logs' else ''}" onclick="switchSmsSubTab('logs')">📤 گزارش پیامک‌های ارسالی ({to_fa_num(total_sms_sent)})</button>
+            </div>
+            <div id="smsSubPanelAccounts" class="subtab-panel {'active' if norm_sms_sub == 'accounts' else ''}">
             <div class="stats-grid">
                 <div class="stat-card"><div class="stat-icon icon-green">👥</div><div class="stat-info"><h3>{len(sms_list)} نفر</h3><p>مربیان فعال در سامانه پیامک</p></div></div>
                 <div class="stat-card"><div class="stat-icon icon-blue">📩</div><div class="stat-info"><h3>{to_fa_num(total_sms_remaining)} عدد</h3><p>مجموع اعتبار باقیمانده پیامک‌ها</p></div></div>
@@ -561,6 +577,8 @@ def render_dashboard_page(
                 </div>
                 {sms_body}
             </div>
+            </div>
+            <div id="smsSubPanelPurchases" class="subtab-panel {'active' if norm_sms_sub == 'purchases' else ''}">
             <div class="stats-grid" style="margin-bottom: 18px;">
                 <div class="stat-card"><div class="stat-icon icon-green">✅</div><div class="stat-info"><h3>{to_fa_num(recharge_paid_count)} خرید</h3><p>تعداد خریدهای موفق آنلاین پیامک</p></div></div>
                 <div class="stat-card"><div class="stat-icon icon-blue">📦</div><div class="stat-info"><h3>{to_fa_num(recharge_total_sms_sold)} پیامک</h3><p>مجموع پیامک‌های فروخته‌شده</p></div></div>
@@ -573,6 +591,8 @@ def render_dashboard_page(
                 </div>
                 {recharges_body}
             </div>
+            </div>
+            <div id="smsSubPanelLogs" class="subtab-panel {'active' if norm_sms_sub == 'logs' else ''}">
             <div class="table-card">
                 <div class="table-header">
                     <h2>📤 گزارش آخرین پیامک‌های ارسالی مربیان به شاگردان</h2>
@@ -588,6 +608,7 @@ def render_dashboard_page(
                 </div>
                 <div id="smsLogsPagination" class="media-pagination" style="display: none;"></div>
             </div>
+            </div>
         </div>
     </div>
     <div id="toast" class="toast"></div>
@@ -595,6 +616,7 @@ def render_dashboard_page(
     <script>
         var MEDIA_LAZY = {'true' if media_lazy else 'false'};
         var DEFAULT_TAB = '{escape_js(default_tab)}';
+        var _currentSmsSubTab = '{escape_js(norm_sms_sub)}';
         var _mediaLoaded = false;
         var _mediaLoading = false;
         var _mediaPage = 1;
@@ -728,6 +750,31 @@ def render_dashboard_page(
                     container.innerHTML = '<div class="empty-state"><p style="font-size: 15px; color: #F87171; margin-bottom: 12px;">خطا در دریافت لیست رسانه‌ها: ' + escHtml(err && err.message ? err.message : 'نامشخص') + '</p><button type="button" class="btn-action" style="background: #2563EB; color: #FFF;" onclick="loadMediaPage(' + targetPage + ', true)">🔄 تلاش مجدد</button></div>';
                 }});
         }}
+        function switchSmsSubTab(sub, updateUrl) {{
+            var target = (sub === 'purchases' || sub === 'logs') ? sub : 'accounts';
+            _currentSmsSubTab = target;
+            var btns = [
+                ['accounts', 'btnSmsSubAccounts', 'smsSubPanelAccounts'],
+                ['purchases', 'btnSmsSubPurchases', 'smsSubPanelPurchases'],
+                ['logs', 'btnSmsSubLogs', 'smsSubPanelLogs']
+            ];
+            for (var i = 0; i < btns.length; i++) {{
+                var key = btns[i][0];
+                var b = document.getElementById(btns[i][1]);
+                var p = document.getElementById(btns[i][2]);
+                var isActive = (key === target);
+                if (b) {{
+                    b.classList.toggle('active', isActive);
+                    b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                }}
+                if (p) {{
+                    p.classList.toggle('active', isActive);
+                }}
+            }}
+            if (updateUrl !== false && window.history && window.history.replaceState) {{
+                history.replaceState(null, '', '?tab=messages&sub=' + encodeURIComponent(target));
+            }}
+        }}
         function switchTab(tab) {{
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
@@ -743,7 +790,11 @@ def render_dashboard_page(
                 document.getElementById('panelBackups').classList.add('active');
             }}
             if (window.history && window.history.replaceState) {{
-                history.replaceState(null, '', '?tab=' + tab);
+                if (tab === 'messages') {{
+                    history.replaceState(null, '', '?tab=messages&sub=' + encodeURIComponent(_currentSmsSubTab));
+                }} else {{
+                    history.replaceState(null, '', '?tab=' + tab);
+                }}
             }}
         }}
         var _smsLogsPage = 1;
@@ -864,6 +915,11 @@ def render_dashboard_page(
             document.getElementById('rechargePhone').value = phone;
             document.getElementById('rechargeName').value = name;
             switchTab('messages');
+            switchSmsSubTab('accounts');
+            var phoneEl = document.getElementById('rechargePhone');
+            if (phoneEl && phoneEl.scrollIntoView) {{
+                phoneEl.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+            }}
             document.getElementById('rechargeAmount').focus();
         }}
         function copyMediaLink(url) {{
@@ -917,6 +973,13 @@ def render_dashboard_page(
     </script>
 </body>
 </html>"""
+    return re.sub(
+        r"(<script>)(.*?)(</script>)",
+        lambda m: m.group(1) + "\n".join(line.strip() for line in m.group(2).splitlines() if line.strip()) + m.group(3),
+        html_out,
+        count=1,
+        flags=re.DOTALL,
+    )
 
 
 def render_video_player(title: str, stream_url: str, filename: str) -> str:
