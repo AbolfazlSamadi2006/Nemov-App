@@ -44,6 +44,17 @@ def main():
     sys.excepthook = exception_hook
     threading.excepthook = thread_exception_hook
     log_info(f"=== Starting Nemov Application ({config.APP_VERSION}) ===")
+    try:
+        from nemov.utils.protocol_handler import (
+            extract_deep_link_from_argv,
+            try_forward_to_running_instance,
+        )
+        deep_link = extract_deep_link_from_argv(sys.argv)
+        if deep_link and try_forward_to_running_instance(deep_link):
+            log_info(f"Forwarded deep link to running Nemov instance: {deep_link}")
+            sys.exit(0)
+    except Exception:
+        pass
     app = NemovApplication()
     sys.exit(app.run())
 

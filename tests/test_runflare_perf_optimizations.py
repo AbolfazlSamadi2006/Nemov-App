@@ -183,25 +183,31 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
              patch.object(rf_main.db, "get_all_sms_accounts", return_value=[]), \
              patch.object(rf_main.db, "get_sms_logs", return_value=[]), \
              patch.object(rf_main.s3, "list_media", return_value=(fake_media, "0.74")) as mock_list:
-            r_normal = self.client.get("/dashboard?tab=media", cookies=cookies)
-            self.assertEqual(r_normal.status_code, 200)
-            mock_list.assert_called_with(origin_url="http://testserver", force_refresh=False)
+            # Initial dashboard HTML uses lazy loading (does not call s3.list_media)
+            r_dash = self.client.get("/dashboard?tab=media", cookies=cookies)
+            self.assertEqual(r_dash.status_code, 200)
+            mock_list.assert_not_called()
 
-            r_ref = self.client.get("/dashboard?tab=media&refresh=1", cookies=cookies)
-            self.assertEqual(r_ref.status_code, 200)
-            mock_list.assert_called_with(origin_url="http://testserver", force_refresh=True)
-
-            html = r_ref.text
+            html = r_dash.text
             self.assertIn('dir="rtl"', html)
-            self.assertIn('href="/dashboard?tab=media&refresh=1"', html)
+            self.assertIn('onclick="loadMediaPage(1, true)"', html)
             self.assertIn("🔄 بروزرسانی لیست", html)
             # Verify refresh button is inside #panelMedia with responsive wrap & accessible min-height
             panel_match = re.search(r'<div id="panelMedia".*?</div>\s*<div id="panelMessages"', html, re.DOTALL)
             self.assertIsNotNone(panel_match)
             panel_html = panel_match.group(0)
-            self.assertIn('href="/dashboard?tab=media&refresh=1"', panel_html)
+            self.assertIn('onclick="loadMediaPage(1, true)"', panel_html)
             self.assertIn("flex-wrap: wrap", panel_html)
             self.assertIn("min-height: 38px", panel_html)
+
+            # Lazy media endpoint honors refresh=0 and refresh=1
+            r_normal = self.client.get("/api/admin/media?refresh=0", cookies=cookies)
+            self.assertEqual(r_normal.status_code, 200)
+            mock_list.assert_called_with(origin_url="http://testserver", force_refresh=False)
+
+            r_ref = self.client.get("/api/admin/media?refresh=1", cookies=cookies)
+            self.assertEqual(r_ref.status_code, 200)
+            mock_list.assert_called_with(origin_url="http://testserver", force_refresh=True)
 
     def test_procfile_and_dockerfile_multi_worker_and_spec_excludes_tests(self):
         procfile = (RUNFLARE_DIR / "Procfile").read_text(encoding="utf-8")
@@ -230,18 +236,34 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
              patch.object(rf_main.db, "get_all_sms_accounts", return_value=[]), \
              patch.object(rf_main.db, "get_sms_logs", return_value=[]), \
              patch.object(rf_main.s3, "list_media", return_value=(fake_media, "187.50")):
-            r_gz = self.client.get(
+            # 1. Lazy dashboard HTML stays compact (<50KB) and is still gzip-compressed
+            r_dash = self.client.get(
                 "/dashboard?tab=media",
                 cookies=cookies,
                 headers={"Accept-Encoding": "gzip"},
             )
-            self.assertEqual(r_gz.status_code, 200)
-            self.assertEqual(r_gz.headers.get("content-encoding"), "gzip")
-            raw_bytes = len(r_gz.content)
-            wire_bytes = int(r_gz.headers.get("content-length", "0"))
-            self.assertGreater(raw_bytes, 50000)
-            self.assertGreater(wire_bytes, 0)
-            self.assertLess(wire_bytes, raw_bytes * 0.4)
+            self.assertEqual(r_dash.status_code, 200)
+            self.assertEqual(r_dash.headers.get("content-encoding"), "gzip")
+            dash_raw = len(r_dash.content)
+            dash_wire = int(r_dash.headers.get("content-length", "0"))
+            self.assertGreater(dash_raw, 1000)
+            self.assertLess(dash_raw, 50000)
+            self.assertGreater(dash_wire, 0)
+            self.assertLess(dash_wire, dash_raw * 0.5)
+
+            # 2. Large paginated /api/admin/media JSON payload is gzip-compressed efficiently
+            r_api = self.client.get(
+                "/api/admin/media?per_page=200",
+                cookies=cookies,
+                headers={"Accept-Encoding": "gzip"},
+            )
+            self.assertEqual(r_api.status_code, 200)
+            self.assertEqual(r_api.headers.get("content-encoding"), "gzip")
+            api_raw = len(r_api.content)
+            api_wire = int(r_api.headers.get("content-length", "0"))
+            self.assertGreater(api_raw, 30000)
+            self.assertGreater(api_wire, 0)
+            self.assertLess(api_wire, api_raw * 0.4)
 
     def test_api_media_presign_endpoints_and_validation(self):
         # 1. Invalid API key -> 401

@@ -250,6 +250,11 @@ def _render_wallet_receipt_html(
         if tx_data.get("paid_at_shamsi") not in (None, "", "-")
         else (tx_data.get("created_at_shamsi") or "-")
     )
+    from urllib.parse import quote as _url_quote
+    raw_track = str(tx_data.get("track_id") or track_id or "")
+    wallet_deep_link = f"nemov://payment-return?type=wallet&status={_url_quote(str(state or ''))}&track_id={_url_quote(raw_track)}"
+    wallet_deep_link_attr = _e(wallet_deep_link)
+    auto_open_js = "true" if state == "success" else "false"
 
     if state == "success":
         badge_cls = "ok"
@@ -317,8 +322,25 @@ h1{{font-size:19px;color:#FFF;margin-bottom:6px}}.sub{{font-size:13px;color:#94A
 .btn{{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:11px;background:linear-gradient(135deg,#10B981,#059669);color:#04120C;font-weight:800;text-decoration:none;font-size:13.5px}}
 </style></head><body><main class="card"><div class="head"><div class="badge {badge_cls}">{icon}</div><h1>{heading}</h1><p class="sub">{subtitle}</p></div>
 {f'<section class="details">{rows}</section>' if rows else ''}
-<a href="https://nemovapp.ir" class="btn">بازگشت به وب‌سایت نِمو</a>
-</main></body></html>"""
+<a id="nemov-return-btn" href="https://nemovapp.ir" data-deep-link="{wallet_deep_link_attr}" class="btn">بازگشت به وب‌سایت نِمو</a>
+<div id="nemov-site-fallback" style="display:none;text-align:center;margin-top:12px;font-size:12px;"><a href="https://nemovapp.ir" style="color:#6EE7B7;text-decoration:none;">وب‌سایت اصلی نِمو</a></div>
+</main>
+<script>
+(function(){{
+  var isWinDesktop=/Windows/i.test(navigator.userAgent||"")&&!/Phone|Mobile|Android/i.test(navigator.userAgent||"");
+  if(!isWinDesktop)return;
+  var btn=document.getElementById("nemov-return-btn");
+  if(!btn)return;
+  var dl=btn.getAttribute("data-deep-link")||"";
+  if(!dl||dl.indexOf("nemov://")!==0)return;
+  btn.setAttribute("href",dl);
+  btn.textContent="بازگشت به نرم‌افزار نِمو";
+  var fb=document.getElementById("nemov-site-fallback");
+  if(fb)fb.style.display="block";
+  if({auto_open_js}){{setTimeout(function(){{window.location.href=dl;}},700);}}
+}})();
+</script>
+</body></html>"""
 
 
 def timing_safe_equal(a: str | None, b: str | None) -> bool:
@@ -617,20 +639,6 @@ def logout(request: Request):
 
 
 def _render_dashboard_response(request: Request) -> HTMLResponse:
-    trainers = db.get_all_backups()
-    total_size = sum(float(t.get("file_size_mb", 0) or 0) for t in trainers)
-    last_activity = trainers[0].get("last_backup_shamsi", "-") if trainers else "هنوز ثبتی انجام نشده"
-
-    origin_url = get_origin(request)
-    force_refresh = request.query_params.get("refresh") == "1"
-    media_list, total_media_mb = s3.list_media(origin_url=origin_url, force_refresh=force_refresh)
-
-    sms_list = db.get_all_sms_accounts()
-    total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
-    total_sms_sent = sum(int(s.get("total_used", 0) or 0) for s in sms_list)
-    sms_logs = db.get_sms_logs(limit=50)
-    sms_recharges = db.list_sms_recharge_orders(limit=100)
-
     host = (request.url.hostname or "").lower()
     tab_param = request.query_params.get("tab", "")
     default_tab = "backups"
@@ -639,12 +647,26 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
     elif host.startswith("storage.") or tab_param == "media":
         default_tab = "media"
 
+    trainers = db.get_all_backups()
+    total_size = sum(float(t.get("file_size_mb", 0) or 0) for t in trainers)
+    last_activity = trainers[0].get("last_backup_shamsi", "-") if trainers else "هنوز ثبتی انجام نشده"
+
+    origin_url = get_origin(request)
+    media_cache = getattr(s3, "_media_cache", None)
+    cached_count = len(media_cache[0]) if media_cache is not None else None
+
+    sms_list = db.get_all_sms_accounts()
+    total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
+    total_sms_sent = sum(int(s.get("total_used", 0) or 0) for s in sms_list)
+    sms_logs = db.get_sms_logs(limit=50)
+    sms_recharges = db.list_sms_recharge_orders(limit=100)
+
     html_content = render_dashboard_page(
         trainers=trainers,
         total_size_mb=f"{total_size:.2f}",
         last_activity=last_activity,
-        media_list=media_list,
-        total_media_size_mb=total_media_mb,
+        media_list=[],
+        total_media_size_mb="0.00",
         default_tab=default_tab,
         origin_url=origin_url,
         sms_list=sms_list,
@@ -652,6 +674,8 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
         total_sms_sent=total_sms_sent,
         sms_logs=sms_logs,
         sms_recharges=sms_recharges,
+        media_lazy=True,
+        media_cached_count=cached_count,
     )
     return HTMLResponse(content=html_content)
 
@@ -1014,6 +1038,76 @@ async def api_media_upload(
         "filename": fn,
         "size_mb": size_mb,
     })
+
+
+@app.get("/api/admin/media")
+def api_admin_media(
+    request: Request,
+    page: int = 1,
+    per_page: int = 50,
+    q: str = "",
+    refresh: int = 0,
+):
+    if not is_authenticated(request):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+
+    per_page = max(10, min(200, int(per_page or 50)))
+    page = max(1, int(page or 1))
+
+    media_list, total_media_mb = s3.list_media(
+        origin_url=get_origin(request),
+        force_refresh=(refresh == 1),
+    )
+
+    q_norm = (q or "").strip().lower()
+    if q_norm:
+        filtered = [
+            m
+            for m in media_list
+            if q_norm in (m.get("filename") or "").lower()
+            or q_norm in resolve_exercise_title(m.get("filename") or "").lower()
+        ]
+    else:
+        filtered = media_list
+
+    total_count = len(media_list)
+    filtered_count = len(filtered)
+    total_pages = max(1, (filtered_count + per_page - 1) // per_page)
+    page = min(page, total_pages)
+    start_idx = (page - 1) * per_page
+    end_idx = start_idx + per_page
+
+    items = []
+    for offset, m in enumerate(filtered[start_idx:end_idx]):
+        fn = m.get("filename") or ""
+        items.append(
+            {
+                "index": start_idx + offset + 1,
+                "filename": fn,
+                "title_fa": resolve_exercise_title(fn),
+                "type": m.get("type", "video"),
+                "file_size_mb": m.get("file_size_mb", 0),
+                "upload_shamsi": m.get("upload_shamsi", "-"),
+                "url": m.get("url", ""),
+            }
+        )
+
+    last_upload_shamsi = (
+        media_list[0].get("upload_shamsi", "-") if media_list else "هنوز رسانه‌ای آپلود نشده"
+    )
+    return JSONResponse(
+        {
+            "success": True,
+            "total_count": total_count,
+            "filtered_count": filtered_count,
+            "total_size_mb": total_media_mb,
+            "last_upload_shamsi": last_upload_shamsi,
+            "page": page,
+            "per_page": per_page,
+            "total_pages": total_pages,
+            "items": items,
+        }
+    )
 
 
 @app.post("/api/media/delete")

@@ -180,6 +180,8 @@ def render_dashboard_page(
     total_sms_sent: int,
     sms_logs: list,
     sms_recharges: list | None = None,
+    media_lazy: bool = False,
+    media_cached_count: int | None = None,
 ) -> str:
     trainer_rows = []
     for idx, t in enumerate(trainers):
@@ -205,19 +207,21 @@ def render_dashboard_page(
         </tr>""")
     trainer_rows_html = "".join(trainer_rows)
 
-    media_rows = []
-    for idx, m in enumerate(media_list):
-        fn = m.get("filename", "")
-        is_vid = m.get("type") == "video"
-        type_badge = '<span class="badge-type badge-video">🎬 ویدیو</span>' if is_vid else '<span class="badge-type badge-image">🖼️ تصویر</span>'
-        title_fa = resolve_exercise_title(fn)
-        media_confirm = f"آیا از حذف کامل فایل رسانه '{fn}' از سرور اطمینان دارید؟"
-        play_btn = (
-            f'<a href="/video/{quote(fn)}" target="_blank" class="btn-action btn-play">▶️ پخش ویدیو</a>'
-            if is_vid
-            else f'<a href="/image/{quote(fn)}" target="_blank" class="btn-action btn-play">🔍 نمایش تصویر</a>'
-        )
-        media_rows.append(f"""
+    media_rows_html = ""
+    if not media_lazy:
+        media_rows = []
+        for idx, m in enumerate(media_list):
+            fn = m.get("filename", "")
+            is_vid = m.get("type") == "video"
+            type_badge = '<span class="badge-type badge-video">🎬 ویدیو</span>' if is_vid else '<span class="badge-type badge-image">🖼️ تصویر</span>'
+            title_fa = resolve_exercise_title(fn)
+            media_confirm = f"آیا از حذف کامل فایل رسانه '{fn}' از سرور اطمینان دارید؟"
+            play_btn = (
+                f'<a href="/video/{quote(fn)}" target="_blank" class="btn-action btn-play">▶️ پخش ویدیو</a>'
+                if is_vid
+                else f'<a href="/image/{quote(fn)}" target="_blank" class="btn-action btn-play">🔍 نمایش تصویر</a>'
+            )
+            media_rows.append(f"""
         <tr>
             <td style="color: #A1A1AA; font-family: monospace;">{idx + 1}</td>
             <td>{type_badge}</td>
@@ -237,7 +241,7 @@ def render_dashboard_page(
                 </div>
             </td>
         </tr>""")
-    media_rows_html = "".join(media_rows)
+        media_rows_html = "".join(media_rows)
 
     sms_rows = []
     for idx, s in enumerate(sms_list):
@@ -324,7 +328,37 @@ def render_dashboard_page(
         </tr>""")
     recharge_rows_html = "".join(recharge_rows)
 
-    media_last_date = media_list[0].get("upload_shamsi", "-") if media_list else "هنوز رسانه‌ای آپلود نشده"
+    if media_lazy:
+        media_tab_suffix = f" ({media_cached_count})" if media_cached_count is not None else ""
+        media_stat_count_text = str(media_cached_count) if media_cached_count is not None else "..."
+        media_stat_size_text = "..."
+        media_last_date = "-"
+        media_refresh_btn = '<button type="button" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;" onclick="loadMediaPage(1, true)">🔄 بروزرسانی لیست</button>'
+        media_search_input = '<input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." oninput="debouncedMediaSearch()">'
+        media_body = """
+                <div id="mediaTableContainer">
+                    <div class="empty-state">
+                        <p style="font-size: 15px;">⏳ در حال آماده‌سازی لیست رسانه‌ها...</p>
+                    </div>
+                </div>
+                <div id="mediaPagination" class="media-pagination" style="display: none;"></div>"""
+    else:
+        media_tab_suffix = f" ({len(media_list)})"
+        media_stat_count_text = str(len(media_list))
+        media_stat_size_text = f"{total_media_size_mb} MB"
+        media_last_date = media_list[0].get("upload_shamsi", "-") if media_list else "هنوز رسانه‌ای آپلود نشده"
+        media_refresh_btn = '<a href="/dashboard?tab=media&refresh=1" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;">🔄 بروزرسانی لیست</a>'
+        media_search_input = """<input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." onkeyup="filterTable('mediaTable', 'searchMediaInput', [2, 3])">"""
+        media_body = f"""
+                <div class="table-responsive">
+                    <table id="mediaTable">
+                        <thead><tr><th>ردیف</th><th>نوع رسانه</th><th>نام حرکت / عنوان</th><th>نام فایل</th><th>حجم</th><th>تاریخ آپلود</th><th>عملیات</th></tr></thead>
+                        <tbody>{media_rows_html}</tbody>
+                    </table>
+                </div>""" if media_list else """
+                <div class="empty-state">
+                    <p style="font-size: 16px; margin-bottom: 6px;">هنوز هیچ ویدیو یا تصویری در باکت آروان آپلود نشده است.</p>
+                </div>"""
 
     backups_body = f"""
                 <div class="table-responsive">
@@ -335,17 +369,6 @@ def render_dashboard_page(
                 </div>""" if trainers else """
                 <div class="empty-state">
                     <p style="font-size: 16px; margin-bottom: 6px;">هنوز هیچ نسخه پشتیبانی در سرور ابری ثبت نشده است.</p>
-                </div>"""
-
-    media_body = f"""
-                <div class="table-responsive">
-                    <table id="mediaTable">
-                        <thead><tr><th>ردیف</th><th>نوع رسانه</th><th>نام حرکت / عنوان</th><th>نام فایل</th><th>حجم</th><th>تاریخ آپلود</th><th>عملیات</th></tr></thead>
-                        <tbody>{media_rows_html}</tbody>
-                    </table>
-                </div>""" if media_list else """
-                <div class="empty-state">
-                    <p style="font-size: 16px; margin-bottom: 6px;">هنوز هیچ ویدیو یا تصویری در باکت آروان آپلود نشده است.</p>
                 </div>"""
 
     sms_body = f"""
@@ -428,6 +451,11 @@ def render_dashboard_page(
         .btn-copy {{ background-color: #6366F1; color: #FFFFFF; min-width: 80px; justify-content: center; }}
         .btn-delete {{ background-color: #DC2626 !important; color: #FFFFFF !important; min-width: 48px; justify-content: center; }}
         .empty-state {{ padding: 45px 20px; text-align: center; color: #71717A; }}
+        .media-pagination {{ padding: 14px 18px; border-top: 1px solid #27272A; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 13px; color: #A1A1AA; }}
+        .media-pagination .pg-controls {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+        .media-pagination .btn-pg {{ background-color: #27272A; color: #F3F4F6; border: 1px solid #3F3F46; min-height: 36px; padding: 6px 14px; border-radius: 6px; font-family: var(--font-heading); font-size: 12px; font-weight: bold; cursor: pointer; }}
+        .media-pagination .btn-pg:hover:not(:disabled) {{ background-color: #3F3F46; }}
+        .media-pagination .btn-pg:disabled {{ opacity: 0.45; cursor: not-allowed; }}
         footer {{ text-align: center; padding: 20px 16px; font-size: 12px; color: #71717A; border-top: 1px solid #27272A; }}
         .toast {{ position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background-color: #10B981; color: #FFFFFF; padding: 12px 22px; border-radius: 8px; font-size: 13.5px; font-weight: bold; z-index: 9999; display: none; }}
         .toast.show {{ display: block; }}
@@ -444,7 +472,7 @@ def render_dashboard_page(
     <div class="container">
         <div class="tabs-nav">
             <button id="btnTabBackups" class="tab-btn {'active' if default_tab == 'backups' else ''}" onclick="switchTab('backups')">💾 پایگاه‌داده‌ها و بکاپ‌ها ({len(trainers)})</button>
-            <button id="btnTabMedia" class="tab-btn {'active' if default_tab == 'media' else ''}" onclick="switchTab('media')">🎬 بانک رسانه‌ها و ویدیوهای حرکات ({len(media_list)})</button>
+            <button id="btnTabMedia" class="tab-btn {'active' if default_tab == 'media' else ''}" onclick="switchTab('media')">🎬 بانک رسانه‌ها و ویدیوهای حرکات{media_tab_suffix}</button>
             <button id="btnTabMessages" class="tab-btn {'active' if default_tab == 'messages' else ''}" onclick="switchTab('messages')">📱 مدیریت بسته‌های پیامکی ({len(sms_list)})</button>
         </div>
         <div id="panelBackups" class="tab-panel {'active' if default_tab == 'backups' else ''}">
@@ -463,16 +491,16 @@ def render_dashboard_page(
         </div>
         <div id="panelMedia" class="tab-panel {'active' if default_tab == 'media' else ''}">
             <div class="stats-grid">
-                <div class="stat-card"><div class="stat-icon icon-purple">🎬</div><div class="stat-info"><h3>{len(media_list)}</h3><p>تعداد کل ویدیوها و تصاویر</p></div></div>
-                <div class="stat-card"><div class="stat-icon icon-blue">📦</div><div class="stat-info"><h3>{total_media_size_mb} MB</h3><p>مجموع حجم رسانه‌ها در آروان</p></div></div>
-                <div class="stat-card"><div class="stat-icon icon-green">⏱️</div><div class="stat-info"><h3 style="font-size: 15px;">{escape_html(media_last_date)}</h3><p>آخرین آپلود رسانه حرکات</p></div></div>
+                <div class="stat-card"><div class="stat-icon icon-purple">🎬</div><div class="stat-info"><h3 id="mediaStatCount">{media_stat_count_text}</h3><p>تعداد کل ویدیوها و تصاویر</p></div></div>
+                <div class="stat-card"><div class="stat-icon icon-blue">📦</div><div class="stat-info"><h3 id="mediaStatSize">{media_stat_size_text}</h3><p>مجموع حجم رسانه‌ها در آروان</p></div></div>
+                <div class="stat-card"><div class="stat-icon icon-green">⏱️</div><div class="stat-info"><h3 id="mediaStatLast" style="font-size: 15px;">{escape_html(media_last_date)}</h3><p>آخرین آپلود رسانه حرکات</p></div></div>
             </div>
             <div class="table-card">
                 <div class="table-header">
                     <h2>🎬 بانک ویدیوها و تصاویر آموزشی حرکات ورزشی</h2>
                     <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                        <a href="/dashboard?tab=media&refresh=1" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;">🔄 بروزرسانی لیست</a>
-                        <input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." onkeyup="filterTable('mediaTable', 'searchMediaInput', [2, 3])">
+                        {media_refresh_btn}
+                        {media_search_input}
                     </div>
                 </div>
                 {media_body}
@@ -542,12 +570,147 @@ def render_dashboard_page(
     <div id="toast" class="toast"></div>
     <footer>توسعه داده شده برای سامانه هوشمند مدیریت ورزشی نِمُو • میزبانی ابری ایران (Runflare + ArvanCloud) © 2026</footer>
     <script>
+        var MEDIA_LAZY = {'true' if media_lazy else 'false'};
+        var DEFAULT_TAB = '{escape_js(default_tab)}';
+        var _mediaLoaded = false;
+        var _mediaLoading = false;
+        var _mediaPage = 1;
+        var _mediaPerPage = 50;
+        var _mediaSearchTimer = null;
+        function escHtml(s) {{
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }}
+        function debouncedMediaSearch() {{
+            clearTimeout(_mediaSearchTimer);
+            _mediaSearchTimer = setTimeout(function() {{
+                loadMediaPage(1, false);
+            }}, 250);
+        }}
+        function ensureMediaLoaded() {{
+            if (!MEDIA_LAZY) return;
+            if (!_mediaLoaded && !_mediaLoading) {{
+                loadMediaPage(1, false);
+            }}
+        }}
+        function loadMediaPage(page, forceRefresh) {{
+            if (!MEDIA_LAZY) return;
+            var container = document.getElementById('mediaTableContainer');
+            var pagination = document.getElementById('mediaPagination');
+            if (!container) return;
+            var searchEl = document.getElementById('searchMediaInput');
+            var q = searchEl ? (searchEl.value || '').trim() : '';
+            var targetPage = Math.max(1, parseInt(page, 10) || 1);
+            _mediaLoading = true;
+            container.innerHTML = '<div class="empty-state"><p style="font-size: 15px;">⏳ در حال دریافت لیست رسانه‌ها از سرور...</p></div>';
+            if (pagination) pagination.style.display = 'none';
+            var apiUrl = '/api/admin/media?page=' + encodeURIComponent(targetPage) +
+                '&per_page=' + encodeURIComponent(_mediaPerPage) +
+                '&q=' + encodeURIComponent(q) +
+                '&refresh=' + (forceRefresh ? '1' : '0');
+            fetch(apiUrl, {{ credentials: 'same-origin' }})
+                .then(function(res) {{
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                }})
+                .then(function(data) {{
+                    _mediaLoading = false;
+                    if (!data || !data.success) {{
+                        throw new Error((data && data.detail) || 'خطا در دریافت لیست رسانه‌ها');
+                    }}
+                    _mediaLoaded = true;
+                    _mediaPage = data.page || 1;
+                    var tabBtn = document.getElementById('btnTabMedia');
+                    if (tabBtn) {{
+                        tabBtn.textContent = '🎬 بانک رسانه‌ها و ویدیوهای حرکات (' + data.total_count + ')';
+                    }}
+                    var elCount = document.getElementById('mediaStatCount');
+                    if (elCount) elCount.textContent = String(data.total_count);
+                    var elSize = document.getElementById('mediaStatSize');
+                    if (elSize) elSize.textContent = String(data.total_size_mb || '0.00') + ' MB';
+                    var elLast = document.getElementById('mediaStatLast');
+                    if (elLast) elLast.textContent = String(data.last_upload_shamsi || '-');
+
+                    var items = Array.isArray(data.items) ? data.items : [];
+                    if (items.length === 0) {{
+                        var emptyMsg = q
+                            ? 'هیچ رسانه‌ای مطابق جستجوی شما یافت نشد.'
+                            : 'هنوز هیچ ویدیو یا تصویری در باکت آروان آپلود نشده است.';
+                        container.innerHTML = '<div class="empty-state"><p style="font-size: 15px;">' + escHtml(emptyMsg) + '</p></div>';
+                        if (pagination) pagination.style.display = 'none';
+                        return;
+                    }}
+
+                    var rowsHtml = '';
+                    for (var i = 0; i < items.length; i++) {{
+                        var m = items[i] || {{}};
+                        var fn = String(m.filename || '');
+                        var mtype = String(m.type || 'video');
+                        var isVid = mtype === 'video';
+                        var badge = isVid
+                            ? '<span class="badge-type badge-video">🎬 ویدیو</span>'
+                            : '<span class="badge-type badge-image">🖼️ تصویر</span>';
+                        var titleFa = String(m.title_fa || fn);
+                        var encodedFn = encodeURIComponent(fn);
+                        var playBtn = isVid
+                            ? '<a href="/video/' + encodedFn + '" target="_blank" class="btn-action btn-play">▶️ پخش ویدیو</a>'
+                            : '<a href="/image/' + encodedFn + '" target="_blank" class="btn-action btn-play">🔍 نمایش تصویر</a>';
+                        var confirmMsg = 'آیا از حذف کامل فایل رسانه \\'' + fn + '\\' از سرور اطمینان دارید؟';
+                        rowsHtml += '<tr>' +
+                            '<td style="color: #A1A1AA; font-family: monospace;">' + escHtml(m.index || (i + 1)) + '</td>' +
+                            '<td>' + badge + '</td>' +
+                            '<td class="name-cell" style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="' + escHtml(titleFa) + '"><span dir="auto" style="unicode-bidi: isolate;">' + escHtml(titleFa) + '</span></td>' +
+                            '<td class="filename-cell" style="direction: ltr; text-align: right; font-family: var(--font-latin); font-size: 11.5px; color: #9CA3AF; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"><span dir="ltr" style="unicode-bidi: isolate;">' + escHtml(fn) + '</span></td>' +
+                            '<td style="color: #A78BFA; font-weight: bold;"><span dir="ltr" style="unicode-bidi: isolate;">' + escHtml(m.file_size_mb == null ? 0 : m.file_size_mb) + ' MB</span></td>' +
+                            '<td><span dir="ltr" style="unicode-bidi: isolate;">' + escHtml(m.upload_shamsi || '-') + '</span></td>' +
+                            '<td><div class="actions-group">' +
+                                playBtn +
+                                '<button type="button" class="btn-action btn-copy" data-copy-media-url="' + escHtml(m.url || '') + '">📋 کپی لینک</button>' +
+                                '<form action="/api/media/delete" method="POST" style="display: inline;" data-confirm-msg="' + escHtml(confirmMsg) + '">' +
+                                    '<input type="hidden" name="filename" value="' + escHtml(fn) + '">' +
+                                    '<input type="hidden" name="type" value="' + escHtml(mtype) + '">' +
+                                    '<button type="submit" class="btn-action btn-delete">🗑️</button>' +
+                                '</form>' +
+                            '</div></td>' +
+                        '</tr>';
+                    }}
+                    container.innerHTML = '<div class="table-responsive"><table id="mediaTable"><thead><tr><th>ردیف</th><th>نوع رسانه</th><th>نام حرکت / عنوان</th><th>نام فایل</th><th>حجم</th><th>تاریخ آپلود</th><th>عملیات</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+
+                    if (pagination) {{
+                        var totalPages = Math.max(1, parseInt(data.total_pages, 10) || 1);
+                        var filteredCount = parseInt(data.filtered_count, 10) || 0;
+                        var firstIdx = items[0].index || 1;
+                        var lastIdx = items[items.length - 1].index || items.length;
+                        var prevDisabled = _mediaPage <= 1 ? ' disabled' : '';
+                        var nextDisabled = _mediaPage >= totalPages ? ' disabled' : '';
+                        var prevPage = Math.max(1, _mediaPage - 1);
+                        var nextPage = Math.min(totalPages, _mediaPage + 1);
+                        pagination.innerHTML =
+                            '<span>نمایش ' + escHtml(firstIdx) + ' تا ' + escHtml(lastIdx) + ' از ' + escHtml(filteredCount) + ' رسانه</span>' +
+                            '<div class="pg-controls">' +
+                                '<button type="button" class="btn-pg"' + prevDisabled + ' onclick="loadMediaPage(' + prevPage + ', false)">قبلی</button>' +
+                                '<span style="color: #E4E4E7; font-weight: bold;">صفحه ' + escHtml(_mediaPage) + ' از ' + escHtml(totalPages) + '</span>' +
+                                '<button type="button" class="btn-pg"' + nextDisabled + ' onclick="loadMediaPage(' + nextPage + ', false)">بعدی</button>' +
+                            '</div>';
+                        pagination.style.display = 'flex';
+                    }}
+                }})
+                .catch(function(err) {{
+                    _mediaLoading = false;
+                    container.innerHTML = '<div class="empty-state"><p style="font-size: 15px; color: #F87171; margin-bottom: 12px;">خطا در دریافت لیست رسانه‌ها: ' + escHtml(err && err.message ? err.message : 'نامشخص') + '</p><button type="button" class="btn-action" style="background: #2563EB; color: #FFF;" onclick="loadMediaPage(' + targetPage + ', true)">🔄 تلاش مجدد</button></div>';
+                }});
+        }}
         function switchTab(tab) {{
             document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
             document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
             if (tab === 'media') {{
                 document.getElementById('btnTabMedia').classList.add('active');
                 document.getElementById('panelMedia').classList.add('active');
+                ensureMediaLoaded();
             }} else if (tab === 'messages') {{
                 document.getElementById('btnTabMessages').classList.add('active');
                 document.getElementById('panelMessages').classList.add('active');
@@ -559,6 +722,11 @@ def render_dashboard_page(
                 history.replaceState(null, '', '?tab=' + tab);
             }}
         }}
+        document.addEventListener('DOMContentLoaded', function() {{
+            if (MEDIA_LAZY && DEFAULT_TAB === 'media') {{
+                ensureMediaLoaded();
+            }}
+        }});
         function setAmount(num) {{ document.getElementById('rechargeAmount').value = num; }}
         function quickFillRecharge(phone, name) {{
             document.getElementById('rechargePhone').value = phone;
@@ -1102,6 +1270,11 @@ def render_sms_payment_receipt(
         else (order_data.get("created_at_shamsi") or "-")
     )
     balance_num = int(new_balance) if new_balance is not None else None
+    from urllib.parse import quote as _url_quote
+    raw_track = str(order_data.get("track_id") or track_id or "")
+    sms_deep_link = f"nemov://payment-return?type=sms&status={_url_quote(str(state or ''))}&track_id={_url_quote(raw_track)}"
+    sms_deep_link_attr = escape_html(sms_deep_link)
+    auto_open_js = "true" if state == "success" else "false"
 
     if state == "success":
         badge_cls = "badge-ok"
@@ -1338,10 +1511,27 @@ def render_sms_payment_receipt(
         {f'<section class="details">{details_html}</section>' if details_html else ''}
         {note_html}
         <div class="actions">
-            <a href="https://nemovapp.ir" class="btn btn-primary">بازگشت به وب‌سایت نِمو</a>
+            <a id="nemov-return-btn" href="https://nemovapp.ir" data-deep-link="{sms_deep_link_attr}" class="btn btn-primary">بازگشت به وب‌سایت نِمو</a>
             <a href="https://t.me/AqaSamadi" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">پشتیبانی تلگرام</a>
         </div>
-        <div class="foot">پرداخت امن از طریق شبکه شاپرک و درگاه زیبال • نِمُو © ۲۰۲۶</div>
+        <div class="foot">پرداخت امن از طریق شبکه شاپرک و درگاه زیبال • نِمُو © ۲۰۲۶<span id="nemov-site-fallback" style="display:none;"> • <a href="https://nemovapp.ir" style="color:#6EE7B7;text-decoration:none;">وب‌سایت اصلی نِمو</a></span></div>
     </main>
+    <script>
+        (function () {{
+            var isWinDesktop = /Windows/i.test(navigator.userAgent || "") && !/Phone|Mobile|Android/i.test(navigator.userAgent || "");
+            if (!isWinDesktop) return;
+            var btn = document.getElementById("nemov-return-btn");
+            if (!btn) return;
+            var dl = btn.getAttribute("data-deep-link") || "";
+            if (!dl || dl.indexOf("nemov://") !== 0) return;
+            btn.setAttribute("href", dl);
+            btn.textContent = "بازگشت به نرم‌افزار نِمو";
+            var fb = document.getElementById("nemov-site-fallback");
+            if (fb) fb.style.display = "inline";
+            if ({auto_open_js}) {{
+                setTimeout(function () {{ window.location.href = dl; }}, 700);
+            }}
+        }})();
+    </script>
 </body>
 </html>"""

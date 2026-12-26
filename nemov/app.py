@@ -84,6 +84,24 @@ class NemovApplication:
         self.login_view.login_success.connect(self.on_login_success)
         self.app.aboutToQuit.connect(config.sync_data_directories)
 
+        # Windows custom URL protocol (`nemov://`) + single-instance IPC handoff
+        self._ipc_bridge = None
+        try:
+            import os
+            if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                from nemov.utils.protocol_handler import (
+                    NemovSingleInstanceBridge,
+                    register_nemov_url_protocol,
+                )
+                register_nemov_url_protocol()
+                bridge = NemovSingleInstanceBridge(self.app)
+                bridge.deep_link_received.connect(self._handle_deep_link)
+                if bridge.start_listening():
+                    self._ipc_bridge = bridge
+                    self.app.aboutToQuit.connect(bridge.close)
+        except Exception:
+            pass
+
     def load_stylesheet(self):
         """
         Loads and applies the saved theme dynamically via ThemeManager with safe fallback.
@@ -137,6 +155,31 @@ class NemovApplication:
         self.main_window.showMaximized()
         from nemov.utils.image_utils import apply_windows_taskbar_icon
         apply_windows_taskbar_icon(self.main_window)
+
+    def _handle_deep_link(self, payload: dict):
+        """Brings the active Nemov window to front and refreshes the relevant balance/license."""
+        try:
+            from nemov.utils.protocol_handler import bring_window_to_front
+            target_win = self.main_window if (self.main_window is not None and self.main_window.isVisible()) else self.login_view
+            bring_window_to_front(target_win)
+        except Exception:
+            pass
+
+        if not isinstance(payload, dict) or self.main_window is None:
+            return
+        if payload.get("action") != "payment-return":
+            return
+        ptype = str(payload.get("type") or "").lower()
+        try:
+            if ptype in ("sms", "wallet"):
+                sms_view = getattr(self.main_window, "_view_sms", None)
+                if sms_view is not None and hasattr(sms_view, "refresh_balance"):
+                    sms_view.refresh_balance()
+            elif ptype == "license":
+                if hasattr(self.main_window, "_trigger_license_heartbeat"):
+                    self.main_window._trigger_license_heartbeat()
+        except Exception:
+            pass
 
     def on_logout(self):
         from nemov.auth.authentication import CurrentUser

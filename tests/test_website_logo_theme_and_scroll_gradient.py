@@ -126,7 +126,7 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
             res = self.client.get(route)
             self.assertEqual(res.status_code, 200, f"Route failed: {route}")
             body = res.text
-            self.assertIn("store.css?v=20261221-logo-theme2", body)
+            self.assertIn("store.css?v=20261226-nav-cta-hover", body)
             self.assertIn('class="nemov-ambient-bg"', body)
             self.assertIn('class="nemov-ambient-orb orb-emerald"', body)
             self.assertIn('class="nemov-ambient-orb orb-ruby"', body)
@@ -147,6 +147,19 @@ class TestWebsiteLogoThemeAndScrollGradient(unittest.TestCase):
         # Verify failed payment result still uses error red (#fca5a5)
         wr_src = WEB_RENDERER.read_text(encoding="utf-8")
         self.assertIn('<h1 style="font-size:1.45rem;color:#fca5a5;margin-bottom:10px;">تراکنش تکمیل نشد</h1>', wr_src)
+
+    def test_04_nav_cta_hover_and_mobile_preserve_emerald_gradient(self):
+        css = STORE_CSS.read_text(encoding="utf-8")
+        # Desktop hover specificity must beat .nav-link:hover so button never turns dark/black
+        self.assertIn(".nav-link.nav-cta:hover", css)
+        self.assertIn(
+            "background: linear-gradient(135deg, #34f5ad 0%, #10b981 55%, #059669 100%);",
+            css,
+        )
+        # Mobile specificity must beat .nav-links .nav-link
+        self.assertIn(".nav-links .nav-link.nav-cta", css)
+        self.assertIn(".nav-links .nav-link.nav-cta:hover", css)
+        self.assertIn("store.css?v=20261226-nav-cta-hover", WEB_RENDERER.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
