@@ -694,6 +694,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
     total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
     total_sms_sent = sum(int(s.get("total_used", 0) or 0) for s in sms_list)
     sms_logs = db.get_sms_logs(limit=50)
+    sms_log_trainers = db.get_sms_log_trainers()
     sms_recharges = db.list_sms_recharge_orders(limit=100)
 
     html_content = render_dashboard_page(
@@ -711,6 +712,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
         sms_recharges=sms_recharges,
         media_lazy=True,
         media_cached_count=cached_count,
+        sms_log_trainers=sms_log_trainers,
     )
     return HTMLResponse(content=html_content)
 
@@ -1240,6 +1242,23 @@ async def api_admin_sms_recharge(request: Request, x_api_key: str | None = Heade
     if x_api_key or "application/json" in request.headers.get("accept", ""):
         return JSONResponse({"success": True, "message": "شارژ پیامک با موفقیت انجام شد.", "remaining": acc["remaining"]})
     return RedirectResponse(url="/dashboard?tab=messages&recharged=1", status_code=303)
+
+
+@app.get("/api/admin/sms-logs")
+def api_admin_sms_logs(
+    request: Request,
+    trainer_phone: str = "",
+    q: str = "",
+    page: int = 1,
+    per_page: int = 50,
+):
+    if not is_authenticated(request):
+        return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
+    raw_tp = (trainer_phone or "").strip()
+    tp = (clean_phone(raw_tp) or raw_tp) if raw_tp else ""
+    return JSONResponse(
+        db.query_sms_logs(trainer_phone=tp, q=q, page=page, per_page=per_page)
+    )
 
 
 @app.post("/api/admin/sms/delete/{phone_raw}")
