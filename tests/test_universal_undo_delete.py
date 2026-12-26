@@ -228,8 +228,9 @@ class TestUniversalUndoDelete(unittest.TestCase):
                  patch("nemov.views.health_record_view.MemberService.delete_medical_document") as m_del:
                 view.delete_document(88)
                 self.assertEqual(view.undo_banner.remaining_seconds, 5)
-                self.assertTrue(view.table_docs.isRowHidden(0))
+                self.assertIn(88, view._hidden_doc_ids)
                 view.undo_banner.trigger_undo()
+                self.assertNotIn(88, view._hidden_doc_ids)
                 m_del.assert_not_called()
 
             with patch("nemov.views.health_record_view.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes), \

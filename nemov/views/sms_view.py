@@ -865,20 +865,20 @@ class SmsView(QWidget):
                     background-color: {screen_bg};
                     border: 3px solid {bezel_bd};
                     border-radius: 28px;
-                    padding: 14px;
+                    padding: 6px;
                 }}
             """)
             if hasattr(self, "phone_notch"):
                 self.phone_notch.setStyleSheet(f"background-color: {bar_col}; border-radius: 2px; border: none;")
             if hasattr(self, "phone_hdr"):
-                self.phone_hdr.setStyleSheet(f"font-size: 11px; color: {hdr_col}; margin-bottom: 8px; background: transparent; border: none;")
+                self.phone_hdr.setStyleSheet(f"font-size: 11px; color: {hdr_col}; margin-bottom: 2px; background: transparent; border: none;")
             if hasattr(self, "chat_bubble"):
                 self.chat_bubble.setStyleSheet(f"""
                     QFrame#smsChatBubble {{
                         background-color: {bubble_bg};
                         border: 1px solid {bubble_bd};
                         border-radius: 12px;
-                        padding: 12px;
+                        padding: 4px;
                     }}
                 """)
             if hasattr(self, "lbl_preview_msg"):
@@ -1484,8 +1484,8 @@ class SmsView(QWidget):
         self.phone_mockup.setFixedWidth(280)
         self.phone_mockup.setFixedHeight(360)
         mock_layout = QVBoxLayout(self.phone_mockup)
-        mock_layout.setContentsMargins(10, 10, 10, 10)
-        mock_layout.setSpacing(8)
+        mock_layout.setContentsMargins(6, 6, 6, 6)
+        mock_layout.setSpacing(6)
 
         # Speaker Notch
         self.phone_notch = QFrame()
@@ -1501,8 +1501,8 @@ class SmsView(QWidget):
         self.chat_bubble = QFrame()
         self.chat_bubble.setObjectName("smsChatBubble")
         bubble_layout = QVBoxLayout(self.chat_bubble)
-        bubble_layout.setContentsMargins(8, 8, 8, 8)
-        bubble_layout.setSpacing(6)
+        bubble_layout.setContentsMargins(6, 6, 6, 6)
+        bubble_layout.setSpacing(4)
 
         self.lbl_preview_msg = QLabel("متن پیامک اینجا نمایش داده می‌شود...")
         self.lbl_preview_msg.setWordWrap(True)

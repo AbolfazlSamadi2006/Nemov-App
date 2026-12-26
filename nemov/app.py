@@ -41,6 +41,11 @@ class NemovApplication:
             self._dialog_backdrop = install_dialog_backdrop(self.app)
         except Exception:
             pass
+        try:
+            from nemov.utils.persian_dialogs import install_persian_dialog_localizer
+            self._persian_dialog_localizer = install_persian_dialog_localizer(self.app)
+        except Exception:
+            pass
 
         # Load and register embedded fonts to guarantee crisp Persian rendering across all systems
         try:

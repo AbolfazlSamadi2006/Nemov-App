@@ -571,7 +571,7 @@ class BackupView(QWidget):
 
         self.lbl_club_address = QLabel("آدرس کامل مجموعه:")
         self.txt_club_address = QLineEdit()
-        self.txt_club_address.setPlaceholderText("مثال: مازندران، قائمشهر، خیابان کوچکسرا، نبش شقایق ۳")
+        self.txt_club_address.setPlaceholderText("مثال: تهران، خیابان ولیعصر، پلاک ۱۲۳")
         self.txt_club_address.setFixedHeight(34)
 
         grid_club.addWidget(self.lbl_club_name, 0, 0)

@@ -377,6 +377,86 @@ class TestSmsBrandingAndManualTemplates(unittest.TestCase):
                 sv.deleteLater()
                 self.app.processEvents()
 
+    def test_05_backup_address_placeholder_and_sms_preview_padding_visual_qa(self):
+        from PyQt6.QtGui import QColor, QPainter, QPixmap
+        from nemov.views.backup_view import BackupView
+
+        qa_root = Path(r"C:\Users\user\.gemini\antigravity\brain\38286b00-c4a5-4e2e-b521-f8e3e469d089")
+        qa_root.mkdir(parents=True, exist_ok=True)
+        expected_placeholder = "مثال: تهران، خیابان ولیعصر، پلاک ۱۲۳"
+        sample_sms = (
+            "ورزشکار گرامی هانیه صمدی، اعتبار دوره عضویت شما در تاریخ 1405/06/27 به پایان می‌رسد. "
+            "جهت تمدید دوره، به مدیریت باشگاه مراجعه فرمایید. باشگاه صمدی"
+        )
+        members = [
+            SimpleNamespace(
+                id=1,
+                full_name="هانیه صمدی",
+                phone="09121112233",
+                membership_expire_shamsi="1405/06/27",
+                status="active",
+            ),
+        ]
+
+        bv = BackupView()
+        sv = self._create_sms_view_with_members(members, "باشگاه صمدی")
+        try:
+            ph = bv.txt_club_address.placeholderText()
+            self.assertEqual(ph, expected_placeholder)
+            for forbidden in ("کوچکسرا", "شقایق", "قائمشهر", "..."):
+                self.assertNotIn(forbidden, ph)
+
+            sv.on_balance_received({"success": True, "remaining": 84, "total_credited": 100})
+            sv.combo_templates.setCurrentIndex(sv.combo_templates.findData("tuition"))
+            chk0 = sv.table_members.cellWidget(0, 0).findChild(QCheckBox)
+            chk0.setChecked(True)
+            sv.lbl_preview_msg.setText(sample_sms)
+
+            for theme_key, fname in (
+                ("crimson_fury", "sms_preview_padding_qa_dark.png"),
+                ("olympic_white", "sms_preview_padding_qa_light.png"),
+            ):
+                ThemeManager.apply_theme(theme_key, self.app, animate=False)
+                sv.lbl_preview_msg.setText(sample_sms)
+                sv.show()
+                bv.show()
+                bv.txt_club_address.clear()
+                for _ in range(4):
+                    self.app.processEvents()
+
+                msg_w = sv.lbl_preview_msg.width()
+                bubble_h = sv.chat_bubble.height()
+                phone_h = sv.phone_mockup.height()
+                self.assertGreaterEqual(msg_w, 210, f"{fname}: lbl_preview_msg.width={msg_w} < 210")
+                self.assertLessEqual(
+                    bubble_h,
+                    phone_h - 50,
+                    f"{fname}: chat_bubble.height={bubble_h} > phone_mockup.height-50 ({phone_h - 50})",
+                )
+
+                # Composite phone_mockup + txt_club_address placeholder side-by-side
+                pal = ThemeManager.get_current_palette()
+                phone_pm = sv.phone_mockup.grab()
+                addr_pm = bv.txt_club_address.grab()
+                canvas_w = max(phone_pm.width() + 32, addr_pm.width() + 32, 520)
+                canvas_h = phone_pm.height() + addr_pm.height() + 56
+                canvas = QPixmap(canvas_w, canvas_h)
+                canvas.fill(QColor(pal.bg_base))
+                p = QPainter(canvas)
+                p.drawPixmap((canvas_w - phone_pm.width()) // 2, 16, phone_pm)
+                p.drawPixmap((canvas_w - addr_pm.width()) // 2, phone_pm.height() + 34, addr_pm)
+                p.end()
+                out_path = qa_root / fname
+                canvas.save(str(out_path))
+                self.assertTrue(out_path.exists() and out_path.stat().st_size > 2_000)
+                print(f"[QA] {fname}: lbl_preview_msg.width={msg_w}, chat_bubble.height={bubble_h}, phone_mockup.height={phone_h}")
+        finally:
+            bv.close()
+            bv.deleteLater()
+            sv.close()
+            sv.deleteLater()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
