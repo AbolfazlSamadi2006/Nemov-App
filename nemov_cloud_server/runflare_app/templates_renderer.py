@@ -182,6 +182,7 @@ def render_dashboard_page(
     sms_recharges: list | None = None,
     media_lazy: bool = False,
     media_cached_count: int | None = None,
+    sms_log_trainers: list | None = None,
 ) -> str:
     trainer_rows = []
     for idx, t in enumerate(trainers):
@@ -380,9 +381,20 @@ def render_dashboard_page(
                 </div>""" if sms_list else """
                 <div class="empty-state"><p style="font-size: 16px;">هنوز هیچ مربی در سامانه پیامکی ثبت نشده است.</p></div>"""
 
+    trainer_filter_options = ['<option value="">همه مربیان</option>']
+    for tr in (sms_log_trainers or []):
+        tr_phone = str(tr.get("trainer_phone") or "").strip()
+        if not tr_phone:
+            continue
+        tr_name = str(tr.get("trainer_name") or "مربی").strip()
+        tr_cnt = int(tr.get("log_count") or 0)
+        trainer_filter_options.append(
+            f'<option value="{escape_html(tr_phone)}">{escape_html(tr_name)} ({to_fa_num(tr_cnt)})</option>'
+        )
+    trainer_filter_options_html = "".join(trainer_filter_options)
     logs_body = f"""
                 <div class="table-responsive">
-                    <table>
+                    <table id="smsLogsTable">
                         <thead><tr><th>ردیف</th><th>مربی فرستنده</th><th>نوع پیامک</th><th>نام شاگرد</th><th>شماره دریافت‌کننده</th><th>تاریخ و ساعت</th><th>وضعیت ارسال</th></tr></thead>
                         <tbody>{sms_logs_html}</tbody>
                     </table>
@@ -562,8 +574,19 @@ def render_dashboard_page(
                 {recharges_body}
             </div>
             <div class="table-card">
-                <div class="table-header"><h2>📤 گزارش آخرین پیامک‌های ارسالی مربیان به شاگردان</h2></div>
-                {logs_body}
+                <div class="table-header">
+                    <h2>📤 گزارش آخرین پیامک‌های ارسالی مربیان به شاگردان</h2>
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <select id="smsLogsTrainerFilter" class="search-input" style="min-width: 210px; cursor: pointer;" onchange="loadSmsLogsPage(1)">
+                            {trainer_filter_options_html}
+                        </select>
+                        <input type="text" id="searchSmsLogsInput" class="search-input" placeholder="🔍 جستجوی شاگرد یا شماره" oninput="onSmsLogsSearchInput()">
+                    </div>
+                </div>
+                <div id="smsLogsTableContainer">
+                    {logs_body}
+                </div>
+                <div id="smsLogsPagination" class="media-pagination" style="display: none;"></div>
             </div>
         </div>
     </div>
@@ -723,9 +746,117 @@ def render_dashboard_page(
                 history.replaceState(null, '', '?tab=' + tab);
             }}
         }}
+        var _smsLogsPage = 1;
+        var _smsLogsPerPage = 50;
+        var _smsLogsSearchTimer = null;
+        var _hasInitialSmsLogs = {'true' if sms_logs else 'false'};
+        var _initialSmsLogsCount = {len(sms_logs or [])};
+        function onSmsLogsSearchInput() {{
+            clearTimeout(_smsLogsSearchTimer);
+            _smsLogsSearchTimer = setTimeout(function() {{
+                loadSmsLogsPage(1);
+            }}, 250);
+        }}
+        function _smsTypeBadgeHtml(lt) {{
+            if (lt === 'registration') {{
+                return '<span class="badge-type" style="background: #1E3A8A; color: #93C5FD; border: 1px solid #2563EB;">ثبت‌نام شاگرد</span>';
+            }} else if (lt === 'expiration_reminder') {{
+                return '<span class="badge-type" style="background: #78350F; color: #FCD34D; border: 1px solid #D97706;">یادآوری تمدید</span>';
+            }} else if (lt === 'plan_assigned') {{
+                return '<span class="badge-type" style="background: #064E3B; color: #6EE7B7; border: 1px solid #059669;">برنامه تمرینی</span>';
+            }}
+            return '<span class="badge-type" style="background: #374151; color: #D1D5DB;">عمومی</span>';
+        }}
+        function loadSmsLogsPage(page) {{
+            var container = document.getElementById('smsLogsTableContainer');
+            var pagination = document.getElementById('smsLogsPagination');
+            if (!container) return;
+            var sel = document.getElementById('smsLogsTrainerFilter');
+            var inp = document.getElementById('searchSmsLogsInput');
+            var tp = sel ? (sel.value || '').trim() : '';
+            var q = inp ? (inp.value || '').trim() : '';
+            var targetPage = Math.max(1, parseInt(page, 10) || 1);
+            container.innerHTML = '<div class="empty-state"><p style="font-size: 15px;">⏳ در حال دریافت گزارش پیامک‌ها...</p></div>';
+            if (pagination) pagination.style.display = 'none';
+            var apiUrl = '/api/admin/sms-logs?trainer_phone=' + encodeURIComponent(tp) +
+                '&q=' + encodeURIComponent(q) +
+                '&page=' + encodeURIComponent(targetPage) +
+                '&per_page=' + encodeURIComponent(_smsLogsPerPage);
+            fetch(apiUrl, {{ credentials: 'same-origin' }})
+                .then(function(res) {{
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                }})
+                .then(function(data) {{
+                    if (!data || !data.success) {{
+                        throw new Error((data && data.detail) || 'خطا در دریافت گزارش پیامک‌ها');
+                    }}
+                    _smsLogsPage = data.page || 1;
+                    var items = Array.isArray(data.items) ? data.items : [];
+                    if (items.length === 0) {{
+                        var emptyMsg = (tp || q)
+                            ? 'هیچ پیامکی مطابق فیلتر انتخاب‌شده یافت نشد.'
+                            : 'هنوز هیچ پیامی ارسال نشده است.';
+                        container.innerHTML = '<div class="empty-state"><p style="font-size: 15px;">' + escHtml(emptyMsg) + '</p></div>';
+                        if (pagination) pagination.style.display = 'none';
+                        return;
+                    }}
+                    var rowsHtml = '';
+                    for (var i = 0; i < items.length; i++) {{
+                        var l = items[i] || {{}};
+                        rowsHtml += '<tr>' +
+                            '<td style="color: #A1A1AA; font-family: monospace;">' + escHtml(l.index || (i + 1)) + '</td>' +
+                            '<td class="name-cell">' + escHtml(l.trainer_name || 'مربی') + '</td>' +
+                            '<td>' + _smsTypeBadgeHtml(String(l.type || 'custom')) + '</td>' +
+                            '<td class="name-cell" style="font-weight: normal; color: #E4E4E7;">' + escHtml(l.member_name || '-') + '</td>' +
+                            '<td style="direction: ltr; text-align: right; font-family: monospace; color: #60A5FA;">' + escHtml(l.recipient || '') + '</td>' +
+                            '<td style="font-size: 12px; color: #A1A1AA;"><span dir="ltr" style="unicode-bidi: isolate;">' + escHtml(l.date_shamsi || '-') + '</span></td>' +
+                            '<td style="font-size: 11px; color: #10B981;">' + escHtml(l.detail || 'موفق') + '</td>' +
+                        '</tr>';
+                    }}
+                    container.innerHTML = '<div class="table-responsive"><table id="smsLogsTable"><thead><tr><th>ردیف</th><th>مربی فرستنده</th><th>نوع پیامک</th><th>نام شاگرد</th><th>شماره دریافت‌کننده</th><th>تاریخ و ساعت</th><th>وضعیت ارسال</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+                    if (pagination) {{
+                        var totalPages = Math.max(1, parseInt(data.total_pages, 10) || 1);
+                        var filteredCount = parseInt(data.filtered_count, 10) || 0;
+                        var firstIdx = items[0].index || 1;
+                        var lastIdx = items[items.length - 1].index || items.length;
+                        var prevDisabled = _smsLogsPage <= 1 ? ' disabled' : '';
+                        var nextDisabled = _smsLogsPage >= totalPages ? ' disabled' : '';
+                        var prevPage = Math.max(1, _smsLogsPage - 1);
+                        var nextPage = Math.min(totalPages, _smsLogsPage + 1);
+                        pagination.innerHTML =
+                            '<span>نمایش ' + escHtml(firstIdx) + ' تا ' + escHtml(lastIdx) + ' از ' + escHtml(filteredCount) + ' مورد • صفحه ' + escHtml(_smsLogsPage) + ' از ' + escHtml(totalPages) + '</span>' +
+                            '<div class="pg-controls">' +
+                                '<button type="button" class="btn-pg"' + prevDisabled + ' onclick="loadSmsLogsPage(1)">اول</button>' +
+                                '<button type="button" class="btn-pg"' + prevDisabled + ' onclick="loadSmsLogsPage(' + prevPage + ')">قبلی</button>' +
+                                '<button type="button" class="btn-pg"' + nextDisabled + ' onclick="loadSmsLogsPage(' + nextPage + ')">بعدی</button>' +
+                                '<button type="button" class="btn-pg"' + nextDisabled + ' onclick="loadSmsLogsPage(' + totalPages + ')">آخر</button>' +
+                            '</div>';
+                        pagination.style.display = 'flex';
+                    }}
+                }})
+                .catch(function(err) {{
+                    container.innerHTML = '<div class="empty-state"><p style="font-size: 15px; color: #F87171; margin-bottom: 12px;">خطا در دریافت گزارش پیامک‌ها: ' + escHtml(err && err.message ? err.message : 'نامشخص') + '</p><button type="button" class="btn-action" style="background: #2563EB; color: #FFF;" onclick="loadSmsLogsPage(' + targetPage + ')">🔄 تلاش مجدد</button></div>';
+                }});
+        }}
         document.addEventListener('DOMContentLoaded', function() {{
             if (MEDIA_LAZY && DEFAULT_TAB === 'media') {{
                 ensureMediaLoaded();
+            }}
+            if (_hasInitialSmsLogs) {{
+                var pg = document.getElementById('smsLogsPagination');
+                if (pg) {{
+                    var btnState = _initialSmsLogsCount >= _smsLogsPerPage ? '' : ' disabled';
+                    pg.innerHTML =
+                        '<span>نمایش 1 تا ' + escHtml(_initialSmsLogsCount) + ' از آخرین پیامک‌ها</span>' +
+                        '<div class="pg-controls">' +
+                            '<button type="button" class="btn-pg" disabled onclick="loadSmsLogsPage(1)">اول</button>' +
+                            '<button type="button" class="btn-pg" disabled onclick="loadSmsLogsPage(1)">قبلی</button>' +
+                            '<button type="button" class="btn-pg"' + btnState + ' onclick="loadSmsLogsPage(2)">بعدی</button>' +
+                            '<button type="button" class="btn-pg"' + btnState + ' onclick="loadSmsLogsPage(999999)">آخر</button>' +
+                        '</div>';
+                    pg.style.display = 'flex';
+                }}
             }}
         }});
         function setAmount(num) {{ document.getElementById('rechargeAmount').value = num; }}

@@ -702,6 +702,137 @@ class DatabaseManager:
                 )
             return [dict(r) for r in cur.fetchall()]
 
+    def get_sms_log_trainers(self) -> list[dict]:
+        """Groups sms_logs by non-empty trainer_phone, merging name variants into one canonical entry."""
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT phone, trainer_name FROM sms_accounts")
+            account_names: dict[str, str] = {}
+            for r in cur.fetchall():
+                rd = dict(r)
+                p = str(rd.get("phone") or "").strip()
+                nm = str(rd.get("trainer_name") or "").strip()
+                if p and nm:
+                    account_names[p] = nm
+
+            cur.execute(
+                """
+                SELECT trainer_phone, trainer_name
+                FROM sms_logs
+                WHERE trainer_phone IS NOT NULL AND TRIM(trainer_phone) <> ''
+                ORDER BY created_at DESC, id DESC
+                """
+            )
+            counts: dict[str, int] = {}
+            latest_names: dict[str, str] = {}
+            for r in cur.fetchall():
+                rd = dict(r)
+                p = str(rd.get("trainer_phone") or "").strip()
+                if not p:
+                    continue
+                counts[p] = counts.get(p, 0) + 1
+                if p not in latest_names:
+                    nm = str(rd.get("trainer_name") or "").strip()
+                    if nm:
+                        latest_names[p] = nm
+
+        result = []
+        for p, cnt in counts.items():
+            canonical_name = account_names.get(p) or latest_names.get(p) or "مربی"
+            result.append(
+                {
+                    "trainer_phone": p,
+                    "trainer_name": canonical_name,
+                    "log_count": cnt,
+                }
+            )
+        result.sort(key=lambda x: (-int(x["log_count"]), str(x["trainer_name"])))
+        return result
+
+    def query_sms_logs(
+        self,
+        trainer_phone: str = "",
+        q: str = "",
+        page: int = 1,
+        per_page: int = 50,
+    ) -> dict:
+        """Server-side trainer-filtered, searchable, and paginated query over sms_logs."""
+        safe_per_page = max(10, min(200, int(per_page or 50)))
+        tp = str(trainer_phone or "").strip()
+        q_norm = str(q or "").strip().lower()
+        ph = self._ph()
+
+        clauses: list[str] = []
+        params: list = []
+        if tp:
+            clauses.append(f"trainer_phone = {ph}")
+            params.append(tp)
+        if q_norm:
+            like_pat = f"%{q_norm}%"
+            clauses.append(
+                f"(LOWER(member_name) LIKE {ph} OR LOWER(recipient) LIKE {ph} "
+                f"OR LOWER(trainer_name) LIKE {ph} OR LOWER(detail) LIKE {ph})"
+            )
+            params.extend([like_pat, like_pat, like_pat, like_pat])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where_params = tuple(params)
+
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) AS cnt FROM sms_logs")
+            trow = cur.fetchone()
+            total_count = int((dict(trow).get("cnt") if isinstance(trow, dict) else trow[0]) or 0)
+
+            if where_sql:
+                cur.execute(f"SELECT COUNT(*) AS cnt FROM sms_logs {where_sql}", where_params)
+                frow = cur.fetchone()
+                filtered_count = int((dict(frow).get("cnt") if isinstance(frow, dict) else frow[0]) or 0)
+            else:
+                filtered_count = total_count
+
+            total_pages = max(1, (filtered_count + safe_per_page - 1) // safe_per_page)
+            safe_page = max(1, min(int(page or 1), total_pages))
+            offset = (safe_page - 1) * safe_per_page
+
+            cur.execute(
+                f"""
+                SELECT id, date_shamsi, trainer_name, trainer_phone, recipient, member_name, msg_type AS type, detail
+                FROM sms_logs
+                {where_sql}
+                ORDER BY created_at DESC, id DESC
+                LIMIT {ph} OFFSET {ph}
+                """,
+                where_params + (safe_per_page, offset),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+
+        items = []
+        for idx_off, r in enumerate(rows):
+            items.append(
+                {
+                    "index": offset + idx_off + 1,
+                    "id": str(r.get("id") or ""),
+                    "date_shamsi": str(r.get("date_shamsi") or "-"),
+                    "trainer_name": str(r.get("trainer_name") or "مربی"),
+                    "trainer_phone": str(r.get("trainer_phone") or ""),
+                    "recipient": str(r.get("recipient") or ""),
+                    "member_name": str(r.get("member_name") or "-"),
+                    "type": str(r.get("type") or "custom"),
+                    "detail": str(r.get("detail") or "موفق"),
+                }
+            )
+
+        return {
+            "success": True,
+            "total_count": total_count,
+            "filtered_count": filtered_count,
+            "page": safe_page,
+            "per_page": safe_per_page,
+            "total_pages": total_pages,
+            "trainer_phone": tp,
+            "items": items,
+        }
+
     # ------------------------------------------------------------------
     # Shared Rate Limiting (PostgreSQL / SQLite atomic window counters)
     # ------------------------------------------------------------------
