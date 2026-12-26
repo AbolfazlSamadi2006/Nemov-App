@@ -333,7 +333,7 @@ def render_dashboard_page(
         media_stat_count_text = str(media_cached_count) if media_cached_count is not None else "..."
         media_stat_size_text = "..."
         media_last_date = "-"
-        media_refresh_btn = '<button type="button" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;" onclick="loadMediaPage(1, true)">🔄 بروزرسانی لیست</button>'
+        media_refresh_btn = '<button type="button" class="btn-action" style="background-color: #2563EB; color: #FFFFFF; min-height: 38px;" onclick="loadMediaPage(1, true)">🔄 بروزرسانی از آروان (S3)</button>'
         media_search_input = '<input type="text" id="searchMediaInput" class="search-input" placeholder="🔍 جستجو بر اساس نام حرکت یا فایل..." oninput="debouncedMediaSearch()">'
         media_body = """
                 <div id="mediaTableContainer">
@@ -690,11 +690,12 @@ def render_dashboard_page(
                         var prevPage = Math.max(1, _mediaPage - 1);
                         var nextPage = Math.min(totalPages, _mediaPage + 1);
                         pagination.innerHTML =
-                            '<span>نمایش ' + escHtml(firstIdx) + ' تا ' + escHtml(lastIdx) + ' از ' + escHtml(filteredCount) + ' رسانه</span>' +
+                            '<span>نمایش ' + escHtml(firstIdx) + ' تا ' + escHtml(lastIdx) + ' از ' + escHtml(filteredCount) + ' مورد • صفحه ' + escHtml(_mediaPage) + ' از ' + escHtml(totalPages) + '</span>' +
                             '<div class="pg-controls">' +
+                                '<button type="button" class="btn-pg"' + prevDisabled + ' onclick="loadMediaPage(1, false)">اول</button>' +
                                 '<button type="button" class="btn-pg"' + prevDisabled + ' onclick="loadMediaPage(' + prevPage + ', false)">قبلی</button>' +
-                                '<span style="color: #E4E4E7; font-weight: bold;">صفحه ' + escHtml(_mediaPage) + ' از ' + escHtml(totalPages) + '</span>' +
                                 '<button type="button" class="btn-pg"' + nextDisabled + ' onclick="loadMediaPage(' + nextPage + ', false)">بعدی</button>' +
+                                '<button type="button" class="btn-pg"' + nextDisabled + ' onclick="loadMediaPage(' + totalPages + ', false)">آخر</button>' +
                             '</div>';
                         pagination.style.display = 'flex';
                     }}

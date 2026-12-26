@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 try:
     import psycopg
@@ -66,6 +67,7 @@ class DatabaseManager:
         self.sqlite_path = Path(os.environ.get("NEMOV_LOCAL_SQLITE", str(LOCAL_SQLITE)))
         self.last_error = ""
         self._rl_table_ready = False
+        self._media_index_ready = False
 
     @contextmanager
     def _connect(self):
@@ -132,6 +134,26 @@ class DatabaseManager:
         if not self.use_pg:
             conn.commit()
         self._rl_table_ready = True
+
+    def _ensure_media_index_table(self, cur, conn):
+        if self._media_index_ready:
+            return
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS media_index (
+                s3_key VARCHAR(512) PRIMARY KEY,
+                filename VARCHAR(320) NOT NULL,
+                media_type VARCHAR(16) NOT NULL DEFAULT 'video',
+                title_fa VARCHAR(320) NOT NULL DEFAULT '',
+                file_size_mb DOUBLE PRECISION NOT NULL DEFAULT 0,
+                upload_date VARCHAR(64) NOT NULL DEFAULT '',
+                upload_shamsi VARCHAR(64) NOT NULL DEFAULT '-',
+                synced_at DOUBLE PRECISION NOT NULL DEFAULT 0
+            );
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_media_index_upload_date ON media_index (upload_date DESC);")
+        if not self.use_pg:
+            conn.commit()
+        self._media_index_ready = True
 
     def safe_init_and_seed(self):
         import time
@@ -349,6 +371,20 @@ class DatabaseManager:
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_wallet_tx_phone ON wallet_transactions (phone);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_wallet_tx_track ON wallet_transactions (track_id);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS media_index (
+                    s3_key VARCHAR(512) PRIMARY KEY,
+                    filename VARCHAR(320) NOT NULL,
+                    media_type VARCHAR(16) NOT NULL DEFAULT 'video',
+                    title_fa VARCHAR(320) NOT NULL DEFAULT '',
+                    file_size_mb DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    upload_date VARCHAR(64) NOT NULL DEFAULT '',
+                    upload_shamsi VARCHAR(64) NOT NULL DEFAULT '-',
+                    synced_at DOUBLE PRECISION NOT NULL DEFAULT 0
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_media_index_upload_date ON media_index (upload_date DESC);")
+            self._media_index_ready = True
             if not self.use_pg:
                 conn.commit()
 
@@ -1021,6 +1057,7 @@ class DatabaseManager:
                     conn.rollback()
                     raise
 
+
     def mark_sms_recharge_failed(self, order_id: str, status: str = "failed") -> None:
         """Marks a pending, uncredited SMS recharge order as failed without affecting paid orders."""
         ph = self._ph()
@@ -1294,6 +1331,7 @@ class DatabaseManager:
                     conn.rollback()
                     raise
 
+
     # ------------------------------------------------------------------
     # Discount Codes & Atomic Redemptions (PostgreSQL / SQLite)
     # ------------------------------------------------------------------
@@ -1561,6 +1599,7 @@ class DatabaseManager:
                 except Exception:
                     conn.rollback()
                     raise
+
 
     # ------------------------------------------------------------------
     # Telegram Support Tickets
@@ -1962,6 +2001,7 @@ class DatabaseManager:
                     conn.rollback()
                     raise
 
+
     def mark_wallet_topup_failed(self, tx_id: str, status: str = "failed") -> None:
         clean_tx = str(tx_id or "").strip()
         if not clean_tx:
@@ -2127,6 +2167,7 @@ class DatabaseManager:
                     conn.rollback()
                     raise
 
+
     def admin_adjust_wallet_atomic(self, phone: str, delta_toman: int, note: str = "") -> dict:
         """Atomically adjusts a coach wallet balance (clamped at >= 0) and records an admin_adjust tx."""
         import uuid as _uuid
@@ -2216,3 +2257,228 @@ class DatabaseManager:
                 except Exception:
                     conn.rollback()
                     raise
+
+    # ------------------------------------------------------------------
+    # Lightweight Media Metadata Index (PostgreSQL / SQLite; NO binaries)
+    # ------------------------------------------------------------------
+    def upsert_media_index_item(
+        self,
+        filename: str,
+        media_type: str,
+        title_fa: str,
+        file_size_mb: float,
+        upload_date: str = "",
+        upload_shamsi: str = "-",
+    ) -> None:
+        fn = str(filename or "").strip()
+        if not fn:
+            return
+        mtype = "image" if str(media_type or "").strip().lower() == "image" else "video"
+        s3_key = f"{mtype}/{fn}"
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_media_index_table(cur, conn)
+            cur.execute(
+                f"""
+                INSERT INTO media_index (
+                    s3_key, filename, media_type, title_fa, file_size_mb, upload_date, upload_shamsi, synced_at
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                ON CONFLICT (s3_key) DO UPDATE SET
+                    filename = EXCLUDED.filename,
+                    media_type = EXCLUDED.media_type,
+                    title_fa = EXCLUDED.title_fa,
+                    file_size_mb = EXCLUDED.file_size_mb,
+                    upload_date = EXCLUDED.upload_date,
+                    upload_shamsi = EXCLUDED.upload_shamsi,
+                    synced_at = EXCLUDED.synced_at
+                """,
+                (
+                    s3_key,
+                    fn,
+                    mtype,
+                    str(title_fa or fn),
+                    float(file_size_mb or 0.0),
+                    str(upload_date or ""),
+                    str(upload_shamsi or "-"),
+                    time.time(),
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    def delete_media_index_item(self, filename: str, media_type: str | None = None) -> int:
+        fn = str(filename or "").strip()
+        if not fn:
+            return 0
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_media_index_table(cur, conn)
+            mtype = str(media_type or "").strip().lower()
+            if mtype in ("video", "image"):
+                cur.execute(f"DELETE FROM media_index WHERE s3_key = {ph}", (f"{mtype}/{fn}",))
+            else:
+                cur.execute(f"DELETE FROM media_index WHERE filename = {ph}", (fn,))
+            deleted = int(cur.rowcount or 0)
+            if not self.use_pg:
+                conn.commit()
+            return deleted
+
+    def replace_media_index(self, items: list[dict]) -> int:
+        ph = self._ph()
+        now_ts = time.time()
+        deduped: dict[str, tuple] = {}
+        for item in items or []:
+            fn = str(item.get("filename") or "").strip()
+            if not fn:
+                continue
+            mtype = "image" if str(item.get("type") or item.get("media_type") or "").strip().lower() == "image" else "video"
+            s3_key = f"{mtype}/{fn}"
+            deduped[s3_key] = (
+                s3_key,
+                fn,
+                mtype,
+                str(item.get("title_fa") or fn),
+                float(item.get("file_size_mb") or 0.0),
+                str(item.get("upload_date") or ""),
+                str(item.get("upload_shamsi") or "-"),
+                now_ts,
+            )
+        rows = list(deduped.values())
+        insert_sql = f"""
+            INSERT INTO media_index (
+                s3_key, filename, media_type, title_fa, file_size_mb, upload_date, upload_shamsi, synced_at
+            )
+            VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+        """
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_media_index_table(cur, conn)
+            if self.use_pg:
+                with conn.transaction():
+                    cur.execute("DELETE FROM media_index")
+                    if rows:
+                        cur.executemany(insert_sql, rows)
+            else:
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    cur.execute("DELETE FROM media_index")
+                    if rows:
+                        cur.executemany(insert_sql, rows)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+        return len(rows)
+
+    def get_media_index_stats(self) -> dict:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_media_index_table(cur, conn)
+            cur.execute("""
+                SELECT
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(file_size_mb), 0) AS total_mb,
+                    (SELECT upload_shamsi FROM media_index ORDER BY upload_date DESC, filename ASC LIMIT 1) AS last_shamsi
+                FROM media_index
+            """)
+            row = cur.fetchone()
+            if not row:
+                return {"total_count": 0, "total_size_mb": "0.00", "last_upload_shamsi": "هنوز رسانه‌ای آپلود نشده"}
+            r = dict(row) if isinstance(row, dict) else {"cnt": row[0], "total_mb": row[1], "last_shamsi": row[2]}
+            cnt = int(r.get("cnt") or 0)
+            total_mb = float(r.get("total_mb") or 0.0)
+            last_shamsi = str(r.get("last_shamsi") or "-") if cnt > 0 else "هنوز رسانه‌ای آپلود نشده"
+            return {
+                "total_count": cnt,
+                "total_size_mb": f"{total_mb:.2f}",
+                "last_upload_shamsi": last_shamsi,
+            }
+
+    def query_media_index(
+        self,
+        page: int = 1,
+        per_page: int = 50,
+        q: str = "",
+        origin_url: str = "",
+    ) -> dict:
+        safe_per_page = max(10, min(200, int(per_page or 50)))
+        q_norm = str(q or "").strip().lower()
+        origin_clean = str(origin_url or "").rstrip("/")
+        ph = self._ph()
+
+        with self._connect() as conn:
+            cur = conn.cursor()
+            self._ensure_media_index_table(cur, conn)
+            cur.execute("""
+                SELECT
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(file_size_mb), 0) AS total_mb,
+                    (SELECT upload_shamsi FROM media_index ORDER BY upload_date DESC, filename ASC LIMIT 1) AS last_shamsi
+                FROM media_index
+            """)
+            srow = cur.fetchone()
+            sr = dict(srow) if isinstance(srow, dict) else {"cnt": srow[0], "total_mb": srow[1], "last_shamsi": srow[2]}
+            total_count = int(sr.get("cnt") or 0)
+            total_mb = float(sr.get("total_mb") or 0.0)
+            last_upload_shamsi = str(sr.get("last_shamsi") or "-") if total_count > 0 else "هنوز رسانه‌ای آپلود نشده"
+
+            if q_norm:
+                like_pat = f"%{q_norm}%"
+                where_sql = f"WHERE LOWER(filename) LIKE {ph} OR LOWER(title_fa) LIKE {ph}"
+                where_params: tuple = (like_pat, like_pat)
+                cur.execute(f"SELECT COUNT(*) AS cnt FROM media_index {where_sql}", where_params)
+                frow = cur.fetchone()
+                filtered_count = int((dict(frow).get("cnt") if isinstance(frow, dict) else frow[0]) or 0)
+            else:
+                where_sql = ""
+                where_params = ()
+                filtered_count = total_count
+
+            total_pages = max(1, (filtered_count + safe_per_page - 1) // safe_per_page)
+            safe_page = max(1, min(int(page or 1), total_pages))
+            offset = (safe_page - 1) * safe_per_page
+
+            cur.execute(
+                f"""
+                SELECT filename, media_type, title_fa, file_size_mb, upload_shamsi
+                FROM media_index
+                {where_sql}
+                ORDER BY upload_date DESC, filename ASC
+                LIMIT {ph} OFFSET {ph}
+                """,
+                where_params + (safe_per_page, offset),
+            )
+            fetched = [dict(r) for r in cur.fetchall()]
+
+        items = []
+        for idx_off, row in enumerate(fetched):
+            fn = str(row.get("filename") or "")
+            mtype = str(row.get("media_type") or "video")
+            url = f"{origin_clean}/{mtype}/{quote(fn)}" if origin_clean else f"/{mtype}/{quote(fn)}"
+            items.append(
+                {
+                    "index": offset + idx_off + 1,
+                    "filename": fn,
+                    "title_fa": str(row.get("title_fa") or fn),
+                    "type": mtype,
+                    "file_size_mb": float(row.get("file_size_mb") or 0.0),
+                    "upload_shamsi": str(row.get("upload_shamsi") or "-"),
+                    "url": url,
+                }
+            )
+
+        return {
+            "success": True,
+            "total_count": total_count,
+            "filtered_count": filtered_count,
+            "total_size_mb": f"{total_mb:.2f}",
+            "last_upload_shamsi": last_upload_shamsi,
+            "page": safe_page,
+            "per_page": safe_per_page,
+            "total_pages": total_pages,
+            "items": items,
+        }

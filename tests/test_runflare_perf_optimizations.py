@@ -191,7 +191,7 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
             html = r_dash.text
             self.assertIn('dir="rtl"', html)
             self.assertIn('onclick="loadMediaPage(1, true)"', html)
-            self.assertIn("🔄 بروزرسانی لیست", html)
+            self.assertIn("🔄 بروزرسانی از آروان (S3)", html)
             # Verify refresh button is inside #panelMedia with responsive wrap & accessible min-height
             panel_match = re.search(r'<div id="panelMedia".*?</div>\s*<div id="panelMessages"', html, re.DOTALL)
             self.assertIsNotNone(panel_match)
@@ -200,11 +200,18 @@ class TestRunflarePerfOptimizations(unittest.TestCase):
             self.assertIn("flex-wrap: wrap", panel_html)
             self.assertIn("min-height: 38px", panel_html)
 
-            # Lazy media endpoint honors refresh=0 and refresh=1
+            # Empty media_index triggers initial sync with force_refresh=False
             r_normal = self.client.get("/api/admin/media?refresh=0", cookies=cookies)
             self.assertEqual(r_normal.status_code, 200)
             mock_list.assert_called_with(origin_url="http://testserver", force_refresh=False)
 
+            # Once media_index is populated, refresh=0 skips S3 completely
+            mock_list.reset_mock()
+            r_cached = self.client.get("/api/admin/media?refresh=0", cookies=cookies)
+            self.assertEqual(r_cached.status_code, 200)
+            mock_list.assert_not_called()
+
+            # Explicit refresh=1 forces S3 sync and replaces media_index
             r_ref = self.client.get("/api/admin/media?refresh=1", cookies=cookies)
             self.assertEqual(r_ref.status_code, 200)
             mock_list.assert_called_with(origin_url="http://testserver", force_refresh=True)
