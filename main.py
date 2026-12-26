@@ -3,6 +3,7 @@ import hashlib
 import os
 import re
 import sys
+import threading
 import time
 import hmac
 import uuid
@@ -90,6 +91,27 @@ telegram_bot = TelegramBotService(
 telegram_hooks.register_telegram_notifier(telegram_bot.notify_sale_event_sync_bridge)
 
 
+def _sync_media_index_from_s3(origin_url: str = "", force_refresh: bool = True) -> int:
+    """Syncs lightweight ArvanCloud S3 object metadata (no binaries) into PostgreSQL/SQLite media_index."""
+    media_list, _ = s3.list_media(origin_url=origin_url, force_refresh=force_refresh)
+    enriched = []
+    for item in media_list:
+        fn = str(item.get("filename") or "").strip()
+        if not fn:
+            continue
+        enriched.append(
+            {
+                "filename": fn,
+                "type": item.get("type", "video"),
+                "title_fa": resolve_exercise_title(fn),
+                "file_size_mb": float(item.get("file_size_mb") or 0.0),
+                "upload_date": item.get("upload_date") or "",
+                "upload_shamsi": item.get("upload_shamsi") or "-",
+            }
+        )
+    return db.replace_media_index(enriched)
+
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     print(f"[STARTUP] Initializing Nemov Cloud Server (PG={db.use_pg}, S3={s3.is_configured()})", flush=True)
@@ -102,6 +124,15 @@ async def lifespan(app_instance: FastAPI):
         await telegram_bot.configure_bot_on_startup()
     except Exception as exc:
         print(f"[STARTUP] Telegram bot configure skipped: {exc}", flush=True)
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        def _bg_warmup_media_index():
+            try:
+                if s3.is_configured() and db.get_media_index_stats()["total_count"] == 0:
+                    cnt = _sync_media_index_from_s3(force_refresh=False)
+                    print(f"[STARTUP] media_index warmed up with {cnt} items.", flush=True)
+            except Exception as exc:
+                print(f"[STARTUP] media_index warmup skipped: {exc}", flush=True)
+        threading.Thread(target=_bg_warmup_media_index, name="media-index-warmup", daemon=True).start()
     reminder_task = asyncio.create_task(reminder_loop(telegram_bot))
     try:
         yield
@@ -652,8 +683,12 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
     last_activity = trainers[0].get("last_backup_shamsi", "-") if trainers else "هنوز ثبتی انجام نشده"
 
     origin_url = get_origin(request)
-    media_cache = getattr(s3, "_media_cache", None)
-    cached_count = len(media_cache[0]) if media_cache is not None else None
+    media_stats = db.get_media_index_stats()
+    if media_stats["total_count"] > 0:
+        cached_count = media_stats["total_count"]
+    else:
+        media_cache = getattr(s3, "_media_cache", None)
+        cached_count = len(media_cache[0]) if media_cache is not None else None
 
     sms_list = db.get_all_sms_accounts()
     total_sms_rem = sum(int(s.get("remaining", 0) or 0) for s in sms_list)
@@ -987,6 +1022,15 @@ async def api_media_presign(
     except RuntimeError as exc:
         return JSONResponse({"success": False, "detail": str(exc)}, status_code=503)
 
+    db.upsert_media_index_item(
+        filename=fn,
+        media_type="image" if is_image else "video",
+        title_fa=resolve_exercise_title(fn),
+        file_size_mb=0.0,
+        upload_date=datetime.now(timezone.utc).isoformat(),
+        upload_shamsi=to_shamsi(),
+    )
+
     origin = get_origin(request)
     media_url = f"{origin}/{'image' if is_image else 'video'}/{fn}"
     return JSONResponse({
@@ -1028,6 +1072,14 @@ async def api_media_upload(
     data = await file.read()
     size_mb = round(len(data) / (1024 * 1024), 2)
     s3.upload_media(fn, data, ctype, is_image=is_image)
+    db.upsert_media_index_item(
+        filename=fn,
+        media_type="image" if is_image else "video",
+        title_fa=resolve_exercise_title(fn),
+        file_size_mb=size_mb,
+        upload_date=datetime.now(timezone.utc).isoformat(),
+        upload_shamsi=to_shamsi(),
+    )
 
     origin = get_origin(request)
     media_url = f"{origin}/{'image' if is_image else 'video'}/{fn}"
@@ -1051,62 +1103,12 @@ def api_admin_media(
     if not is_authenticated(request):
         return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
 
-    per_page = max(10, min(200, int(per_page or 50)))
-    page = max(1, int(page or 1))
+    origin_url = get_origin(request)
+    if refresh == 1 or db.get_media_index_stats()["total_count"] == 0:
+        _sync_media_index_from_s3(origin_url=origin_url, force_refresh=(refresh == 1))
 
-    media_list, total_media_mb = s3.list_media(
-        origin_url=get_origin(request),
-        force_refresh=(refresh == 1),
-    )
-
-    q_norm = (q or "").strip().lower()
-    if q_norm:
-        filtered = [
-            m
-            for m in media_list
-            if q_norm in (m.get("filename") or "").lower()
-            or q_norm in resolve_exercise_title(m.get("filename") or "").lower()
-        ]
-    else:
-        filtered = media_list
-
-    total_count = len(media_list)
-    filtered_count = len(filtered)
-    total_pages = max(1, (filtered_count + per_page - 1) // per_page)
-    page = min(page, total_pages)
-    start_idx = (page - 1) * per_page
-    end_idx = start_idx + per_page
-
-    items = []
-    for offset, m in enumerate(filtered[start_idx:end_idx]):
-        fn = m.get("filename") or ""
-        items.append(
-            {
-                "index": start_idx + offset + 1,
-                "filename": fn,
-                "title_fa": resolve_exercise_title(fn),
-                "type": m.get("type", "video"),
-                "file_size_mb": m.get("file_size_mb", 0),
-                "upload_shamsi": m.get("upload_shamsi", "-"),
-                "url": m.get("url", ""),
-            }
-        )
-
-    last_upload_shamsi = (
-        media_list[0].get("upload_shamsi", "-") if media_list else "هنوز رسانه‌ای آپلود نشده"
-    )
     return JSONResponse(
-        {
-            "success": True,
-            "total_count": total_count,
-            "filtered_count": filtered_count,
-            "total_size_mb": total_media_mb,
-            "last_upload_shamsi": last_upload_shamsi,
-            "page": page,
-            "per_page": per_page,
-            "total_pages": total_pages,
-            "items": items,
-        }
+        db.query_media_index(page=page, per_page=per_page, q=q, origin_url=origin_url)
     )
 
 
@@ -1122,6 +1124,10 @@ async def api_media_delete_form(
     is_img = True if type == "image" else (False if type == "video" else None)
     if filename:
         s3.delete_media(filename, is_image=is_img)
+        db.delete_media_index_item(
+            filename,
+            media_type=("image" if is_img is True else ("video" if is_img is False else None)),
+        )
     return RedirectResponse(url="/dashboard?tab=media", status_code=303)
 
 
@@ -1132,6 +1138,7 @@ def api_media_delete_path(filename_raw: str, request: Request, x_api_key: str | 
         return JSONResponse({"success": False, "detail": "دسترسی غیرمجاز"}, status_code=401)
     fn = unquote(filename_raw)
     s3.delete_media(fn, is_image=None)
+    db.delete_media_index_item(fn, media_type=None)
     return JSONResponse({"success": True, "message": "رسانه حذف شد."})
 
 
