@@ -647,10 +647,12 @@ class Sidebar(QFrame):
                 UpdateService.mark_notification_seen()
         except Exception:
             pass
-        self._toasted_notif_ids.clear()
+        try:
+            from nemov.services.draft_service import DraftService
+            DraftService.mark_all_notifications_read(emit_signal=False)
+        except Exception:
+            pass
         self.refresh_notifications()
-        if hasattr(self, "_notif_popover") and self._notif_popover is not None:
-            self._notif_popover.set_items(self._notif_items)
         self.notifications_marked_read.emit()
 
     def _on_draft_delete_clicked(self, draft_id: str):
@@ -673,7 +675,7 @@ class Sidebar(QFrame):
             w = item.widget()
             if w:
                 w.hide()
-                w.setParent(None)
+                w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
                 w.deleteLater()
 
         draft_count = 0
@@ -696,7 +698,7 @@ class Sidebar(QFrame):
             try:
                 excluded_ids = set(getattr(self, "_excluded_draft_ids", set()))
                 excluded_ids.update(DraftService.get_open_dialog_draft_ids())
-                drafts = DraftService.list_drafts(exclude_draft_ids=excluded_ids)
+                drafts = DraftService.list_drafts(exclude_draft_ids=excluded_ids, include_read=False)
             except Exception:
                 drafts = []
 

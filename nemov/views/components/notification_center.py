@@ -525,15 +525,15 @@ class NotificationPopover(QFrame):
     def set_items(self, items: List[Dict[str, Any]]):
         self._items = list(items or [])
 
-        # Clear existing card widgets (keep self.lbl_empty alive)
+        # Clear existing card widgets (keep self.lbl_empty alive without detaching to top-level window)
         while self.cards_layout.count() > 0:
             it = self.cards_layout.takeAt(0)
             w = it.widget()
             if w is self.lbl_empty:
-                w.setParent(self.body_widget)
+                w.setVisible(False)
             elif w is not None:
                 w.hide()
-                w.setParent(None)
+                w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
                 w.deleteLater()
 
         count = len(self._items)

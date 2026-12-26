@@ -175,6 +175,7 @@ class DraftService:
             "entity_id": entity_id,
             "updated_at": time.time(),
             "updated_shamsi": _now_shamsi_hm(),
+            "notification_read": False,
             "payload": payload if isinstance(payload, dict) else {},
         }
         wrote_any = False
@@ -235,6 +236,7 @@ class DraftService:
         trainer_scope: Optional[str] = None,
         section: Optional[str] = None,
         exclude_draft_ids: Optional[set] = None,
+        include_read: bool = True,
     ) -> list[dict]:
         scope = _get_trainer_scope(trainer_scope)
         excluded = set(exclude_draft_ids or ())
@@ -263,8 +265,35 @@ class DraftService:
                     by_id[did] = data
 
         items = list(by_id.values())
+        if not include_read:
+            items = [it for it in items if not bool(it.get("notification_read", False))]
         items.sort(key=lambda x: float(x.get("updated_at", 0)), reverse=True)
         return items
+
+    @staticmethod
+    def mark_all_notifications_read(
+        trainer_scope: Optional[str] = None,
+        emit_signal: bool = False,
+    ) -> int:
+        """Marks all currently unread drafts as notification-read without deleting them."""
+        unread = DraftService.list_drafts(trainer_scope=trainer_scope, include_read=False)
+        marked = 0
+        for draft in unread:
+            did = draft.get("draft_id")
+            if not did:
+                continue
+            safe_id = _sanitize_draft_id(did)
+            updated = dict(draft)
+            updated["notification_read"] = True
+            wrote_any = False
+            for d_dir in _get_drafts_dirs():
+                if _atomic_write_json(d_dir / f"{safe_id}.json", updated):
+                    wrote_any = True
+            if wrote_any:
+                marked += 1
+        if marked > 0 and emit_signal:
+            DraftService.notify_changed()
+        return marked
 
     @staticmethod
     def clear_all_for_trainer(trainer_scope: Optional[str] = None):

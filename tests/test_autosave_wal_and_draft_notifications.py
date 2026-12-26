@@ -265,9 +265,11 @@ class TestUniversalDraftsAndNotificationConflict(unittest.TestCase):
                 self.assertIn("برنامه حجم سارا", pop_text)
                 self.assertIn("پیش‌نویس", pop_text)
 
-                # Verify "Mark all daily reminders read" does NOT wipe unsaved work drafts!
+                # Verify "Mark all daily reminders read" clears the badge without wiping unsaved work drafts!
                 sb.on_mark_all_notifications_read()
                 _APP.processEvents()
+                self.assertEqual(sb.btn_notif_bell.unread_count, 0)
+                self.assertEqual(DraftService.list_drafts(include_read=False), [])
                 self.assertEqual(len(DraftService.list_drafts()), 1)
 
                 # Dismissing the draft removes it cleanly

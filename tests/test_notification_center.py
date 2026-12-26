@@ -238,11 +238,19 @@ class NotificationCenterQATest(unittest.TestCase):
         def _fake_mark_all():
             state["bday"].clear()
             state["exp"].clear()
+
+        def _fake_mark_all_drafts(**_kw):
+            marked = len(state["drafts"])
             state["drafts"].clear()
+            return marked
+
+        def _fake_list_drafts(**_kw):
+            return list(state["drafts"])
 
         with patch("nemov.services.notification_service.NotificationService.sync_and_get_unread_sidebar_notifications", side_effect=lambda: (list(state["bday"]), list(state["exp"]))), \
              patch("nemov.services.notification_service.NotificationService.mark_all_as_read", side_effect=_fake_mark_all) as mock_mark_all, \
-             patch("nemov.services.draft_service.DraftService.list_drafts", side_effect=lambda **_kw: list(state["drafts"])), \
+             patch("nemov.services.draft_service.DraftService.list_drafts", side_effect=_fake_list_drafts), \
+             patch("nemov.services.draft_service.DraftService.mark_all_notifications_read", side_effect=_fake_mark_all_drafts) as mock_mark_drafts, \
              patch("nemov.services.draft_service.DraftService.get_open_dialog_draft_ids", return_value=set()), \
              patch("nemov.services.update_service.UpdateService.is_notification_pending", return_value=False), \
              patch("nemov.services.update_service.UpdateService.mark_notification_seen", return_value=None):
@@ -289,9 +297,10 @@ class NotificationCenterQATest(unittest.TestCase):
                 self.assertTrue(sb.unified_notif_card.isHidden())
                 self.assertEqual(sb.btn_collapsed_notif_bell.unread_count, 3)
 
-                # Mark all read clears badge, marks service, resets popover & emits signal
+                # Mark all read clears badge, marks service + drafts, resets popover & emits signal
                 sb.on_mark_all_notifications_read()
                 self.assertEqual(mock_mark_all.call_count, 1)
+                self.assertEqual(mock_mark_drafts.call_count, 1)
                 self.assertEqual(sb.btn_notif_bell.unread_count, 0)
                 self.assertEqual(sb.btn_collapsed_notif_bell.unread_count, 0)
                 self.assertEqual(len(marked_read_emitted), 1)
@@ -382,6 +391,141 @@ class NotificationCenterQATest(unittest.TestCase):
             finally:
                 mgr.clear_all(animate=False)
                 host.close()
+
+    def test_06_mark_all_read_clears_draft_only_popover_without_orphan_windows(self):
+        import shutil
+        import tempfile
+        from types import SimpleNamespace
+        from PyQt6.QtGui import QPainter
+        from nemov.auth.authentication import CurrentUser
+        from nemov.services.draft_service import DraftService
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_notif_draft_fix_"))
+        orig_data = config.DATA_DIR
+        orig_appdata = config.APPDATA_DATA_DIR
+        config.DATA_DIR = tmp_dir / "data"
+        config.APPDATA_DATA_DIR = tmp_dir / "appdata"
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        config.APPDATA_DATA_DIR.mkdir(parents=True, exist_ok=True)
+        trainer = SimpleNamespace(id=777, username="qa_coach", full_name="مربی تست", phone="09123334455", role="trainer")
+
+        try:
+            with patch.object(CurrentUser, "get", return_value=trainer), \
+                 patch("nemov.services.notification_service.NotificationService.sync_and_get_unread_sidebar_notifications", return_value=([], [])), \
+                 patch("nemov.services.notification_service.NotificationService.mark_all_as_read", return_value=0), \
+                 patch("nemov.services.update_service.UpdateService.is_notification_pending", return_value=False), \
+                 patch("nemov.services.update_service.UpdateService.mark_notification_seen", return_value=None):
+                DraftService.save_draft(
+                    draft_id="d_only_1",
+                    section="assessment",
+                    section_title="ارزیابی فیزیکی و سایز",
+                    title="ارزیابی فیزیکی (ابوالفضل صمدی)",
+                    summary="تاریخ: 1405/10/04 • وزن: 77.0kg",
+                    payload={"weight_kg": 77.0},
+                )
+
+                for theme_key, suffix in (("crimson_fury", "dark"), ("olympic_white", "light")):
+                    ThemeManager.apply_theme(theme_key, self.app)
+                    # Reset draft to unread for each theme pass
+                    DraftService.save_draft(
+                        draft_id="d_only_1",
+                        section="assessment",
+                        section_title="ارزیابی فیزیکی و سایز",
+                        title="ارزیابی فیزیکی (ابوالفضل صمدی)",
+                        summary="تاریخ: 1405/10/04 • وزن: 77.0kg",
+                        payload={"weight_kg": 77.0},
+                    )
+                    sb = Sidebar()
+                    try:
+                        sb.resize(250, 420)
+                        sb.show()
+                        self.app.processEvents()
+
+                        sb.refresh_notifications()
+                        self.assertEqual(sb.btn_notif_bell.unread_count, 1)
+                        self.assertEqual(sb.btn_notif_bell.badge_text(), "۱")
+
+                        sb.btn_notif_bell.click()
+                        self.app.processEvents()
+                        pop = sb._notif_popover
+                        self.assertTrue(pop.isVisible())
+                        self.assertTrue(pop.btn_mark_all_read.isVisible())
+
+                        # Capture BEFORE mark-all-read Visual QA (use QPixmap so Popup is never dismissed)
+                        def _capture_side_by_side(out_name: str):
+                            from PyQt6.QtGui import QColor, QPixmap
+                            self.app.processEvents()
+                            pw = pop.width()
+                            ph = max(320, pop.height() + 56)
+                            canvas_w = pw + sb.width() + 28
+                            bg = ThemeManager.get_current_palette().bg_base
+                            px = QPixmap(canvas_w, ph)
+                            px.fill(QColor(bg))
+                            painter = QPainter(px)
+                            painter.drawPixmap(canvas_w - sb.width() - 8, 8, sb.grab())
+                            painter.drawPixmap(12, 42, pop.grab())
+                            painter.end()
+                            px.save(f"{QA_DIR}/{out_name}")
+
+                        _capture_side_by_side(f"notif_fix_before_{suffix}.png")
+
+                        baseline_top = set(self.app.topLevelWidgets())
+                        arrived_after_mark = []
+                        sb.new_notifications_arrived.connect(arrived_after_mark.append)
+
+                        # Real button click on «همه خوانده شد»
+                        pop.btn_mark_all_read.click()
+
+                        # Check immediately (BEFORE processEvents) for orphan/detached top-level cards
+                        new_tops_before = [
+                            w for w in self.app.topLevelWidgets()
+                            if w not in baseline_top or w.objectName() == "notifItemCard"
+                        ]
+                        orphan_cards_before = [w for w in new_tops_before if w.objectName() == "notifItemCard" or (w.isWindow() and w is not sb and w is not pop)]
+                        self.assertEqual(orphan_cards_before, [], f"Orphan top-level widgets before processEvents: {orphan_cards_before}")
+
+                        self.app.processEvents()
+
+                        # Check again AFTER processEvents
+                        orphan_cards_after = [
+                            w for w in self.app.topLevelWidgets()
+                            if w.objectName() == "notifItemCard"
+                        ]
+                        self.assertEqual(orphan_cards_after, [], f"Orphan notifItemCard windows after processEvents: {orphan_cards_after}")
+
+                        # Bell, badge, popover & draft persistence assertions
+                        self.assertEqual(sb.btn_notif_bell.unread_count, 0)
+                        self.assertEqual(sb.btn_notif_bell.badge_text(), "")
+                        self.assertTrue(pop.lbl_unread_pill.isHidden())
+                        self.assertTrue(pop.btn_mark_all_read.isHidden())
+                        self.assertTrue(pop.lbl_empty.isVisible())
+                        self.assertEqual(arrived_after_mark, [])
+                        self.assertEqual(len(DraftService.list_drafts()), 1)
+                        self.assertEqual(len(DraftService.list_drafts(include_read=False)), 0)
+
+                        # Capture AFTER mark-all-read Visual QA
+                        _capture_side_by_side(f"notif_fix_after_{suffix}.png")
+
+                        # Re-saving the same draft resets notification_read=False so it resurfaces
+                        DraftService.save_draft(
+                            draft_id="d_only_1",
+                            section="assessment",
+                            section_title="ارزیابی فیزیکی و سایز",
+                            title="ارزیابی فیزیکی (ابوالفضل صمدی)",
+                            summary="تاریخ: 1405/10/04 • وزن: 78.0kg",
+                            payload={"weight_kg": 78.0},
+                        )
+                        sb.refresh_notifications()
+                        self.assertEqual(sb.btn_notif_bell.unread_count, 1)
+                        self.assertEqual(len(DraftService.list_drafts(include_read=False)), 1)
+                    finally:
+                        if hasattr(sb, "_notif_popover") and sb._notif_popover is not None:
+                            sb._notif_popover.close()
+                        sb.close()
+        finally:
+            config.DATA_DIR = orig_data
+            config.APPDATA_DATA_DIR = orig_appdata
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
