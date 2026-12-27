@@ -299,10 +299,13 @@ class TelegramBotService:
             ],
             [
                 inline_button("🏷️ مدیریت کدهای تخفیف", callback_data="a:disc", style="success"),
-                inline_button("📢 ارسال پیام همگانی", callback_data="a:bcast", style="primary"),
+                inline_button("💰 تنظیم قیمت پلن‌ها", callback_data="a:prices", style="success"),
             ],
             [
+                inline_button("📢 ارسال پیام همگانی", callback_data="a:bcast", style="primary"),
                 inline_button("📤 خروجی اکسل / CSV", callback_data="a:export", style="success"),
+            ],
+            [
                 inline_button("🧪 تست به‌عنوان مربی", callback_data="a:as_coach"),
             ],
         ])
@@ -507,6 +510,8 @@ class TelegramBotService:
                 return await self._step_disc_expiry_days(chat_id, state, text)
             if step == "bcast_message":
                 return await self._step_bcast_preview(chat_id, state, text)
+            if step == "a_price_amount":
+                return await self._step_admin_price_amount(chat_id, state, text)
 
         # Default fallback
         if is_admin_chat(chat_id) and link.get("role_mode") != "admin_as_coach":
@@ -1552,6 +1557,21 @@ class TelegramBotService:
         if data.startswith("a:blk:"):
             _, _, phone, flag = data.split(":", 3)
             return await self._admin_toggle_block(chat_id, phone, blocked=(flag == "1"))
+
+        if data == "a:prices":
+            self._clear_state(chat_id)
+            return await self._admin_show_prices_overview(chat_id)
+        if data.startswith("a:price:p:"):
+            plan_code = data.split(":", 3)[3].strip().lower()
+            self._clear_state(chat_id)
+            return await self._admin_show_plan_prices(chat_id, plan_code)
+        if data.startswith("a:price:e:"):
+            parts = data.split(":")
+            if len(parts) >= 5:
+                return await self._admin_prompt_plan_price(chat_id, parts[3].strip().lower(), parts[4].strip().lower())
+            return {"ok": True, "ignored": True}
+        if data == "a:price:save":
+            return await self._admin_save_plan_price(chat_id, dict(link.get("state") or {}))
 
         if data == "a:disc":
             return await self._admin_discount_menu(chat_id)
@@ -2627,6 +2647,248 @@ class TelegramBotService:
         await self.client.send_message(chat_id, f"✅ پلن <code>{esc(phone)}</code> به <b>{esc(_PLAN_TITLES.get(plan_code, plan_code))}</b> تغییر یافت.")
         await self._send_admin_coach_card(chat_id, phone)
         return {"ok": True, "action": "plan_changed", "phone": phone, "plan_code": plan_code}
+
+    # ------------------------------------------------------------------
+    # Admin Plan Pricing Control (Live sync across Website, Store & Bot)
+    # ------------------------------------------------------------------
+
+    _PRICE_PLAN_EMOJIS = {
+        "bronze": "🥉",
+        "silver": "🥈",
+        "gold": "🥇",
+    }
+
+    async def _admin_show_prices_overview(self, chat_id: int) -> dict[str, Any]:
+        _ensure_license_package_on_path()
+        from nemov_license_server.app import service as lic_service
+
+        ctx = self._get_license_ctx()
+        with ctx["session_factory"]() as sess:
+            plans = lic_service.get_plans_catalog(sess)
+
+        lines = [
+            "💰 <b>تنظیم قیمت پلن‌های اشتراک نِمو</b>",
+            "هر تغییری اینجا ذخیره شود، هم‌زمان در <b>سایت اصلی</b>، <b>فروشگاه</b>، <b>درگاه پرداخت</b> و <b>ربات</b> اعمال می‌شود.\n",
+        ]
+        plan_buttons = []
+        for p in plans:
+            code = str(p.get("code") or "").lower()
+            emoji = self._PRICE_PLAN_EMOJIS.get(code, "📦")
+            title = str(p.get("title_fa") or _PLAN_TITLES.get(code, code))
+            max_dev = int(p.get("max_devices") or 1)
+            lines.append(f"{emoji} <b>{esc(title)}</b> (حداکثر {to_fa_digits(max_dev)} دستگاه):")
+            for pr in p.get("prices") or []:
+                p_title = str(pr.get("title_fa") or pr.get("period_code") or "")
+                p_val = int(pr.get("price_toman") or 0)
+                lines.append(f"   • {esc(p_title)}: <b>{fmt_toman(p_val)} تومان</b>")
+            lines.append("")
+            if code:
+                plan_buttons.append(
+                    inline_button(f"{emoji} {title}", callback_data=f"a:price:p:{code}", style="primary")
+                )
+
+        rows = [plan_buttons] if plan_buttons else []
+        rows.append([inline_button("🔙 بازگشت به پنل مدیریت", callback_data="a:menu")])
+        await self.client.send_message(chat_id, "\n".join(lines).strip(), reply_markup=inline_keyboard(rows))
+        return {"ok": True, "action": "admin_prices_overview", "plan_count": len(plans)}
+
+    async def _admin_show_plan_prices(self, chat_id: int, plan_code: str) -> dict[str, Any]:
+        _ensure_license_package_on_path()
+        from nemov_license_server.app import service as lic_service
+
+        ctx = self._get_license_ctx()
+        with ctx["session_factory"]() as sess:
+            plans = lic_service.get_plans_catalog(sess)
+
+        target = next((p for p in plans if str(p.get("code") or "").lower() == plan_code), None)
+        if not target:
+            await self.client.send_message(
+                chat_id,
+                "❌ پلن مورد نظر یافت نشد.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت به لیست پلن‌ها", callback_data="a:prices")]]),
+            )
+            return {"ok": True, "action": "admin_plan_not_found"}
+
+        emoji = self._PRICE_PLAN_EMOJIS.get(plan_code, "📦")
+        title = str(target.get("title_fa") or _PLAN_TITLES.get(plan_code, plan_code))
+        lines = [
+            f"{emoji} <b>ویرایش تعرفه‌های {esc(title)}</b>",
+            f"سقف دستگاه: <b>{to_fa_digits(int(target.get('max_devices') or 1))}</b>\n",
+            "دوره‌ای که می‌خواهید قیمتش را تغییر دهید انتخاب کنید:",
+        ]
+        rows = []
+        for pr in target.get("prices") or []:
+            p_code = str(pr.get("period_code") or "").lower()
+            p_title = str(pr.get("title_fa") or p_code)
+            p_val = int(pr.get("price_toman") or 0)
+            lines.append(f"• {esc(p_title)}: <b>{fmt_toman(p_val)} تومان</b>")
+            rows.append([
+                inline_button(
+                    f"✏️ {p_title} ({fmt_toman(p_val)} ت)",
+                    callback_data=f"a:price:e:{plan_code}:{p_code}",
+                    style="primary",
+                )
+            ])
+        rows.append([inline_button("🔙 بازگشت به لیست پلن‌ها", callback_data="a:prices")])
+        rows.append([inline_button("🛡️ پنل مدیریت", callback_data="a:menu")])
+        await self.client.send_message(chat_id, "\n".join(lines), reply_markup=inline_keyboard(rows))
+        return {"ok": True, "action": "admin_plan_prices", "plan_code": plan_code}
+
+    async def _admin_prompt_plan_price(self, chat_id: int, plan_code: str, period_code: str) -> dict[str, Any]:
+        _ensure_license_package_on_path()
+        from nemov_license_server.app import service as lic_service
+
+        ctx = self._get_license_ctx()
+        with ctx["session_factory"]() as sess:
+            plans = lic_service.get_plans_catalog(sess)
+
+        target = next((p for p in plans if str(p.get("code") or "").lower() == plan_code), None)
+        period = None
+        if target:
+            period = next(
+                (pr for pr in (target.get("prices") or []) if str(pr.get("period_code") or "").lower() == period_code),
+                None,
+            )
+        if not target or not period:
+            await self.client.send_message(
+                chat_id,
+                "❌ پلن یا دوره انتخاب‌شده یافت نشد.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت به لیست پلن‌ها", callback_data="a:prices")]]),
+            )
+            return {"ok": True, "action": "admin_price_period_not_found"}
+
+        plan_title = str(target.get("title_fa") or _PLAN_TITLES.get(plan_code, plan_code))
+        period_title = str(period.get("title_fa") or period_code)
+        old_price = int(period.get("price_toman") or 0)
+        self._set_state(
+            chat_id,
+            {
+                "step": "a_price_amount",
+                "plan_code": plan_code,
+                "period_code": period_code,
+                "plan_title": plan_title,
+                "period_title": period_title,
+                "old_price": old_price,
+            },
+        )
+        await self.client.send_message(
+            chat_id,
+            f"✏️ <b>تغییر قیمت {esc(plan_title)} — {esc(period_title)}</b>\n\n"
+            f"قیمت فعلی: <b>{fmt_toman(old_price)} تومان</b>\n\n"
+            "مبلغ جدید را به <b>تومان</b> ارسال کنید (ارقام فارسی یا انگلیسی و کاما مجاز است؛ مثال: <code>1150000</code> یا <code>۱,۱۵۰,۰۰۰</code>):",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data=f"a:price:p:{plan_code}")]]),
+        )
+        return {"ok": True, "action": "admin_price_prompt", "plan_code": plan_code, "period_code": period_code}
+
+    async def _step_admin_price_amount(self, chat_id: int, state: dict[str, Any], raw_text: str) -> dict[str, Any]:
+        plan_code = str(state.get("plan_code") or "")
+        period_code = str(state.get("period_code") or "")
+        plan_title = str(state.get("plan_title") or _PLAN_TITLES.get(plan_code, plan_code))
+        period_title = str(state.get("period_title") or period_code)
+        old_price = int(state.get("old_price") or 0)
+
+        cleaned = normalize_digits(raw_text or "")
+        for tok in ("تومان", "تومن", "ریال", ",", "،", " ", "\u200c", "_"):
+            cleaned = cleaned.replace(tok, "")
+
+        if not cleaned.isdigit():
+            await self.client.send_message(
+                chat_id,
+                "❌ مبلغ واردشده معتبر نیست. لطفاً فقط عدد مبلغ جدید را به تومان ارسال کنید (مثال: <code>1150000</code>):",
+                reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data=f"a:price:p:{plan_code}")]]),
+            )
+            return {"ok": True, "action": "admin_price_invalid"}
+
+        new_price = int(cleaned)
+        if new_price < 1000 or new_price > 500_000_000:
+            await self.client.send_message(
+                chat_id,
+                "❌ مبلغ باید بین <b>۱,۰۰۰</b> تا <b>۵۰۰,۰۰۰,۰۰۰ تومان</b> باشد. لطفاً دوباره ارسال کنید:",
+                reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data=f"a:price:p:{plan_code}")]]),
+            )
+            return {"ok": True, "action": "admin_price_out_of_range"}
+
+        new_state = dict(state)
+        new_state["step"] = "a_price_confirm"
+        new_state["new_price"] = new_price
+        self._set_state(chat_id, new_state)
+
+        await self.client.send_message(
+            chat_id,
+            f"🔎 <b>تایید تغییر قیمت</b>\n\n"
+            f"پلن: <b>{esc(plan_title)}</b>\n"
+            f"دوره: <b>{esc(period_title)}</b>\n"
+            f"قیمت قبلی: <s>{fmt_toman(old_price)} تومان</s>\n"
+            f"قیمت جدید: <b>{fmt_toman(new_price)} تومان</b>\n\n"
+            "آیا این تغییر ذخیره و بلافاصله روی سایت اصلی، فروشگاه و درگاه پرداخت اعمال شود؟",
+            reply_markup=inline_keyboard([
+                [inline_button("✅ تایید و ذخیره نهایی", callback_data="a:price:save", style="success")],
+                [inline_button("❌ انصراف", callback_data=f"a:price:p:{plan_code}", style="danger")],
+            ]),
+        )
+        return {"ok": True, "action": "admin_price_confirm_prompt", "new_price": new_price}
+
+    async def _admin_save_plan_price(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        if str(state.get("step") or "") != "a_price_confirm":
+            await self.client.send_message(
+                chat_id,
+                "⚠️ هیچ تغییر قیمت در انتظار تاییدی وجود ندارد.",
+                reply_markup=inline_keyboard([[inline_button("💰 لیست قیمت پلن‌ها", callback_data="a:prices")]]),
+            )
+            return {"ok": True, "action": "admin_price_no_pending"}
+
+        plan_code = str(state.get("plan_code") or "")
+        period_code = str(state.get("period_code") or "")
+        plan_title = str(state.get("plan_title") or _PLAN_TITLES.get(plan_code, plan_code))
+        period_title = str(state.get("period_title") or period_code)
+        old_price = int(state.get("old_price") or 0)
+        new_price = int(state.get("new_price") or 0)
+
+        _ensure_license_package_on_path()
+        from nemov_license_server.app import admin_service, service as lic_service
+
+        try:
+            ctx = self._get_license_ctx()
+            with ctx["session_factory"]() as sess:
+                admin_service.update_plan_price(
+                    session=sess,
+                    plan_code=plan_code,
+                    period_code=period_code,
+                    price_toman=new_price,
+                    discount_percent=None,
+                    badge_text=None,
+                    max_devices=None,
+                    actor=f"telegram_admin:{chat_id}",
+                    ip_address="telegram",
+                )
+        except lic_service.ServiceError as exc:
+            await self.client.send_message(
+                chat_id,
+                f"❌ خطا در ذخیره قیمت: {esc(exc.message)}",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data=f"a:price:p:{plan_code}")]]),
+            )
+            return {"ok": True, "action": "admin_price_save_error", "error": exc.code}
+
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            f"✅ قیمت جدید با موفقیت ذخیره شد و هم‌زمان در <b>سایت اصلی</b>، <b>فروشگاه</b>، <b>درگاه پرداخت</b> و <b>ربات</b> اعمال گردید!\n\n"
+            f"📦 {esc(plan_title)} — {esc(period_title)}\n"
+            f"<s>{fmt_toman(old_price)} تومان</s> ← <b>{fmt_toman(new_price)} تومان</b>",
+            reply_markup=inline_keyboard([
+                [inline_button(f"🔙 تعرفه‌های {plan_title}", callback_data=f"a:price:p:{plan_code}", style="primary")],
+                [inline_button("💰 لیست همه پلن‌ها", callback_data="a:prices")],
+                [inline_button("🛡️ بازگشت به پنل مدیریت", callback_data="a:menu")],
+            ]),
+        )
+        return {
+            "ok": True,
+            "action": "admin_price_saved",
+            "plan_code": plan_code,
+            "period_code": period_code,
+            "old_price": old_price,
+            "new_price": new_price,
+        }
 
     async def _step_admin_sms_adjust(
         self, chat_id: int, state: dict[str, Any], raw: str

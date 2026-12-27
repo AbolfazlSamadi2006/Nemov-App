@@ -4279,6 +4279,7 @@
     <script>
         (function() {
             // 0. Live Billing Cycle Switcher for #pricing
+            /* LIVE_PLAN_DATA_SLOT */
             var PLAN_DATA = {
                 bronze: {
                     monthly:    { price: 999000,   days: 30,  disc: 0,  badge: '' },
@@ -4299,6 +4300,7 @@
                     annual:     { price: 15990000, days: 365, disc: 17, badge: '۲ ماه رایگان • ۱۷٪' }
                 }
             };
+            var _currentLandingPeriod = 'monthly';
             var FA_DIGITS = ['۰','۱','۲','۳','۴','۵','۶','۷','۸','۹'];
             function toFaDigits(v) {
                 return String(v).replace(/\d/g, function(d) { return FA_DIGITS[Number(d)]; });
@@ -4306,7 +4308,55 @@
             function formatFaToman(n) {
                 return toFaDigits(Number(n).toLocaleString('en-US'));
             }
+            function mergeLivePlans(source) {
+                if (!source || typeof source !== 'object') return false;
+                var updated = false;
+                var validTiers = ['bronze', 'silver', 'gold'];
+                var validPeriods = ['monthly', 'quarterly', 'semiannual', 'annual'];
+                if (Array.isArray(source.plans)) {
+                    source.plans.forEach(function(plan) {
+                        if (!plan || typeof plan !== 'object') return;
+                        var tier = String(plan.code || '').toLowerCase();
+                        if (validTiers.indexOf(tier) === -1 || !PLAN_DATA[tier]) return;
+                        (plan.prices || []).forEach(function(pr) {
+                            if (!pr || typeof pr !== 'object') return;
+                            var period = String(pr.period_code || '').toLowerCase();
+                            var price = Number(pr.price_toman || 0);
+                            if (validPeriods.indexOf(period) === -1 || !PLAN_DATA[tier][period] || !(price > 0)) return;
+                            PLAN_DATA[tier][period] = {
+                                price: price,
+                                days: Math.max(1, Number(pr.duration_days || 30)),
+                                disc: Math.max(0, Number(pr.discount_percent || 0)),
+                                badge: String(pr.badge_text || '')
+                            };
+                            updated = true;
+                        });
+                    });
+                } else {
+                    validTiers.forEach(function(tier) {
+                        var tierObj = source[tier];
+                        if (!tierObj || typeof tierObj !== 'object' || !PLAN_DATA[tier]) return;
+                        validPeriods.forEach(function(period) {
+                            var pr = tierObj[period];
+                            var price = pr ? Number(pr.price || 0) : 0;
+                            if (!pr || !PLAN_DATA[tier][period] || !(price > 0)) return;
+                            PLAN_DATA[tier][period] = {
+                                price: price,
+                                days: Math.max(1, Number(pr.days || 30)),
+                                disc: Math.max(0, Number(pr.disc || 0)),
+                                badge: String(pr.badge || '')
+                            };
+                            updated = true;
+                        });
+                    });
+                }
+                if (updated) {
+                    applyLandingPeriod(_currentLandingPeriod);
+                }
+                return updated;
+            }
             function applyLandingPeriod(period) {
+                _currentLandingPeriod = period;
                 document.querySelectorAll('.billing-btn').forEach(function(btn) {
                     var active = btn.getAttribute('data-period') === period;
                     btn.classList.toggle('active', active);
@@ -4357,10 +4407,20 @@
                 var sDiff = Math.round((PLAN_DATA.silver[period].price - PLAN_DATA.bronze[period].price) / Math.max(1, Math.round(PLAN_DATA.silver[period].days / 30)) / 1000);
                 var gDiff = Math.round((PLAN_DATA.gold[period].price - PLAN_DATA.silver[period].price) / Math.max(1, Math.round(PLAN_DATA.gold[period].days / 30)) / 1000);
                 if (nudgeS) {
-                    nudgeS.textContent = '🔥 تنها ماهی ' + toFaDigits(sDiff) + ' هزار تومان بیشتر از برنزی — ۲ دستگاه + حسابداری و برندینگ';
+                    if (sDiff > 0) {
+                        nudgeS.textContent = '🔥 تنها ماهی ' + toFaDigits(sDiff) + ' هزار تومان بیشتر از برنزی — ۲ دستگاه + حسابداری و برندینگ';
+                        nudgeS.classList.remove('hidden');
+                    } else {
+                        nudgeS.classList.add('hidden');
+                    }
                 }
                 if (nudgeG) {
-                    nudgeG.textContent = '★ تنها ماهی ' + toFaDigits(gDiff) + ' هزار تومان بیشتر از نقره‌ای — پیامک + مدیا + ۱۰ نسخه بکاپ';
+                    if (gDiff > 0) {
+                        nudgeG.textContent = '★ تنها ماهی ' + toFaDigits(gDiff) + ' هزار تومان بیشتر از نقره‌ای — پیامک + مدیا + ۱۰ نسخه بکاپ';
+                        nudgeG.classList.remove('hidden');
+                    } else {
+                        nudgeG.classList.add('hidden');
+                    }
                 }
             }
             document.querySelectorAll('.billing-btn').forEach(function(btn) {
@@ -4368,7 +4428,17 @@
                     applyLandingPeriod(btn.getAttribute('data-period'));
                 });
             });
-            applyLandingPeriod('monthly');
+            if (window.__NEMOV_LIVE_PLANS__) {
+                mergeLivePlans(window.__NEMOV_LIVE_PLANS__);
+            } else {
+                applyLandingPeriod('monthly');
+                if (typeof fetch === 'function') {
+                    fetch('/license/api/v1/plans', { credentials: 'same-origin' })
+                        .then(function(res) { return res && res.ok ? res.json() : null; })
+                        .then(function(data) { if (data) mergeLivePlans(data); })
+                        .catch(function() {});
+                }
+            }
 
             // 0.5 Smooth FAQ Accordion Height & Chevron Animator
             var prefersReducedFaqMotion = false;
