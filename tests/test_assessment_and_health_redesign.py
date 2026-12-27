@@ -852,12 +852,16 @@ class TestAssessmentHealthFlowAndVisualQA(unittest.TestCase):
                 self.assertTrue(view.box_medication.isVisible())
                 self.assertTrue(view.chk_medication.isChecked())
 
-                # Uncheck & clear both -> hidden again
+                # Uncheck & clear both -> pump past 450ms collapse animation -> hidden again
+                import time
                 view.chk_allergy.click()
                 view.txt_allergy.clear()
                 view.chk_medication.click()
                 view.txt_medication_restriction.clear()
-                self.app.processEvents()
+                deadline = time.monotonic() + 0.65
+                while time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.015)
                 self.assertFalse(view.box_allergy.isVisible())
                 self.assertFalse(view.box_medication.isVisible())
                 self.assertFalse(view.details_row_widget.isVisible())

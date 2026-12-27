@@ -294,7 +294,12 @@ def _merge_health_records(
             if c in ("member_id", "updated_at"):
                 continue
             val = sr[c] if c in sr_keys else None
-            if c in bool_cols:
+            if c == "medical_conditions_json":
+                from nemov.utils.medical_conditions import merge_conditions_json
+                merged_json = merge_conditions_json(cur_row.get(c), val, rem_is_newer)
+                if merged_json != cur_row.get(c):
+                    updates[c] = merged_json
+            elif c in bool_cols:
                 if rem_is_newer and val is not None:
                     if bool(val) != bool(cur_row.get(c)):
                         updates[c] = val

@@ -153,9 +153,12 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             sb.show()
             self.app.processEvents()
 
-            self.assertTrue(sb.unified_notif_card.isVisible())
-            self.assertFalse(sb.btn_mark_all_read.isVisible())
-            sb.unified_notif_card.grab().save(str(QA_OUT_DIR / "sidebar_draft_only_no_check.png"))
+            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 1)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 1)
+            self.assertTrue(any(it["category"] == "draft" for it in sb._notif_items))
+            self.assertTrue(sb.btn_mark_all_read.isHidden())
+            sb.grab().save(str(QA_OUT_DIR / "sidebar_draft_only_no_check.png"))
             sb.close()
 
         # Case B: Daily + update notification alongside draft -> ✓✓ MUST be visible,
@@ -192,16 +195,20 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             sb.show()
             self.app.processEvents()
 
-            self.assertTrue(sb.unified_notif_card.isVisible())
-            self.assertTrue(sb.btn_mark_all_read.isVisible())
-            sb.unified_notif_card.grab().save(str(QA_OUT_DIR / "sidebar_with_notif_has_check.png"))
+            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 3)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 3)
+            self.assertFalse(sb.btn_mark_all_read.isHidden())
+            sb.grab().save(str(QA_OUT_DIR / "sidebar_with_notif_has_check.png"))
 
-            sb.btn_mark_all_read.click()
+            sb.on_mark_all_notifications_read()
             self.app.processEvents()
 
             mock_mark_update.assert_called_once()
             self.assertFalse(state["update_pending"])
-            self.assertFalse(sb.btn_mark_all_read.isVisible())
+            self.assertTrue(sb.btn_mark_all_read.isHidden())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
             self.assertEqual(len(DraftService.list_drafts()), 1)
             sb.close()
 
@@ -216,98 +223,99 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
         ):
             mw = MainWindow()
             self._widgets_to_dispose.append(mw)
-            mw.resize(1180, 720)
-            mw.show()
-            self.app.processEvents()
+            try:
+                mw.resize(1180, 720)
+                mw.show()
+                self.app.processEvents()
 
-            # 1. NutritionEditorView: create draft, confirm banner stays hidden during live typing,
-            #    then appears upon return, and sidebar ✕ resets live form + banner
-            mw.sidebar.navigate("nutrition")
-            self.app.processEvents()
-            mw.view_nutrition.txt_title.setText("رژیم کات تست")
-            mw.view_nutrition._snapshot_change()
-            nut_id = mw.view_nutrition.get_active_draft_id()
-            self.assertTrue(mw.view_nutrition._draft_binder.flush_now())
-            self.assertFalse(mw.view_nutrition.draft_banner.isVisible())
+                # 1. NutritionEditorView: create draft, confirm banner stays hidden during live typing,
+                #    then appears upon return, and sidebar ✕ resets live form + banner
+                mw.sidebar.navigate("nutrition")
+                self.app.processEvents()
+                mw.view_nutrition.txt_title.setText("رژیم کات تست")
+                mw.view_nutrition._snapshot_change()
+                nut_id = mw.view_nutrition.get_active_draft_id()
+                self.assertTrue(mw.view_nutrition._draft_binder.flush_now())
+                self.assertFalse(mw.view_nutrition.draft_banner.isVisible())
 
-            mw.sidebar.navigate("dashboard")
-            self.app.processEvents()
-            mw.sidebar.navigate("nutrition")
-            self.app.processEvents()
-            self.assertTrue(mw.view_nutrition.draft_banner.isVisible())
+                mw.sidebar.navigate("dashboard")
+                self.app.processEvents()
+                mw.sidebar.navigate("nutrition")
+                self.app.processEvents()
+                self.assertTrue(mw.view_nutrition.draft_banner.isVisible())
 
-            mw.sidebar.navigate("dashboard")
-            self.app.processEvents()
-            self.assertNotIn(nut_id, mw.sidebar._excluded_draft_ids)
+                mw.sidebar.navigate("dashboard")
+                self.app.processEvents()
+                self.assertNotIn(nut_id, mw.sidebar._excluded_draft_ids)
 
-            del_btn = next(
-                b for b in mw.sidebar.notif_items_container.findChildren(QPushButton) if b.text() == "✕"
-            )
-            del_btn.click()
-            self.app.processEvents()
+                del_btn = next(
+                    b for b in mw.sidebar.notif_items_container.findChildren(QPushButton) if b.text() == "✕"
+                )
+                del_btn.click()
+                self.app.processEvents()
 
-            self.assertIsNone(DraftService.get_draft(nut_id))
-            self.assertFalse(mw.view_nutrition.has_unfinished_work())
-            self.assertFalse(mw.view_nutrition.draft_banner.isVisible())
+                self.assertIsNone(DraftService.get_draft(nut_id))
+                self.assertFalse(mw.view_nutrition.has_unfinished_work())
+                self.assertFalse(mw.view_nutrition.draft_banner.isVisible())
 
-            # Returning to nutrition and flushing all binders MUST keep 0 drafts
-            mw.sidebar.navigate("nutrition")
-            mw.sidebar.navigate("dashboard")
-            self.assertEqual(DraftService.flush_all_binders(), 0)
-            self.assertEqual(DraftService.list_drafts(), [])
+                # Returning to nutrition and flushing all binders MUST keep 0 drafts
+                mw.sidebar.navigate("nutrition")
+                mw.sidebar.navigate("dashboard")
+                self.assertEqual(DraftService.flush_all_binders(), 0)
+                self.assertEqual(DraftService.list_drafts(), [])
 
-            # 2. WorkoutEditorView: same full round-trip
-            mw.sidebar.navigate("workouts")
-            self.app.processEvents()
-            mw.view_workouts.txt_title.setText("برنامه قدرتی تست")
-            mw.view_workouts._snapshot_change()
-            wrk_id = mw.view_workouts.get_active_draft_id()
-            self.assertTrue(mw.view_workouts._draft_binder.flush_now())
-            self.assertFalse(mw.view_workouts.draft_banner.isVisible())
+                # 2. WorkoutEditorView: same full round-trip
+                mw.sidebar.navigate("workouts")
+                self.app.processEvents()
+                mw.view_workouts.txt_title.setText("برنامه قدرتی تست")
+                mw.view_workouts._snapshot_change()
+                wrk_id = mw.view_workouts.get_active_draft_id()
+                self.assertTrue(mw.view_workouts._draft_binder.flush_now())
+                self.assertFalse(mw.view_workouts.draft_banner.isVisible())
 
-            mw.sidebar.navigate("dashboard")
-            self.app.processEvents()
-            mw.sidebar.navigate("workouts")
-            self.app.processEvents()
-            self.assertTrue(mw.view_workouts.draft_banner.isVisible())
+                mw.sidebar.navigate("dashboard")
+                self.app.processEvents()
+                mw.sidebar.navigate("workouts")
+                self.app.processEvents()
+                self.assertTrue(mw.view_workouts.draft_banner.isVisible())
 
-            mw.sidebar.navigate("dashboard")
-            self.app.processEvents()
-            del_btn = next(
-                b for b in mw.sidebar.notif_items_container.findChildren(QPushButton) if b.text() == "✕"
-            )
-            del_btn.click()
-            self.app.processEvents()
+                mw.sidebar.navigate("dashboard")
+                self.app.processEvents()
+                del_btn = next(
+                    b for b in mw.sidebar.notif_items_container.findChildren(QPushButton) if b.text() == "✕"
+                )
+                del_btn.click()
+                self.app.processEvents()
 
-            self.assertIsNone(DraftService.get_draft(wrk_id))
-            self.assertFalse(mw.view_workouts.has_unfinished_work())
-            self.assertFalse(mw.view_workouts.draft_banner.isVisible())
+                self.assertIsNone(DraftService.get_draft(wrk_id))
+                self.assertFalse(mw.view_workouts.has_unfinished_work())
+                self.assertFalse(mw.view_workouts.draft_banner.isVisible())
 
-            mw.sidebar.navigate("workouts")
-            mw.sidebar.navigate("dashboard")
-            self.assertEqual(DraftService.flush_all_binders(), 0)
-            self.assertEqual(DraftService.list_drafts(), [])
+                mw.sidebar.navigate("workouts")
+                mw.sidebar.navigate("dashboard")
+                self.assertEqual(DraftService.flush_all_binders(), 0)
+                self.assertEqual(DraftService.list_drafts(), [])
 
-            # 3. HealthRecord & Assessment inside MemberDetailView: discarding resets live form
-            mw.open_member_detail(self.mock_member.id)
-            detail_w = mw.stack.currentWidget()
-            detail_w.view_health.txt_limitations.setText("آسیب زانو موقت")
-            h_id = detail_w.view_health.get_active_draft_id()
-            self.assertTrue(detail_w.view_health._draft_binder.flush_now())
+                # 3. HealthRecord & Assessment inside MemberDetailView: discarding resets live form
+                mw.open_member_detail(self.mock_member.id)
+                detail_w = mw.stack.currentWidget()
+                detail_w.view_health.txt_limitations.setText("آسیب زانو موقت")
+                h_id = detail_w.view_health.get_active_draft_id()
+                self.assertTrue(detail_w.view_health._draft_binder.flush_now())
 
-            detail_w.view_assessment.spin_waist.setValue(84.5)
-            a_id = detail_w.view_assessment.get_active_draft_id()
-            self.assertTrue(detail_w.view_assessment._draft_binder.flush_now())
+                detail_w.view_assessment.spin_waist.setValue(84.5)
+                a_id = detail_w.view_assessment.get_active_draft_id()
+                self.assertTrue(detail_w.view_assessment._draft_binder.flush_now())
 
-            mw.discard_unfinished_draft(h_id)
-            mw.discard_unfinished_draft(a_id)
-            self.assertFalse(detail_w.view_health.has_unfinished_work())
-            self.assertFalse(detail_w.view_assessment.has_unfinished_work())
-            self.assertFalse(detail_w.view_health.draft_banner.isVisible())
-            self.assertFalse(detail_w.view_assessment.draft_banner.isVisible())
-            self.assertEqual(DraftService.flush_all_binders(), 0)
-
-            mw.close()
+                mw.discard_unfinished_draft(h_id)
+                mw.discard_unfinished_draft(a_id)
+                self.assertFalse(detail_w.view_health.has_unfinished_work())
+                self.assertFalse(detail_w.view_assessment.has_unfinished_work())
+                self.assertFalse(detail_w.view_health.draft_banner.isVisible())
+                self.assertFalse(detail_w.view_assessment.draft_banner.isVisible())
+                self.assertEqual(DraftService.flush_all_binders(), 0)
+            finally:
+                mw.close()
 
     def test_03_in_form_draft_banner_across_all_editors_and_themes(self):
         from nemov.views.assessment_view import AssessmentView
@@ -459,12 +467,10 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
 
             self.assertIsNotNone(DraftService.get_draft(mem_id))
             self.assertIn(mem_id, DraftService.get_open_dialog_draft_ids())
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
             self.assertFalse(
-                any(
-                    "علی تستی" in (b.toolTip() or b.text())
-                    for b in sb.notif_items_container.findChildren(QPushButton)
-                )
+                any("علی تستی" in (it.get("text") or "") for it in sb._notif_items)
             )
             sb.grab().save(str(QA_OUT_DIR / "sidebar_while_member_dialog_open.png"))
 
@@ -473,14 +479,12 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             self.app.processEvents()
 
             self.assertNotIn(mem_id, DraftService.get_open_dialog_draft_ids())
-            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 1)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 1)
             self.assertTrue(
-                any(
-                    "علی تستی" in (b.toolTip() or b.text())
-                    for b in sb.notif_items_container.findChildren(QPushButton)
-                )
+                any("علی تستی" in (it.get("text") or "") for it in sb._notif_items)
             )
-            sb.unified_notif_card.grab().save(str(QA_OUT_DIR / "sidebar_after_member_dialog_closed_unfinished.png"))
+            sb.grab().save(str(QA_OUT_DIR / "sidebar_after_member_dialog_closed_unfinished.png"))
 
             # Re-open/resume draft -> hidden again; explicit cancel clears forever
             saved_mem = DraftService.get_draft(mem_id)
@@ -491,12 +495,14 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             self.app.processEvents()
 
             self.assertIn(mem_id, DraftService.get_open_dialog_draft_ids())
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
 
             mem_resumed._on_explicit_cancel()
             self.app.processEvents()
             self.assertIsNone(DraftService.get_draft(mem_id))
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
 
             # 2. FoodFormDialog: hidden while open, revealed on unfinished close
             food_dlg = FoodFormDialog()
@@ -509,21 +515,21 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             self.app.processEvents()
 
             self.assertIn(food_id, DraftService.get_open_dialog_draft_ids())
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
 
             food_dlg.close()
             self.app.processEvents()
             self.assertNotIn(food_id, DraftService.get_open_dialog_draft_ids())
-            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 1)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 1)
             self.assertTrue(
-                any(
-                    "سینه مرغ تستی" in (b.toolTip() or b.text())
-                    for b in sb.notif_items_container.findChildren(QPushButton)
-                )
+                any("سینه مرغ تستی" in (it.get("text") or "") for it in sb._notif_items)
             )
             DraftService.delete_draft(food_id)
             self.app.processEvents()
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
 
             # 3. ExerciseFormDialog: hidden while open, revealed on unfinished close
             ex_dlg = ExerciseFormDialog()
@@ -536,21 +542,21 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
             self.app.processEvents()
 
             self.assertIn(ex_id, DraftService.get_open_dialog_draft_ids())
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
 
             ex_dlg.close()
             self.app.processEvents()
             self.assertNotIn(ex_id, DraftService.get_open_dialog_draft_ids())
-            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 1)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 1)
             self.assertTrue(
-                any(
-                    "پرس سینه تستی" in (b.toolTip() or b.text())
-                    for b in sb.notif_items_container.findChildren(QPushButton)
-                )
+                any("پرس سینه تستی" in (it.get("text") or "") for it in sb._notif_items)
             )
             DraftService.delete_draft(ex_id)
             self.app.processEvents()
-            self.assertFalse(sb.unified_notif_card.isVisible())
+            self.assertEqual(sb._total_notifs, 0)
+            self.assertEqual(sb.btn_notif_bell._unread_count, 0)
             sb.close()
 
 

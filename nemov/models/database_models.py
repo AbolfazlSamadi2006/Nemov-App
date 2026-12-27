@@ -145,6 +145,7 @@ class HealthRecord(Base):
     has_medication_restriction = Column(Boolean, default=False)
     allergy_details = Column(Text, nullable=True)
     medication_restriction_details = Column(Text, nullable=True)
+    medical_conditions_json = Column(Text, nullable=True)
     other_medical = Column(Text, nullable=True)
 
     knee_injury = Column(Text, nullable=True)

@@ -189,6 +189,8 @@ def check_and_migrate_db():
                 conn.execute(text("ALTER TABLE health_records ADD COLUMN allergy_details TEXT;"))
             if "medication_restriction_details" not in hr_columns:
                 conn.execute(text("ALTER TABLE health_records ADD COLUMN medication_restriction_details TEXT;"))
+            if "medical_conditions_json" not in hr_columns:
+                conn.execute(text("ALTER TABLE health_records ADD COLUMN medical_conditions_json TEXT;"))
             conn.commit()
 
     # Automatically seed initial tuition records from existing members if empty

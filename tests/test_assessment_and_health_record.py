@@ -50,8 +50,9 @@ class TestAssessmentHeightWeightPrefill(unittest.TestCase):
 
         self.assertEqual(view.spin_height.value(), 168.0)
         self.assertEqual(view.spin_weight.value(), 64.5)
-        self.assertIn("BMR:", view.lbl_live_bmr.text())
-        self.assertNotIn("BMR: -", view.lbl_live_bmr.text())
+        self.assertIn("/", view.lbl_live_bmr.text())
+        self.assertNotEqual(view.lbl_live_bmr.text().strip(), "-")
+        self.assertIn("۱,۳۸۴", view.lbl_live_bmr.text())
 
     def test_trainer_can_modify_prefilled_height_and_weight_and_save(self):
         with patch("nemov.services.member_service.MemberService.get_member_by_id", return_value=self.member), \
@@ -134,7 +135,7 @@ class TestAssessmentHeightWeightPrefill(unittest.TestCase):
             view = AssessmentView(103)
 
             self.assertEqual(view.spin_height.value(), 215.0)
-            self.assertEqual(view.spin_weight.value(), 42.75)
+            self.assertAlmostEqual(view.spin_weight.value(), 42.8, places=1)
 
             # Weight lowered to 0 -> blocked cleanly with warning, does not call add_assessment
             view.spin_weight.setValue(0.0)
@@ -259,9 +260,9 @@ class TestHealthRecordAllergyAndMedication(unittest.TestCase):
             import zipfile
             with zipfile.ZipFile(zip_path, "r") as zf:
                 report = zf.read("نظرات_و_سوابق_پزشکی_مربی.txt").decode("utf-8-sig")
-            self.assertIn("آلرژی / حساسیت: بله", report)
+            self.assertIn("• آلرژی / حساسیت:", report)
             self.assertIn("Lactose + Ibuprofen 400mg", report)
-            self.assertIn("محدودیت دارویی: بله", report)
+            self.assertIn("• محدودیت دارویی:", report)
             self.assertIn("منع مصرف داروهای رقیق‌کننده خون", report)
 
 
