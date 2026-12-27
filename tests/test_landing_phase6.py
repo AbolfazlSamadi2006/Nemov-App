@@ -3,6 +3,7 @@
 import importlib
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -56,7 +57,8 @@ class LandingPhase6Test(unittest.TestCase):
 
         for body in (r_root.text, r_land.text):
             self.assertIn('dir="rtl"', body)
-            self.assertIn("۳.۴.۶", body)
+            self.assertIn("۳.۴.۸", body)
+            self.assertIsNone(re.search(r'<img[^>]*\bsrc\s*=\s*["\']\s*["\']', body, re.IGNORECASE))
             # Three tier stars
             self.assertIn("#CD7F32", body)
             self.assertIn("#CBD5E1", body)
@@ -70,9 +72,9 @@ class LandingPhase6Test(unittest.TestCase):
             ):
                 self.assertIn(tok, body)
             # Checkout deep links + period switchers
-            self.assertIn("https://license.nemovapp.ir/checkout?plan=bronze&amp;period=monthly", body)
-            self.assertIn("https://license.nemovapp.ir/checkout?plan=silver&amp;period=monthly", body)
-            self.assertIn("https://license.nemovapp.ir/checkout?plan=gold&amp;period=monthly", body)
+            self.assertIn("/license/checkout?plan=bronze&amp;period=monthly", body)
+            self.assertIn("/license/checkout?plan=silver&amp;period=monthly", body)
+            self.assertIn("/license/checkout?plan=gold&amp;period=monthly", body)
             self.assertIn('data-period="annual"', body)
             self.assertIn("۲ ماه رایگان", body)
             # 6 FAQ items
@@ -98,7 +100,7 @@ class LandingPhase6Test(unittest.TestCase):
             html_body = res.text
             self.assertIn('dir="rtl"', html_body)
             self.assertIn(heading, html_body)
-            self.assertIn("https://license.nemovapp.ir/checkout", html_body)
+            self.assertIn('href="/license"', html_body)
             self.assertNotIn("/admin", html_body)
             self.assertNotIn("/login", html_body)
             self.assertNotIn("حضور و غیاب", html_body)

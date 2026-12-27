@@ -185,12 +185,34 @@ class TestTelegramAdminPricing(unittest.TestCase):
 
     def test_main_get_live_license_plans_fallback_real_db(self):
         """Verifies main._get_live_license_plans() fallback imports & reads real license DB unmocked."""
-        import main as rf_main
+        import importlib
 
-        orig_sf = rf_main._cached_license_session_factory
+        orig_main = sys.modules.get("main")
+        orig_sys_path = list(sys.path)
+        expected_main = (RUNFLARE_DIR / "main.py").resolve()
+        orig_file = (
+            Path(getattr(orig_main, "__file__", "") or "").resolve()
+            if orig_main is not None and getattr(orig_main, "__file__", None)
+            else None
+        )
+        reloaded = False
+        orig_sf = None
+        rf_main = None
         orig_bot_ctx = self.bot._get_license_ctx
-        rf_main._cached_license_session_factory = None
         try:
+            if orig_main is None or orig_file != expected_main:
+                runflare_str = str(RUNFLARE_DIR)
+                if runflare_str in sys.path:
+                    sys.path.remove(runflare_str)
+                sys.path.insert(0, runflare_str)
+                sys.modules.pop("main", None)
+                rf_main = importlib.import_module("main")
+                reloaded = True
+            else:
+                rf_main = orig_main
+
+            orig_sf = rf_main._cached_license_session_factory
+            rf_main._cached_license_session_factory = None
             with patch.object(rf_main.telegram_bot, "_get_license_ctx", side_effect=RuntimeError("no router")), \
                  patch("nemov_license_server.app.config.load_settings", return_value=self.lic_settings):
                 plans = rf_main._get_live_license_plans()
@@ -199,11 +221,18 @@ class TestTelegramAdminPricing(unittest.TestCase):
                 codes = {p["code"] for p in plans}
                 self.assertTrue({"bronze", "silver", "gold"}.issubset(codes))
         finally:
-            if rf_main._cached_license_session_factory is not None:
-                bind = rf_main._cached_license_session_factory.kw.get("bind")
-                if bind is not None:
-                    bind.dispose()
-            rf_main._cached_license_session_factory = orig_sf
+            if rf_main is not None:
+                if rf_main._cached_license_session_factory is not None:
+                    bind = rf_main._cached_license_session_factory.kw.get("bind")
+                    if bind is not None:
+                        bind.dispose()
+                rf_main._cached_license_session_factory = orig_sf
+            if reloaded:
+                if orig_main is not None:
+                    sys.modules["main"] = orig_main
+                else:
+                    sys.modules.pop("main", None)
+            sys.path[:] = orig_sys_path
             self.bot._get_license_ctx = orig_bot_ctx
 
 

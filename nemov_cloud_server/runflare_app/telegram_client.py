@@ -1,4 +1,4 @@
-"""Async Telegram Bot API client with Cloudflare Relay and button-style fallback support."""
+"""Async Telegram Bot API client with HTTP Relay and button-style fallback support."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def strip_button_styles(reply_markup: Any) -> Any:
 
 
 class TelegramClient:
-    """Async httpx client for Telegram Bot API (optionally routed through a Cloudflare Worker relay)."""
+    """Async httpx client for Telegram Bot API (optionally routed through a reverse-proxy HTTP relay)."""
 
     def __init__(
         self,

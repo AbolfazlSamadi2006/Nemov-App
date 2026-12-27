@@ -126,6 +126,23 @@ def render_admin_dashboard_page(
     }}
     .small-btn.danger {{ background: rgba(220,38,38,0.2); border-color: rgba(220,38,38,0.45); color: #fca5a5; }}
     .small-btn.ok {{ background: rgba(34,197,94,0.2); border-color: rgba(34,197,94,0.45); color: #86efac; }}
+    .compare-table td {{ vertical-align: middle; }}
+    .adm-actions {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      white-space: nowrap;
+    }}
+    .adm-actions .small-btn {{
+      min-height: 32px;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }}
+    .adm-block-btn {{ min-width: 84px; }}
   </style>
 </head>
 <body>
@@ -336,20 +353,7 @@ def render_admin_dashboard_page(
       const res = await fetch(ADMIN_PREFIX + '/api/summary');
       if (res.ok) {{
         STATE = await res.json();
-        document.addEventListener('click', (ev) => {{
-      const fillBtn = ev.target.closest('.adm-fill-btn');
-      if (fillBtn) return fillGrant(fillBtn.dataset.phone || '', fillBtn.dataset.name || '');
-      const resetBtn = ev.target.closest('.adm-reset-btn');
-      if (resetBtn) return resetDev(Number(resetBtn.dataset.acc), true, true);
-      const revBtn = ev.target.closest('.adm-revoke-btn');
-      if (revBtn) return revokeSub(Number(revBtn.dataset.acc));
-      const blkBtn = ev.target.closest('.adm-block-btn');
-      if (blkBtn) return toggleBlock(Number(blkBtn.dataset.acc), blkBtn.dataset.block === 'true');
-      const prBtn = ev.target.closest('.adm-price-btn');
-      if (prBtn) return savePrice(prBtn.dataset.plan || '', prBtn.dataset.period || '');
-    }});
-
-    renderAll();
+        renderAll();
       }}
     }}
 
@@ -385,12 +389,12 @@ def render_admin_dashboard_page(
           '<td>' + escHtml(acc.full_name || '—') + '</td>' +
           '<td><strong>' + escHtml(s.plan_title_fa) + '</strong> (' + escHtml(s.state) + ')<div style="font-size:0.78rem;color:#94a3b8;">' + toFaDigits(s.days_remaining) + ' روز باقیمانده</div></td>' +
           '<td>' + toFaDigits(d.active_count) + '/' + toFaDigits(d.max_devices) + ' دستگاه<div style="font-size:0.76rem;color:#94a3b8;">تغییر ماهانه: ' + toFaDigits(d.switches_used_this_month) + '/' + toFaDigits(d.switches_limit_per_month) + '</div></td>' +
-          '<td style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">' +
+          '<td><div class="adm-actions">' +
             '<button type="button" class="small-btn ok adm-fill-btn" data-phone="' + escHtml(acc.phone) + '" data-name="' + escHtml(acc.full_name) + '">شارژ دستی</button>' +
             '<button type="button" class="small-btn adm-reset-btn" data-acc="' + Number(acc.id) + '">ریست دستگاه و سهمیه</button>' +
             '<button type="button" class="small-btn danger adm-revoke-btn" data-acc="' + Number(acc.id) + '">لغو اشتراک</button>' +
             '<button type="button" class="small-btn ' + (acc.is_blocked ? 'ok' : 'danger') + ' adm-block-btn" data-acc="' + Number(acc.id) + '" data-block="' + (!acc.is_blocked) + '">' + (acc.is_blocked ? 'رفع مسدودی' : 'مسدود') + '</button>' +
-          '</td>' +
+          '</div></td>' +
         '</tr>';
       }}).join('') || '<tr><td colspan="5">مربی یافت نشد.</td></tr>';
     }}
