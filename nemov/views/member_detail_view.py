@@ -277,10 +277,10 @@ class ViewNutritionPlanDialog(QDialog):
         layout.setSpacing(14)
 
         nutrition_goals = {
-            "muscle_gain": "عضله‌سازی (Muscle Gain)",
-            "weight_loss": "کاهش وزن و چربی‌سوزی (Weight Loss)",
-            "weight_gain": "افزایش وزن (Weight Gain)",
-            "maintenance": "تثبیت وزن (Maintenance)"
+            "muscle_gain": "عضله‌سازی",
+            "weight_loss": "کاهش وزن",
+            "weight_gain": "افزایش وزن",
+            "maintenance": "تثبیت وزن",
         }
         goal_fa = nutrition_goals.get(self.plan.goal, self.plan.goal or "-")
 
@@ -681,14 +681,14 @@ class MemberDetailView(QWidget):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table_workout.setColumnWidth(0, 50)
+        self.table_workout.setColumnWidth(0, 60)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.table_workout.setColumnWidth(1, 46)
+        self.table_workout.setColumnWidth(1, 54)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table_workout.setColumnWidth(3, 136)
-        self.table_workout.setColumnWidth(4, 86)
-        self.table_workout.setColumnWidth(5, 80)
-        self.table_workout.setColumnWidth(6, 86)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table_workout.setColumnWidth(4, 80)
+        self.table_workout.setColumnWidth(5, 74)
+        self.table_workout.setColumnWidth(6, 104)
         self.table_workout.setColumnWidth(7, self._compute_archive_status_col_width(self.table_workout))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_workout.setColumnWidth(8, 268)
@@ -961,14 +961,14 @@ class MemberDetailView(QWidget):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table_nutrition.setColumnWidth(0, 50)
+        self.table_nutrition.setColumnWidth(0, 60)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.table_nutrition.setColumnWidth(1, 46)
+        self.table_nutrition.setColumnWidth(1, 54)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table_nutrition.setColumnWidth(3, 136)
-        self.table_nutrition.setColumnWidth(4, 86)
+        self.table_nutrition.setColumnWidth(3, 108)
+        self.table_nutrition.setColumnWidth(4, 80)
         self.table_nutrition.setColumnWidth(5, 158)
-        self.table_nutrition.setColumnWidth(6, 86)
+        self.table_nutrition.setColumnWidth(6, 104)
         self.table_nutrition.setColumnWidth(7, self._compute_archive_status_col_width(self.table_nutrition))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_nutrition.setColumnWidth(8, 268)
@@ -1011,10 +1011,10 @@ class MemberDetailView(QWidget):
         self.table_nutrition.setRowCount(len(assignments))
 
         nutrition_goals = {
-            "muscle_gain": "عضله‌سازی (Muscle Gain)",
-            "weight_loss": "کاهش وزن و چربی‌سوزی (Weight Loss)",
-            "weight_gain": "افزایش وزن (Weight Gain)",
-            "maintenance": "تثبیت وزن (Maintenance)"
+            "muscle_gain": "عضله‌سازی",
+            "weight_loss": "کاهش وزن",
+            "weight_gain": "افزایش وزن",
+            "maintenance": "تثبیت وزن",
         }
 
         for row, asgn in enumerate(assignments):

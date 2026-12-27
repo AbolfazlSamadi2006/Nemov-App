@@ -156,7 +156,7 @@ class ArchiveStatusAndFormTabsTest(unittest.TestCase):
                 view.show()
 
                 for tab_idx, tbl, title_min, screenshot_name in (
-                    (2, view.table_workout, 190, "qa_workout_archive_status_col.png"),
+                    (2, view.table_workout, 155, "qa_workout_archive_status_col.png"),
                     (3, view.table_nutrition, 130, "qa_nutrition_archive_status_col.png"),
                 ):
                     view.tabs.setCurrentIndex(tab_idx)
@@ -164,18 +164,43 @@ class ArchiveStatusAndFormTabsTest(unittest.TestCase):
                     self.app.processEvents()
 
                     status_w = tbl.columnWidth(7)
+                    date_w = tbl.columnWidth(6)
                     title_w = tbl.columnWidth(2)
+                    self.assertGreaterEqual(date_w, 104, f"Date column too narrow: {date_w}")
                     self.assertGreaterEqual(status_w, 126)
                     self.assertLessEqual(status_w, 138)
                     self.assertGreaterEqual(title_w, title_min, f"Title column too narrow: {title_w}")
+                    if tab_idx == 2:
+                        goal_w = tbl.columnWidth(3)
+                        self.assertGreaterEqual(goal_w, 155, f"Workout goal column too narrow: {goal_w}")
 
                     fm = QFontMetrics(tbl.font())
+                    date_elided = fm.elidedText("1405/09/15", Qt.TextElideMode.ElideRight, date_w - 16)
+                    self.assertEqual(date_elided, "1405/09/15", f"Date elided ({date_elided!r}) at width={date_w}")
+                    if tab_idx == 3:
+                        goal_col_w = tbl.columnWidth(3)
+                        self.assertEqual(tbl.item(0, 3).text(), "عضله‌سازی")
+                        self.assertEqual(tbl.item(1, 3).text(), "کاهش وزن")
+                        for g_txt in ("عضله‌سازی", "کاهش وزن", "افزایش وزن", "تثبیت وزن"):
+                            self.assertEqual(
+                                fm.elidedText(g_txt, Qt.TextElideMode.ElideRight, goal_col_w - 16),
+                                g_txt,
+                                f"Nutrition goal elided at width={goal_col_w}: {g_txt}",
+                            )
                     for txt in ("🟢 فعال (جاری)", "⚪ بایگانی (سابق)"):
                         elided = fm.elidedText(txt, Qt.TextElideMode.ElideRight, status_w - 22)
                         self.assertEqual(elided, txt, f"Status text elided ({elided!r}) at width={status_w}")
 
                     if ARTIFACT_DIR.exists():
                         tbl.grab().save(str(ARTIFACT_DIR / screenshot_name))
+
+                # On wide desktop viewport, workout goal column stretches to fit full label
+                view.tabs.setCurrentIndex(2)
+                view.resize(1500, 720)
+                QTest.qWait(40)
+                self.app.processEvents()
+                wide_goal_w = view.table_workout.columnWidth(3)
+                self.assertGreaterEqual(wide_goal_w, 220, f"Wide workout goal column too narrow: {wide_goal_w}")
             finally:
                 view.close()
                 view.deleteLater()
