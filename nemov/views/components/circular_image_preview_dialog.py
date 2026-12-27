@@ -2,7 +2,7 @@ import os
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QGraphicsDropShadowEffect
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap, QColor
-from nemov.utils.image_utils import get_circular_pixmap
+from nemov.utils.image_utils import get_circular_pixmap, resolve_image_path
 
 class CircularImagePreviewDialog(QDialog):
     """A beautiful frameless translucent popup dialog displaying a zoomed circular profile picture."""
@@ -30,8 +30,9 @@ class CircularImagePreviewDialog(QDialog):
         self.lbl_image.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         SIZE = 340
-        if self.photo_path and os.path.exists(self.photo_path):
-            pix = QPixmap(self.photo_path)
+        resolved_path = resolve_image_path(self.photo_path)
+        if resolved_path:
+            pix = QPixmap(resolved_path)
             if not pix.isNull():
                 try:
                     from nemov.utils.theme_manager import ThemeManager

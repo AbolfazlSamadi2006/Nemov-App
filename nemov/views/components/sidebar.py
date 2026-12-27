@@ -1231,8 +1231,10 @@ class Sidebar(QFrame):
             self.lbl_dev_email.setText(f"✉️ {email}")
             self.lbl_dev_github.setText(f"🐙 {github}")
 
-            if photo_path and os.path.exists(photo_path):
-                pixmap = QPixmap(photo_path)
+            from nemov.utils.image_utils import resolve_image_path
+            resolved_photo = resolve_image_path(photo_path)
+            pixmap = QPixmap(resolved_photo) if resolved_photo else QPixmap()
+            if resolved_photo and not pixmap.isNull():
                 self.lbl_dev_photo.setPixmap(pixmap.scaled(42, 42, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation))
                 self.lbl_dev_photo.setFixedSize(42, 42)
                 try:

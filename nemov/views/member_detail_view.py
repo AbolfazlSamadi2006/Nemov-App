@@ -411,6 +411,7 @@ class MemberDetailView(QWidget):
         super().__init__(parent)
         self.member_id = member_id
         self._has_avatar_photo = False
+        self._avatar_photo_path = None
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.init_ui()
         self._apply_theme_style()
@@ -432,8 +433,26 @@ class MemberDetailView(QWidget):
 
     def _apply_theme_style(self):
         pal = ThemeManager.get_current_palette()
-        if hasattr(self, "lbl_avatar") and not self._has_avatar_photo:
-            self._render_default_detail_avatar(pal)
+        if hasattr(self, "lbl_avatar"):
+            if self._has_avatar_photo and getattr(self, "_avatar_photo_path", None):
+                from nemov.utils.image_utils import get_cached_circular_avatar
+                resolved_photo, circ_pix = get_cached_circular_avatar(
+                    self._avatar_photo_path,
+                    size=100,
+                    border_color=pal.primary,
+                    border_width=3,
+                )
+                if resolved_photo and circ_pix is not None and not circ_pix.isNull():
+                    self._avatar_photo_path = resolved_photo
+                    self.lbl_avatar.setText("")
+                    self.lbl_avatar.setPixmap(circ_pix)
+                    self.lbl_avatar.setStyleSheet("border: none; background: transparent;")
+                else:
+                    self._has_avatar_photo = False
+                    self._avatar_photo_path = None
+                    self._render_default_detail_avatar(pal)
+            else:
+                self._render_default_detail_avatar(pal)
         for attr in ("lbl_workout_title", "lbl_nutrition_title"):
             lbl = getattr(self, attr, None)
             if lbl is not None:
@@ -586,22 +605,24 @@ class MemberDetailView(QWidget):
             from nemov.utils.image_utils import normalize_gender_key
             self._current_member_gender = normalize_gender_key(getattr(member, "gender", "male"))
 
-            if member.photo_path and os.path.exists(member.photo_path):
-                pixmap = QPixmap(member.photo_path)
-                if not pixmap.isNull():
-                    from nemov.utils.image_utils import get_circular_pixmap
-                    circ_pix = get_circular_pixmap(pixmap, 100)
-                    self._has_avatar_photo = True
-                    self.lbl_avatar.setPixmap(circ_pix)
-                    self.lbl_avatar.setStyleSheet("border: none; background: transparent;")
-                else:
-                    self._has_avatar_photo = False
-                    pal = ThemeManager.get_current_palette()
-                    self._render_default_detail_avatar(pal)
+            from nemov.utils.image_utils import get_cached_circular_avatar
+            theme_pal = ThemeManager.get_current_palette()
+            resolved_photo, circ_pix = get_cached_circular_avatar(
+                member.photo_path,
+                size=100,
+                border_color=theme_pal.primary,
+                border_width=3,
+            )
+            if resolved_photo and circ_pix is not None and not circ_pix.isNull():
+                self._has_avatar_photo = True
+                self._avatar_photo_path = resolved_photo
+                self.lbl_avatar.setText("")
+                self.lbl_avatar.setPixmap(circ_pix)
+                self.lbl_avatar.setStyleSheet("border: none; background: transparent;")
             else:
                 self._has_avatar_photo = False
-                pal = ThemeManager.get_current_palette()
-                self._render_default_detail_avatar(pal)
+                self._avatar_photo_path = None
+                self._render_default_detail_avatar(theme_pal)
 
     def _compute_archive_status_col_width(self, table: QTableWidget) -> int:
         """Computes proportional status column width so longest label fits without ellipsis."""
@@ -660,14 +681,14 @@ class MemberDetailView(QWidget):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table_workout.setColumnWidth(0, 60)
+        self.table_workout.setColumnWidth(0, 50)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.table_workout.setColumnWidth(1, 54)
+        self.table_workout.setColumnWidth(1, 46)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table_workout.setColumnWidth(3, 162)
+        self.table_workout.setColumnWidth(3, 136)
         self.table_workout.setColumnWidth(4, 86)
         self.table_workout.setColumnWidth(5, 80)
-        self.table_workout.setColumnWidth(6, 92)
+        self.table_workout.setColumnWidth(6, 86)
         self.table_workout.setColumnWidth(7, self._compute_archive_status_col_width(self.table_workout))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_workout.setColumnWidth(8, 268)
@@ -940,14 +961,14 @@ class MemberDetailView(QWidget):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.table_nutrition.setColumnWidth(0, 60)
+        self.table_nutrition.setColumnWidth(0, 50)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-        self.table_nutrition.setColumnWidth(1, 54)
+        self.table_nutrition.setColumnWidth(1, 46)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table_nutrition.setColumnWidth(3, 162)
+        self.table_nutrition.setColumnWidth(3, 136)
         self.table_nutrition.setColumnWidth(4, 86)
         self.table_nutrition.setColumnWidth(5, 158)
-        self.table_nutrition.setColumnWidth(6, 92)
+        self.table_nutrition.setColumnWidth(6, 86)
         self.table_nutrition.setColumnWidth(7, self._compute_archive_status_col_width(self.table_nutrition))
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.Fixed)
         self.table_nutrition.setColumnWidth(8, 268)
