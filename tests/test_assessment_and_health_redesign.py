@@ -899,6 +899,107 @@ class TestAssessmentHealthFlowAndVisualQA(unittest.TestCase):
             if os.path.exists(db_path):
                 os.unlink(db_path)
 
+    def test_11_health_risk_bar_model2_uniform_buttons_and_inline_pills_qa(self):
+        from types import SimpleNamespace
+        from PyQt6.QtCore import QPoint
+        from nemov.utils.theme_manager import ThemeManager
+        from nemov.views.health_record_view import HealthRecordView
+
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        engine = create_engine(f"sqlite:///{db_path}")
+        Base.metadata.create_all(engine)
+        SessionLocal = sessionmaker(bind=engine)
+        orig_theme = ThemeManager.get_current_palette().key
+
+        try:
+            with SessionLocal() as s:
+                m = Member(
+                    full_name="ابوالفضل صمدی",
+                    gender="male",
+                    phone="09120000009",
+                    birth_date_shamsi="1378/01/01",
+                    membership_start_shamsi="1405/01/01",
+                    membership_expire_shamsi="1405/12/29",
+                    status="active",
+                )
+                s.add(m)
+                s.commit()
+                mid = m.id
+
+            with patch("nemov.services.member_service.get_session", return_value=SessionLocal()), \
+                 patch("nemov.views.health_record_view.MemberService.get_member_by_id", return_value=SimpleNamespace(id=mid, full_name="ابوالفضل صمدی")), \
+                 patch("nemov.views.health_record_view.MemberService.get_health_record", return_value=None):
+                ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
+                view = HealthRecordView(mid)
+                view.resize(1100, 560)
+                view.show()
+                self.app.processEvents()
+
+                # Trigger 5 medical alerts & dirty state so Save/Reset buttons are enabled
+                for chip in (view.chk_hypertension, view.chk_diabetes, view.chk_heart, view.chk_allergy, view.chk_medication):
+                    chip.setChecked(True)
+                self.app.processEvents()
+
+                self.assertEqual(view.btn_reset.height(), 36)
+                self.assertEqual(view.btn_save.height(), 36)
+                self.assertEqual(view.lbl_med_alerts_badge.height(), 24)
+                self.assertEqual(view.lbl_joint_alerts_badge.height(), 24)
+                self.assertTrue(view.lbl_risk_subtitle.isVisible())
+                self.assertIn("۵ هشدار پزشکی", view.lbl_med_alerts_badge.text())
+                self.assertIn("۰ آسیب مفصلی", view.lbl_joint_alerts_badge.text())
+
+                # Verify zero clipping inside risk_bar
+                rb_rect = view.risk_bar.rect()
+                for w in (
+                    view.lbl_risk_title,
+                    view.lbl_risk_subtitle,
+                    view.lbl_med_alerts_badge,
+                    view.lbl_joint_alerts_badge,
+                    view.btn_reset,
+                    view.btn_save,
+                ):
+                    tl = w.mapTo(view.risk_bar, QPoint(0, 0))
+                    br = w.mapTo(view.risk_bar, QPoint(w.width(), w.height()))
+                    self.assertTrue(
+                        rb_rect.contains(tl.x(), tl.y()) and tl.x() >= 0 and br.x() <= rb_rect.width() and br.y() <= rb_rect.height(),
+                        f"Widget {w} clipped inside risk_bar {rb_rect}: {tl} -> {br}",
+                    )
+
+                # Verify RTL row layout: title (right) > med badge > joint badge > reset > save (left)
+                title_x = view.lbl_risk_title.mapTo(view.risk_bar, QPoint(0, 0)).x()
+                med_x = view.lbl_med_alerts_badge.mapTo(view.risk_bar, QPoint(0, 0)).x()
+                joint_x = view.lbl_joint_alerts_badge.mapTo(view.risk_bar, QPoint(0, 0)).x()
+                reset_x = view.btn_reset.mapTo(view.risk_bar, QPoint(0, 0)).x()
+                save_x = view.btn_save.mapTo(view.risk_bar, QPoint(0, 0)).x()
+                self.assertGreater(title_x, med_x)
+                self.assertGreater(med_x, joint_x)
+                self.assertGreater(joint_x, reset_x)
+                self.assertGreater(reset_x, save_x)
+
+                # Same vertical row for title and both pills
+                title_cy = view.lbl_risk_title.mapTo(view.risk_bar, view.lbl_risk_title.rect().center()).y()
+                med_cy = view.lbl_med_alerts_badge.mapTo(view.risk_bar, view.lbl_med_alerts_badge.rect().center()).y()
+                joint_cy = view.lbl_joint_alerts_badge.mapTo(view.risk_bar, view.lbl_joint_alerts_badge.rect().center()).y()
+                self.assertLessEqual(abs(title_cy - med_cy), 4)
+                self.assertLessEqual(abs(title_cy - joint_cy), 4)
+
+                # Save Dark & Light Visual QA renders of risk_bar
+                ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+                view.risk_bar.grab().save(str(ARTIFACT_DIR / "qa_health_risk_bar_model2_dark.png"))
+                ThemeManager.apply_theme("olympic_white", self.app, animate=False)
+                self.app.processEvents()
+                view.risk_bar.grab().save(str(ARTIFACT_DIR / "qa_health_risk_bar_model2_light.png"))
+
+                view.close()
+                view.deleteLater()
+                self.app.processEvents()
+        finally:
+            ThemeManager.apply_theme(orig_theme, self.app, animate=False)
+            engine.dispose()
+            if os.path.exists(db_path):
+                os.unlink(db_path)
+
 
 if __name__ == "__main__":
     unittest.main()

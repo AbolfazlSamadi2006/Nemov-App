@@ -677,43 +677,52 @@ class HealthRecordView(QWidget):
         self.lbl_risk_icon.setFixedSize(26, 26)
         self.lbl_risk_icon.setStyleSheet("background: transparent; border: none;")
 
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         header_name = f" – {self._member_name}" if self._member_name else ""
         self.lbl_risk_title = QLabel(f"پرونده سلامت و آسیب‌دیدگی{header_name}")
         self.lbl_risk_subtitle = QLabel("قبل از طراحی برنامه تمرینی یا تغذیه، موارد هشداردار پایین را بررسی کنید.")
-        title_col.addWidget(self.lbl_risk_title)
-        title_col.addWidget(self.lbl_risk_subtitle)
 
         self.lbl_med_alerts_badge = QLabel("۰ هشدار پزشکی")
         self.lbl_med_alerts_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_med_alerts_badge.setMinimumHeight(34)
+        self.lbl_med_alerts_badge.setFixedHeight(24)
 
         self.lbl_joint_alerts_badge = QLabel("۰ آسیب مفصلی")
         self.lbl_joint_alerts_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_joint_alerts_badge.setMinimumHeight(34)
+        self.lbl_joint_alerts_badge.setFixedHeight(24)
+
+        title_row.addWidget(self.lbl_risk_title)
+        title_row.addWidget(self.lbl_med_alerts_badge)
+        title_row.addWidget(self.lbl_joint_alerts_badge)
+        title_row.addStretch()
+
+        title_col.addLayout(title_row)
+        title_col.addWidget(self.lbl_risk_subtitle)
 
         self.btn_reset = QPushButton("بازنشانی")
         self.btn_reset.setObjectName("secondary_button")
         self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_reset.setMinimumHeight(38)
+        self.btn_reset.setFixedHeight(36)
+        self.btn_reset.setMinimumWidth(90)
         self.btn_reset.setEnabled(False)
         self.btn_reset.clicked.connect(self.revert_changes)
 
         self.btn_save = QPushButton("ذخیره پرونده سلامت")
         self.btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_save.setMinimumHeight(34)
+        self.btn_save.setFixedHeight(36)
         self.btn_save.setMinimumWidth(155)
         self.btn_save.setIconSize(QSize(16, 16))
         self.btn_save.setEnabled(False)
         self.btn_save.clicked.connect(self.save_data)
 
-        risk_lay.addWidget(self.lbl_risk_icon)
+        risk_lay.addWidget(self.lbl_risk_icon, 0, Qt.AlignmentFlag.AlignVCenter)
         risk_lay.addLayout(title_col, 1)
-        risk_lay.addWidget(self.lbl_med_alerts_badge)
-        risk_lay.addWidget(self.lbl_joint_alerts_badge)
-        risk_lay.addWidget(self.btn_reset)
-        risk_lay.addWidget(self.btn_save)
+        risk_lay.addWidget(self.btn_reset, 0, Qt.AlignmentFlag.AlignVCenter)
+        risk_lay.addWidget(self.btn_save, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.risk_bar)
 
         # --------------------------------------------------------------
@@ -1071,7 +1080,7 @@ class HealthRecordView(QWidget):
         self.btn_save.setStyleSheet(
             f"QPushButton {{ "
             f"background-color: #10B981; color: #FFFFFF; font-weight: bold; font-size: 13px; "
-            f"border: 1px solid #059669; border-radius: 9px; padding: 6px 16px; "
+            f"border: 1px solid #059669; border-radius: 9px; padding: 0px 16px; "
             f"}} "
             f"QPushButton:hover {{ background-color: #059669; }} "
             f"QPushButton:disabled {{ background-color: {pal.bg_surface}; color: {pal.text_secondary}; border: 1px solid {pal.border}; }}"
@@ -1133,7 +1142,7 @@ class HealthRecordView(QWidget):
 
         self.btn_reset.setStyleSheet(
             f"QPushButton {{ background-color: {pal.bg_surface}; color: {pal.text_primary}; "
-            f"border: 1px solid {pal.border}; border-radius: 9px; padding: 6px 14px; font-size: 12px; font-weight: bold; }} "
+            f"border: 1px solid {pal.border}; border-radius: 9px; padding: 0px 14px; font-size: 12px; font-weight: bold; }} "
             f"QPushButton:hover {{ border: 1px solid {pal.text_secondary}; }} "
             f"QPushButton:disabled {{ background-color: {pal.bg_surface}; color: {pal.text_secondary}; border: 1px solid {pal.border}; }}"
         )
@@ -1254,7 +1263,7 @@ class HealthRecordView(QWidget):
             mb_bg, mb_fg, mb_bd = ("rgba(16, 185, 129, 0.14)", "#6EE7B7", "#10B981") if is_dark else ("#D1FAE5", "#047857", "#10B981")
         self.lbl_med_alerts_badge.setStyleSheet(
             f"background-color: {mb_bg}; color: {mb_fg}; border: 1px solid {mb_bd}; "
-            f"border-radius: 8px; padding: 4px 12px; font-size: 12px; font-weight: bold;"
+            f"border-radius: 12px; padding: 0px 10px; font-size: 11px; font-weight: bold;"
         )
 
         # Joint injuries badge
@@ -1265,7 +1274,7 @@ class HealthRecordView(QWidget):
             jb_bg, jb_fg, jb_bd = ("rgba(16, 185, 129, 0.14)", "#6EE7B7", "#10B981") if is_dark else ("#D1FAE5", "#047857", "#10B981")
         self.lbl_joint_alerts_badge.setStyleSheet(
             f"background-color: {jb_bg}; color: {jb_fg}; border: 1px solid {jb_bd}; "
-            f"border-radius: 8px; padding: 4px 12px; font-size: 12px; font-weight: bold;"
+            f"border-radius: 12px; padding: 0px 10px; font-size: 11px; font-weight: bold;"
         )
 
         # Update each joint card, circular thumbnail ring, and status badge
