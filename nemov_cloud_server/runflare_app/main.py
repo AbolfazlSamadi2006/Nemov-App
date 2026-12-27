@@ -599,9 +599,40 @@ def enamad_verification_file():
 # ------------------------------------------------------------------
 # Authentication & Landing / Dashboard Pages
 # ------------------------------------------------------------------
+_cached_license_session_factory = None
+
+
+def _get_live_license_plans() -> list[dict] | None:
+    """Fetches active subscription plans from nemov_license_server DB using a cached sessionmaker."""
+    global _cached_license_session_factory
+    try:
+        _ensure_license_package_on_path()
+        from nemov_license_server.app import service as lic_service
+
+        if _cached_license_session_factory is None:
+            try:
+                ctx = telegram_bot._get_license_ctx()
+                _cached_license_session_factory = ctx.get("session_factory") if isinstance(ctx, dict) else None
+            except Exception:
+                _cached_license_session_factory = None
+        if _cached_license_session_factory is None:
+            from nemov_license_server.app.config import load_settings
+            from nemov_license_server.app.database import build_engine, create_session_factory, init_db
+
+            settings = load_settings()
+            engine = build_engine(settings.database_url)
+            init_db(engine)
+            _cached_license_session_factory = create_session_factory(engine)
+
+        with _cached_license_session_factory() as sess:
+            return lic_service.get_plans_catalog(sess)
+    except Exception:
+        return None
+
+
 @app.get("/landing", response_class=HTMLResponse)
 def landing_page():
-    return HTMLResponse(content=render_landing_page())
+    return HTMLResponse(content=render_landing_page(live_plans=_get_live_license_plans()))
 
 
 @app.get("/about", response_class=HTMLResponse)
@@ -724,7 +755,7 @@ def _render_dashboard_response(request: Request) -> HTMLResponse:
 def root(request: Request):
     host = (request.url.hostname or "").lower()
     if not is_admin_subdomain(host) and not request.query_params.get("tab"):
-        return HTMLResponse(content=render_landing_page())
+        return HTMLResponse(content=render_landing_page(live_plans=_get_live_license_plans()))
     if not is_authenticated(request):
         return HTMLResponse(content=render_login_page())
     return _render_dashboard_response(request)

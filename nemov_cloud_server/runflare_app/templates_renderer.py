@@ -1088,9 +1088,106 @@ def _render_enamad_seal_html() -> str:
     )
 
 
-def render_landing_page() -> str:
-    """Renders nemovapp.ir main landing page with dynamic lazy eNAMAD slot injection."""
-    return LANDING_HTML.replace("<!-- ENAMAD_SEAL_SLOT -->", _render_enamad_seal_html())
+def _build_live_plan_map(live_plans: list[dict] | None) -> tuple[dict, list[int]]:
+    """Builds compact `{tier: {period: {price, days, disc, badge, max_devices}}}` map and positive prices list."""
+    valid_tiers = ("bronze", "silver", "gold")
+    valid_periods = ("monthly", "quarterly", "semiannual", "annual")
+    plan_map: dict[str, dict[str, dict]] = {}
+    all_prices: list[int] = []
+    if not isinstance(live_plans, list):
+        return plan_map, all_prices
+
+    for plan in live_plans:
+        if not isinstance(plan, dict):
+            continue
+        code = str(plan.get("code") or "").strip().lower()
+        if code not in valid_tiers:
+            continue
+        max_dev = plan.get("max_devices")
+        tier_map: dict[str, dict] = {}
+        for pr in plan.get("prices") or []:
+            if not isinstance(pr, dict):
+                continue
+            pcode = str(pr.get("period_code") or "").strip().lower()
+            if pcode not in valid_periods:
+                continue
+            try:
+                price_val = int(pr.get("price_toman") or 0)
+                days_val = int(pr.get("duration_days") or 30)
+                disc_val = int(pr.get("discount_percent") or 0)
+            except (TypeError, ValueError):
+                continue
+            if price_val <= 0:
+                continue
+            entry = {
+                "price": price_val,
+                "days": max(1, days_val),
+                "disc": max(0, disc_val),
+                "badge": str(pr.get("badge_text") or ""),
+            }
+            if max_dev is not None:
+                try:
+                    entry["max_devices"] = int(max_dev)
+                except (TypeError, ValueError):
+                    pass
+            tier_map[pcode] = entry
+            all_prices.append(price_val)
+        if tier_map:
+            plan_map[code] = tier_map
+    return plan_map, all_prices
+
+
+def _safe_inline_json(obj) -> str:
+    """Serializes JSON safely for embedding inside HTML <script> tags."""
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def render_landing_page(live_plans: list[dict] | None = None) -> str:
+    """Renders nemovapp.ir main landing page with dynamic lazy eNAMAD and live license pricing."""
+    html_out = LANDING_HTML.replace("<!-- ENAMAD_SEAL_SLOT -->", _render_enamad_seal_html())
+    plan_map, all_prices = _build_live_plan_map(live_plans)
+
+    if plan_map and all_prices:
+        # 1. SSR monthly prices (zero flicker on first paint)
+        for tier in ("bronze", "silver", "gold"):
+            monthly = (plan_map.get(tier) or {}).get("monthly")
+            if monthly and monthly.get("price", 0) > 0:
+                fa_price = to_fa_num(int(monthly["price"]))
+                html_out = re.sub(
+                    rf'(<span[^>]*id="lp-price-{tier}"[^>]*>)([^<]*)(</span>)',
+                    lambda m, fp=fa_price: f"{m.group(1)}{fp}{m.group(3)}",
+                    html_out,
+                    count=1,
+                )
+
+        # 2. JSON-LD lowPrice / highPrice in Rials
+        low_rial = str(min(all_prices) * 10)
+        high_rial = str(max(all_prices) * 10)
+        html_out = re.sub(
+            r'("lowPrice"\s*:\s*")([^"]*)(")',
+            lambda m: f"{m.group(1)}{low_rial}{m.group(3)}",
+            html_out,
+            count=1,
+        )
+        html_out = re.sub(
+            r'("highPrice"\s*:\s*")([^"]*)(")',
+            lambda m: f"{m.group(1)}{high_rial}{m.group(3)}",
+            html_out,
+            count=1,
+        )
+
+        # 3. Hydrate client JS PLAN_DATA cleanly
+        inject_js = f"window.__NEMOV_LIVE_PLANS__ = {_safe_inline_json(plan_map)};"
+        html_out = html_out.replace("/* LIVE_PLAN_DATA_SLOT */", inject_js, 1)
+    else:
+        html_out = html_out.replace("/* LIVE_PLAN_DATA_SLOT */", "", 1)
+
+    return html_out
 
 
 def render_legal_page(page_key: str) -> str:

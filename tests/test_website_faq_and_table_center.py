@@ -21,7 +21,7 @@ class TestWebsiteFaqAndTableCenter(unittest.TestCase):
     def test_02_web_renderer_links_cache_busted_store_css(self):
         renderer_path = PROJECT_ROOT / "nemov_license_server" / "app" / "web_renderer.py"
         src = renderer_path.read_text(encoding="utf-8")
-        self.assertIn('/static/store.css?v=20261210', src)
+        self.assertIn('/static/store.css?v=20261226-nav-cta-hover', src)
 
     def test_03_landing_html_faq_open_starts_from_zero_with_forced_reflow(self):
         landing_path = PROJECT_ROOT / "nemov_cloud_server" / "runflare_app" / "templates" / "landing.html"
