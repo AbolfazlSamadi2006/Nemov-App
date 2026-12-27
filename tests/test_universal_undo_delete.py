@@ -597,6 +597,134 @@ class TestUniversalUndoDelete(unittest.TestCase):
                 m_wdel.assert_not_called()
             tmv.close()
 
+    # ------------------------------------------------------------------
+    # 9. Model 3-B: UndoDeleteBanner vector ring + smooth orange->red bottom bar
+    # ------------------------------------------------------------------
+    def test_09_undo_banner_model3b_vector_ring_and_smooth_progress_visual_qa(self):
+        from pathlib import Path
+        from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPixmap
+        from nemov.utils.theme_manager import ThemeManager
+        from nemov.views.components.undo_delete_banner import (
+            UndoDeleteBanner,
+            _interpolate_countdown_color,
+        )
+
+        # Ensure Vazirmatn font is registered for crisp offscreen Visual QA
+        for fn in ("Vazirmatn-Regular.ttf", "Vazirmatn-Bold.ttf"):
+            fp = Path("resources") / "fonts" / fn
+            if fp.exists():
+                QFontDatabase.addApplicationFont(str(fp))
+        self.app.setFont(QFont("Vazirmatn", 11))
+
+        # 1) Color interpolation checks (Dark & Light)
+        d_start = _interpolate_countdown_color(1.0, True)
+        d_mid = _interpolate_countdown_color(0.5, True)
+        d_end = _interpolate_countdown_color(0.0, True)
+        self.assertEqual((d_start.red(), d_start.green(), d_start.blue()), (255, 167, 38))
+        self.assertEqual((d_end.red(), d_end.green(), d_end.blue()), (239, 68, 68))
+        self.assertGreater(d_start.green(), d_mid.green())
+        self.assertGreater(d_mid.green(), d_end.green())
+
+        l_start = _interpolate_countdown_color(1.0, False)
+        l_mid = _interpolate_countdown_color(0.5, False)
+        l_end = _interpolate_countdown_color(0.0, False)
+        self.assertEqual((l_start.red(), l_start.green(), l_start.blue()), (217, 119, 6))
+        self.assertEqual((l_end.red(), l_end.green(), l_end.blue()), (220, 38, 38))
+        self.assertGreater(l_start.green(), l_mid.green())
+        self.assertGreater(l_mid.green(), l_end.green())
+
+        # Clamp safety
+        self.assertEqual(_interpolate_countdown_color(2.5, True).name(), d_start.name())
+        self.assertEqual(_interpolate_countdown_color(-1.0, False).name(), l_end.name())
+
+        prev_theme = ThemeManager.get_current_theme_key()
+        qa_dir = Path(r"C:\Users\user\.gemini\antigravity\brain\38286b00-c4a5-4e2e-b521-f8e3e469d089")
+        qa_dir.mkdir(parents=True, exist_ok=True)
+        banner = UndoDeleteBanner()
+        try:
+            banner.resize(700, 52)
+            banner.start_countdown(2, [1, 2], lambda _: None, lambda _: None, item_label="ارزیابی")
+            self._pump()
+
+            # 2) Geometry & RTL order: lbl_message (right) -> ring_widget -> lbl_countdown (left)
+            self.assertTrue(banner.rect().contains(banner.ring_widget.geometry()))
+            self.assertEqual(banner.ring_widget.width(), 24)
+            self.assertEqual(banner.ring_widget.height(), 24)
+            self.assertGreater(banner.lbl_message.geometry().x(), banner.ring_widget.geometry().x())
+            self.assertGreater(banner.ring_widget.geometry().x(), banner.lbl_countdown.geometry().x())
+            self.assertNotIn("⏱", banner.lbl_countdown.text())
+            self.assertIn("۵ ثانیه", banner.lbl_countdown.text())
+
+            # 3) _on_tick advances progress and shifts color toward red
+            initial_progress = banner._progress
+            initial_green = banner._accent_color.green()
+            banner._on_tick()
+            self.assertEqual(banner.remaining_seconds, 4)
+            self.assertIn("۴ ثانیه", banner.lbl_countdown.text())
+            self.assertLess(banner._progress, initial_progress)
+            self.assertLess(banner._accent_color.green(), initial_green)
+
+            # 4) trigger_undo() and commit_now() stop BOTH timers
+            self.assertTrue(banner.timer.isActive())
+            self.assertTrue(banner._anim_timer.isActive())
+            banner.trigger_undo()
+            self.assertFalse(banner.timer.isActive())
+            self.assertFalse(banner._anim_timer.isActive())
+
+            banner.start_countdown(1, [99], lambda _: None, lambda _: None, item_label="مورد")
+            self.assertTrue(banner.timer.isActive())
+            self.assertTrue(banner._anim_timer.isActive())
+            banner.commit_now()
+            self.assertFalse(banner.timer.isActive())
+            self.assertFalse(banner._anim_timer.isActive())
+
+            # 5) Visual QA composite PNGs (Dark & Light, 3 states: 5s/100%, 3s/50%, 1s/15%)
+            states = [
+                (5, 1.00, "۵"),
+                (3, 0.50, "۳"),
+                (1, 0.15, "۱"),
+            ]
+            for theme_key, fname in (
+                ("crimson_fury", "undo_banner_model3b_qa_dark.png"),
+                ("olympic_white", "undo_banner_model3b_qa_light.png"),
+            ):
+                ThemeManager.apply_theme(theme_key, self.app, animate=False)
+                pms = []
+                for sec, prog, fa_sec in states:
+                    banner.start_countdown(1, [1], lambda _: None, lambda _: None, item_label="ارزیابی")
+                    banner.timer.stop()
+                    banner._anim_timer.stop()
+                    banner.remaining_seconds = sec
+                    banner._progress = prog
+                    banner.lbl_countdown.setText(f"فرصت بازگردانی: {fa_sec} ثانیه")
+                    banner._refresh_visual_progress()
+                    banner.show()
+                    self._pump()
+                    pms.append(banner.grab())
+                pal = ThemeManager.get_current_palette()
+                gap = 14
+                pad = 18
+                canvas_w = max(pm.width() for pm in pms) + pad * 2
+                canvas_h = sum(pm.height() for pm in pms) + gap * (len(pms) - 1) + pad * 2
+                canvas = QPixmap(canvas_w, canvas_h)
+                canvas.fill(QColor(pal.bg_base))
+                painter = QPainter(canvas)
+                y = pad
+                for pm in pms:
+                    painter.drawPixmap(pad, y, pm)
+                    y += pm.height() + gap
+                painter.end()
+                out_path = qa_dir / fname
+                canvas.save(str(out_path))
+                self.assertTrue(out_path.exists() and out_path.stat().st_size > 4_000)
+        finally:
+            banner.timer.stop()
+            banner._anim_timer.stop()
+            banner.close()
+            banner.deleteLater()
+            ThemeManager.apply_theme(prev_theme, self.app, animate=False)
+            self._pump()
+
 
 if __name__ == "__main__":
     unittest.main()
