@@ -41,3 +41,7 @@
     - Always match `setIconSize(QSize(N, N))` 1:1 with `@2x` DPR `QPainter` icon generation size `N` to prevent upscaling blur.
     - Proactively check and fix RTL/BiDi consistency on all Persian labels, buttons, and `QTextEdit`/`QLineEdit` placeholders (avoid mixed Latin tokens or trailing `...` that visually flip in Qt6 RTL), and re-run tests + Visual QA after every fix.
 
+11. **Mandatory Existing-Test Synchronization (همگام‌سازی اجباری تست‌های موجود پس از هر تغییر)**:
+    - Whenever modifying, redesigning, or adding any UI component, widget, dialog, or logic, ALWAYS search `tests/` for existing assertions referencing the modified symbols, widgets, object names, or styles and update any outdated test assertions in the same change.
+    - Run all affected existing test suites (not only newly added tests) before finishing so subsequent test runs never produce false-positive failures caused by stale assertions.
+

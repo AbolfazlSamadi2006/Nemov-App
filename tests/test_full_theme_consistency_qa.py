@@ -106,7 +106,8 @@ class TestFullThemeConsistencyQA(unittest.TestCase):
             crd.close()
 
             reg = TrainerRegisterDialog()
-            self.assertIsNotNone(reg.findChild(QWidget, "reg_scroll_host"))
+            self.assertIsNotNone(reg.findChild(QWidget, "regHeroCard"))
+            self.assertEqual(reg.stack.count(), 2)
             reg.txt_first_name.setText("علی")
             reg.txt_last_name.setText("رضایی")
             reg.txt_phone.setText("09123456789")
@@ -396,7 +397,9 @@ class TestFullThemeConsistencyQA(unittest.TestCase):
              patch("nemov.views.member_detail_view.WorkoutService.get_member_assignments", return_value=[]), \
              patch("nemov.views.member_detail_view.NutritionService.get_member_assignments", return_value=[]):
             mdv = MemberDetailView(member_id=1)
-            self.assertIn(pal.bg_surface, mdv.lbl_avatar.styleSheet())
+            self.assertIn("background: transparent", mdv.lbl_avatar.styleSheet())
+            self.assertIsNotNone(mdv.lbl_avatar.pixmap())
+            self.assertFalse(mdv.lbl_avatar.pixmap().isNull())
             self.assertIn(pal.text_primary, mdv.lbl_workout_title.styleSheet())
             self.assertIn(pal.bg_card, mdv.lbl_no_workout.styleSheet())
             self.assertIn(pal.btn_sec_bg, mdv.btn_bulk_delete_workout.styleSheet())
