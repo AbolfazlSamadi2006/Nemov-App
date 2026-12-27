@@ -156,8 +156,10 @@ def sync_data_directories():
                         except Exception:
                             pass
 
-# Execute initial sync
-sync_data_directories()
+# Execute initial sync (skipped when running against an isolated test database)
+_TEST_DB_OVERRIDE = os.environ.get("NEMOV_TEST_DB_PATH", "").strip()
+if not _TEST_DB_OVERRIDE:
+    sync_data_directories()
 
 # Sub-directories for uploads and data
 UPLOADS_DIR = DATA_DIR / "uploads"
@@ -170,8 +172,12 @@ BACKUPS_DIR = DATA_DIR / "backups"
 for folder in [UPLOADS_DIR, PROFILE_PHOTOS_DIR, PROGRESS_PHOTOS_DIR, EXERCISE_MEDIA_DIR, PDF_EXPORTS_DIR, BACKUPS_DIR, BRANDING_DIR]:
     folder.mkdir(parents=True, exist_ok=True)
 
-# Database URI
-DB_PATH = DATA_DIR / "nemov.db"
+# Database URI (honors NEMOV_TEST_DB_PATH so tests never mutate production data/nemov.db)
+if _TEST_DB_OVERRIDE:
+    DB_PATH = Path(_TEST_DB_OVERRIDE).resolve()
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+else:
+    DB_PATH = DATA_DIR / "nemov.db"
 DATABASE_URI = f"sqlite:///{DB_PATH}"
 
 

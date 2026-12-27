@@ -45,3 +45,8 @@
     - Whenever modifying, redesigning, or adding any UI component, widget, dialog, or logic, ALWAYS search `tests/` for existing assertions referencing the modified symbols, widgets, object names, or styles and update any outdated test assertions in the same change.
     - Run all affected existing test suites (not only newly added tests) before finishing so subsequent test runs never produce false-positive failures caused by stale assertions.
 
+12. **Mandatory Test Database & Draft Isolation (جداسازی اجباری دیتابیس و پیش‌نویس‌های تست از داده‌های واقعی)**:
+    - Never run unit, integration, or QA tests against the production SQLite database (`data/nemov.db`, `%APPDATA%\Nemov\data\nemov.db`) or the real `data/drafts/` folder.
+    - Always run tests on an isolated temporary SQLite database (`NEMOV_TEST_DB_PATH`) and isolated temporary drafts directory (`NEMOV_TEST_ISOLATE_DRAFTS=1`), and delete all temporary test artifacts on teardown.
+    - Always verify after running tests that `data/nemov.db` (size/hash/mtime) and `data/drafts/` remain 100% untouched.
+

@@ -232,10 +232,29 @@ class TestHealthRecordViewModel1(unittest.TestCase):
                 view.show()
                 self._pump_ms(60)
 
-                # 12 catalog chips, 0 drawers initially
+                # Rule 12 isolation guardrail: active DB_PATH must reside inside temp dir
+                temp_root = Path(tempfile.gettempdir()).resolve()
+                active_db = Path(config.DB_PATH).resolve()
+                self.assertTrue(
+                    active_db.is_relative_to(temp_root),
+                    f"Rule 12 violation: config.DB_PATH={active_db} is outside {temp_root}",
+                )
+
+                # 12 catalog chips, 0 drawers initially; all titles & sub-labels visually right-aligned
                 self.assertEqual(len(view._condition_chips), 12)
                 self.assertEqual(len(view._drawers), 0)
                 self.assertFalse(view.medical_drawers_widget.isVisible())
+                for cid, chip in view._condition_chips.items():
+                    self.assertTrue(
+                        bool(chip.lbl_title.alignment() & Qt.AlignmentFlag.AlignRight)
+                        and bool(chip.lbl_title.alignment() & Qt.AlignmentFlag.AlignAbsolute),
+                        f"{cid}.lbl_title missing AlignRight | AlignAbsolute: {chip.lbl_title.alignment()}",
+                    )
+                    self.assertTrue(
+                        bool(chip.lbl_sub.alignment() & Qt.AlignmentFlag.AlignRight)
+                        and bool(chip.lbl_sub.alignment() & Qt.AlignmentFlag.AlignAbsolute),
+                        f"{cid}.lbl_sub missing AlignRight | AlignAbsolute: {chip.lbl_sub.alignment()}",
+                    )
 
                 # Activate BP (Segmented single-select)
                 view._condition_chips["bp"].click()
