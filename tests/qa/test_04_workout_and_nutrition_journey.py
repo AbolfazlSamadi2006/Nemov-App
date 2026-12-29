@@ -24,15 +24,24 @@ def test_workout_editor_full_journey(qtbot, main_window, isolated_nemov_env):
 
     # Add exercise row and select seeded exercise
     _txt_day, tbl = we.day_tables[0]
+    _txt_day.setText("روز اول تمرین")
     exercises_list = WorkoutService.get_all_exercises()
     assert len(exercises_list) >= 1
     we.add_exercise_row(tbl, exercises_list)
     assert tbl.rowCount() == 1
     combo_ex = tbl.cellWidget(0, 0)
-    idx_ex = combo_ex.findData(exercises_list[0].id)
-    assert idx_ex >= 0
+    idx_ex = next(
+        (i for i, e in enumerate(we._exercises_cache) if e["id"] == exercises_list[0].id),
+        0,
+    )
     combo_ex.setCurrentIndex(idx_ex)
     qtbot.wait(15)
+
+    # Ensure remaining days satisfy smart validation before saving
+    for d_i in range(1, len(we.day_tables)):
+        dt, d_tbl = we.day_tables[d_i]
+        dt.setText(f"روز {d_i + 1}")
+        we.add_exercise_row(d_tbl, exercises_list)
 
     # Exercise undo/redo
     we.undo()

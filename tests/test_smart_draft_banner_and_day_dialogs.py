@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import QApplication, QDialog
 
@@ -103,6 +104,8 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
                 pass
         self._widgets_to_dispose = []
         self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
         import gc
         gc.collect()
         ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
@@ -167,7 +170,7 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
             msg = we.draft_banner.lbl_message.text()
             self.assertIn("پیش‌نویس رهاشده", msg)
             self.assertIn("حجم 4 روزه", msg)
-            self.assertIn("0 حرکت", msg)
+            self.assertIn("۰ حرکت", msg)
             self.assertIn("آخرین ویرایش:", msg)
 
             # Visual QA screenshots (dark & light at 1024px width)
@@ -296,11 +299,9 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
             # Populate Day 1 & Day 2 ONLY, increase 2 -> 4 (no cache for 4 -> instant!),
             # then reduce 4 -> 2 (Days 3 & 4 empty -> instant!)
             we.add_exercise_row(we.day_tables[0][1])
-            cmb0 = we.day_tables[0][1].cellWidget(0, 0)
-            cmb0.setCurrentIndex(cmb0.findData(1))
+            we.day_tables[0][1].cellWidget(0, 0).setCurrentIndex(0)
             we.add_exercise_row(we.day_tables[1][1])
-            cmb1 = we.day_tables[1][1].cellWidget(0, 0)
-            cmb1.setCurrentIndex(cmb1.findData(2))
+            we.day_tables[1][1].cellWidget(0, 0).setCurrentIndex(1)
             we.combo_days.setCurrentIndex(we.combo_days.findData(4))
             self.app.processEvents()
             self.assertEqual(we.tabs.count(), 4)
@@ -320,8 +321,7 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
 
             # Put exercise on Day 4, reduce 4 -> 2 -> MUST open DaySelectionReductionDialog!
             we.add_exercise_row(we.day_tables[3][1])
-            cmb3 = we.day_tables[3][1].cellWidget(0, 0)
-            cmb3.setCurrentIndex(cmb3.findData(1))
+            we.day_tables[3][1].cellWidget(0, 0).setCurrentIndex(0)
             fake_red = SimpleNamespace(exec=lambda: QDialog.DialogCode.Rejected)
             mock_red.return_value = fake_red
             we.combo_days.setCurrentIndex(we.combo_days.findData(2))

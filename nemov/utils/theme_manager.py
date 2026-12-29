@@ -14,6 +14,10 @@ import re
 from PyQt6.QtCore import QObject, pyqtSignal, QPropertyAnimation, QEasingCurve, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication, QLabel, QGraphicsOpacityEffect, QWidget
+try:
+    from PyQt6 import sip as _sip
+except ImportError:
+    _sip = None
 
 import config
 
@@ -158,6 +162,10 @@ class _ThemeCrossFadeOverlay(QLabel):
         self._anim.setEndValue(0.0)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.finished.connect(self.stop_and_cleanup)
+        try:
+            parent.destroyed.connect(self.stop_and_cleanup)
+        except Exception:
+            pass
 
         self.show()
         self.raise_()
@@ -169,13 +177,20 @@ class _ThemeCrossFadeOverlay(QLabel):
             return
         self._cleaned = True
         try:
+            if _sip is not None and _sip.isdeleted(self):
+                return
+        except Exception:
+            pass
+        try:
             if hasattr(self, "_anim") and self._anim.state() == QPropertyAnimation.State.Running:
                 self._anim.stop()
         except Exception:
             pass
         try:
-            if self._target_parent is not None and getattr(self._target_parent, "_theme_fade_overlay", None) is self:
-                self._target_parent._theme_fade_overlay = None
+            tp = self._target_parent
+            if tp is not None and not (_sip is not None and _sip.isdeleted(tp)):
+                if getattr(tp, "_theme_fade_overlay", None) is self:
+                    tp._theme_fade_overlay = None
         except Exception:
             pass
         try:
@@ -2136,6 +2151,10 @@ QCheckBox::indicator:disabled {{
         }
         for win in target_app.topLevelWidgets():
             try:
+                if _sip is not None and _sip.isdeleted(win):
+                    continue
+                if not win.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+                    continue
                 if not win.isVisible() or win.isMinimized():
                     continue
                 if win.width() < 120 or win.height() < 120:
@@ -2190,6 +2209,10 @@ QCheckBox::indicator:disabled {{
         # 4. Launch short cross-fade overlay on top of refreshed UI
         for win, pm in snapshots:
             try:
+                if _sip is not None and _sip.isdeleted(win):
+                    continue
+                if not win.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+                    continue
                 if win.isVisible() and not win.isMinimized():
                     win._theme_fade_overlay = _ThemeCrossFadeOverlay(win, pm, duration_ms=180)
             except Exception:

@@ -179,19 +179,17 @@ class TestUndoRedoRockerAndAddButton(unittest.TestCase):
 
         QA_DIR.mkdir(parents=True, exist_ok=True)
         with self._isolation_stack():
-            # 1. WorkoutEditorView height parity & QA
+            # 1. WorkoutEditorView height parity (header row 1 controls == undo_redo_rocker == 34px) & QA
             we = WorkoutEditorView()
             self._widgets.append(we)
-            we.resize(1040, 680)
+            we.resize(1280, 760)
             we.show()
             self.app.processEvents()
 
-            w_rocker = we.tabs.widget(0).findChild(UndoRedoRockerWidget)
-            w_add = we.tabs.widget(0).findChild(ThemedAddButton)
+            w_rocker = we.undo_redo_rocker
             self.assertIsNotNone(w_rocker)
-            self.assertIsNotNone(w_add)
-            self.assertEqual(w_rocker.height(), w_add.height())
-            self.assertEqual(w_rocker.height(), 38)
+            self.assertEqual(w_rocker.height(), we.txt_title.height())
+            self.assertEqual(w_rocker.height(), 34)
 
             # Trigger edit -> undo enabled, click undo -> redo enabled
             we.add_exercise_row(we.day_tables[0][1])
@@ -199,11 +197,10 @@ class TestUndoRedoRockerAndAddButton(unittest.TestCase):
             self.assertTrue(w_rocker.undo_proxy.isEnabled())
             self.assertFalse(w_rocker.redo_proxy.isEnabled())
 
-            day0 = we.tabs.widget(0)
-            day0.grab().save(str(QA_DIR / "qa_workout_rocker_dark.png"))
+            we.header_card.grab().save(str(QA_DIR / "qa_workout_rocker_dark.png"))
             ThemeManager.apply_theme("olympic_white", self.app, animate=False)
             self.app.processEvents()
-            day0.grab().save(str(QA_DIR / "qa_workout_rocker_light.png"))
+            we.header_card.grab().save(str(QA_DIR / "qa_workout_rocker_light.png"))
             ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
             self.app.processEvents()
 

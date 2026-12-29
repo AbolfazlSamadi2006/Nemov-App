@@ -162,6 +162,8 @@ def check_and_migrate_db():
         with engine.connect() as conn:
             if "custom_exercise_name" not in we_columns:
                 conn.execute(text("ALTER TABLE workout_exercises ADD COLUMN custom_exercise_name VARCHAR(100);"))
+            if "set_type" not in we_columns:
+                conn.execute(text("ALTER TABLE workout_exercises ADD COLUMN set_type VARCHAR(30) DEFAULT 'single';"))
             conn.commit()
 
     if "meal_items" in inspector.get_table_names():

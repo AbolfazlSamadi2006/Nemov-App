@@ -280,6 +280,7 @@ class WorkoutExercise(Base):
     weight_suggestion = Column(String(50), nullable=True)
     rest_seconds = Column(Integer, default=60)
     tempo = Column(String(20), nullable=True)  # e.g. "2-0-2-0"
+    set_type = Column(String(30), default="single", nullable=True)
     order_index = Column(Integer, default=1)
     trainer_notes = Column(Text, nullable=True)
 

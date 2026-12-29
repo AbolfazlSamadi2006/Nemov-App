@@ -113,8 +113,11 @@ class TestMemberSelectionAndAssignFlow(unittest.TestCase):
             self.assertEqual(w_view.combo_member.currentData(), 1)
             self.assertEqual(w_view.combo_member.currentText(), "ابوالفضل صمدی")
 
-            # 3) Add title and exercise, manually clear/re-type Arabic yeh name without clicking popup, click assign
+            # 3) Add title, day title & exercise (single-day plan passes smart validation), re-type Arabic yeh name, click assign
             w_view.txt_title.setText("برنامه حجم")
+            w_view._days_data = [{"day_title": "روز سینه", "exercises": []}]
+            w_view._rebuild_day_adapters()
+            w_view._sync_combo_days_silently()
             _, table = w_view.day_tables[0]
             w_view.add_exercise_row(table, [ex_item])
             table.cellWidget(0, 0).setCurrentIndex(0)
@@ -130,12 +133,7 @@ class TestMemberSelectionAndAssignFlow(unittest.TestCase):
                  patch("nemov.views.workout_editor_view.QMessageBox.warning") as m_warn, \
                  patch("nemov.views.workout_editor_view.QMessageBox.information") as m_info, \
                  patch.object(w_view, "_handle_unregistered_exercises", return_value=True):
-                # Mock IncompletePlanWarningDialog because day 2 & 3 are empty
-                with patch("nemov.views.workout_editor_view.IncompletePlanWarningDialog") as m_dlg:
-                    m_dlg.return_value.exec.return_value = w_view.DialogCode.Accepted if hasattr(w_view, "DialogCode") else 1
-                    from PyQt6.QtWidgets import QDialog
-                    m_dlg.return_value.exec.return_value = QDialog.DialogCode.Accepted
-                    w_view.assign_plan()
+                w_view.assign_plan()
 
                 m_warn.assert_not_called()
                 m_cp.assert_called_once()
@@ -148,13 +146,12 @@ class TestMemberSelectionAndAssignFlow(unittest.TestCase):
             self.assertEqual(w_view.combo_member.currentData(), 99)
             self.assertEqual(w_view.combo_member.currentText(), "ورزشکار بایگانی")
 
-            # 5) Invalid typed member triggers warning & blocks DB write
+            # 5) Invalid typed member triggers SmartValidationCallout & blocks DB write
             w_view.combo_member.set_empty()
             w_view.combo_member.setEditText("ورزشکار ناموجود")
-            with patch("nemov.views.workout_editor_view.WorkoutService.assign_plan_to_member") as m_ap, \
-                 patch("nemov.views.workout_editor_view.QMessageBox.warning") as m_warn:
+            with patch("nemov.views.workout_editor_view.WorkoutService.assign_plan_to_member") as m_ap:
                 w_view.assign_plan()
-                m_warn.assert_called_once()
+                self.assertTrue(w_view.validation_callout.isVisible())
                 m_ap.assert_not_called()
 
             w_view.close()
@@ -239,8 +236,8 @@ class TestMemberSelectionAndAssignFlow(unittest.TestCase):
             self._pump()
 
             geom = view.combo_member.geometry()
-            self.assertGreaterEqual(geom.width(), 240)
-            self.assertGreaterEqual(geom.height(), 32)
+            self.assertGreaterEqual(geom.width(), 200)
+            self.assertGreaterEqual(geom.height(), 34)
             self.assertTrue(view.combo_member.isVisible())
             self.assertTrue(view.combo_member.isEditable())
             self.assertEqual(view.combo_member.currentData(), 1)

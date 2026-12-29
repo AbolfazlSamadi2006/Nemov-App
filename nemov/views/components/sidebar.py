@@ -6,6 +6,10 @@ from PyQt6.QtCore import (
     pyqtSignal, Qt, QTimer, QSize, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QPointF
 )
 from PyQt6.QtGui import QPixmap, QFontMetrics, QFont, QPainter, QPen, QColor, QIcon, QPainterPath
+try:
+    from PyQt6 import sip as _sip
+except ImportError:
+    _sip = None
 import config
 
 
@@ -671,6 +675,12 @@ class Sidebar(QFrame):
             self.refresh_notifications()
 
     def refresh_notifications(self):
+        if _sip is not None and (
+            _sip.isdeleted(self)
+            or (hasattr(self, "notif_items_layout") and _sip.isdeleted(self.notif_items_layout))
+            or (hasattr(self, "btn_mark_all_read") and _sip.isdeleted(self.btn_mark_all_read))
+        ):
+            return
         while self.notif_items_layout.count() > 0:
             item = self.notif_items_layout.takeAt(0)
             w = item.widget()

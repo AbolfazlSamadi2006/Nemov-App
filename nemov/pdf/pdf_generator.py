@@ -505,7 +505,7 @@ class PDFGenerator:
                 Paragraph(reshape_text(f"شماره تماس مربی: {trainer_phone}"), subtitle_style)
             ]
         ]
-        info_table = Table(info_data, colWidths=[260, 260])
+        info_table = Table(info_data, colWidths=[267.5, 267.5])
         info_table.setStyle(TableStyle([
             ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F5F5F5")),
             ('BOX', (0,0), (-1,-1), 1, colors.HexColor("#DDDDDD")),
@@ -515,29 +515,78 @@ class PDFGenerator:
         elements.append(Spacer(1, 15))
 
         # Days and Exercises
+        from nemov.utils.workout_helpers import compute_set_group_roles, format_workout_day_header
+        set_type_colors = {
+            "superset": "#047857",
+            "triset": "#6D28D9",
+            "dropset": "#B45309",
+            "rest_pause": "#0369A1",
+            "pyramid": "#BE123C",
+            "single": "#475569",
+        }
+        set_row_tints = {
+            "superset": "#ECFDF5",
+            "triset": "#F5F3FF",
+        }
+        cell_center_style = ParagraphStyle(
+            'CellCenterStyle',
+            parent=cell_style,
+            alignment=1  # Center
+        )
+        set_type_style = ParagraphStyle(
+            'SetTypeStyle',
+            parent=cell_style,
+            fontSize=8.5,
+            leading=12,
+            alignment=1  # Center
+        )
+        note_row_style = ParagraphStyle(
+            'NoteRowStyle',
+            parent=cell_style,
+            fontSize=8.5,
+            leading=13,
+            alignment=2  # Right
+        )
+        note_title_html = f"<font name='{TITLE_FONT_NAME}' color='{title_hex}' size='8.5'><b>{reshape_title_text('یادداشت مربی:')}</b></font>"
+
         for day in workout_plan.days:
+            day_header_text = format_workout_day_header(day.day_number, day.day_title)
             day_title = Paragraph(
-                reshape_title_text(f"◄ {day.day_title}"),
+                reshape_title_text(f"◄ {day_header_text}"),
                 ParagraphStyle('DayTitle', fontName=TITLE_FONT_NAME, fontSize=12, leading=16, alignment=2, textColor=colors.HexColor(title_hex))
             )
             elements.append(day_title)
             elements.append(Spacer(1, 5))
 
             table_data = [[
-                Paragraph(reshape_title_text("توضیحات"), cell_header_style),
                 Paragraph(reshape_title_text("ریتم"), cell_header_style),
                 Paragraph(reshape_title_text("زمان استراحت"), cell_header_style),
                 Paragraph(reshape_title_text("وزنه (kg)"), cell_header_style),
                 Paragraph(reshape_title_text("تکرار"), cell_header_style),
                 Paragraph(reshape_title_text("ست"), cell_header_style),
+                Paragraph(reshape_title_text("سیستم ست"), cell_header_style),
                 Paragraph(reshape_title_text("نام حرکت ورزشی"), cell_header_style),
                 Paragraph(reshape_title_text("ردیف"), cell_header_style),
             ]]
+            extra_styles = []
 
-            for idx, we in enumerate(day.workout_exercises, start=1):
+            day_exercises = list(day.workout_exercises or [])
+            roles = compute_set_group_roles(day_exercises)
+            current_row = 1
+
+            for idx, we in enumerate(day_exercises, start=1):
+                role_info = roles[idx - 1]
+                st_kind = role_info["kind"]
+                st_color = set_type_colors.get(st_kind, "#475569")
+                st_label_html = reshape_text(role_info["pdf_label"])
+                if st_kind in ("superset", "triset") and role_info["role"] == "paired":
+                    st_cell_html = f"<font color='{st_color}' size='8'>{st_label_html}</font>"
+                else:
+                    st_cell_html = f"<font color='{st_color}' size='8.5'><b>{st_label_html}</b></font>"
+
                 ex_name = (we.exercise.name_fa if we.exercise else None) or getattr(we, "custom_exercise_name", None) or "-"
-                ex_name_reshaped = reshape_multiline_text(ex_name, max_width=140, font_name=FONT_NAME, font_size=9.5)
-                
+                ex_name_reshaped = reshape_multiline_text(ex_name, max_width=173, font_name=FONT_NAME, font_size=9.5)
+
                 # Video target URL
                 target_url = None
                 if we.exercise:
@@ -562,34 +611,53 @@ class PDFGenerator:
                 else:
                     name_display = Paragraph(ex_name_reshaped, cell_style)
 
-                # Show only manual trainer notes in PDF (never auto-fill exercise bank description)
-                raw_notes = we.trainer_notes.strip() if (we.trainer_notes and we.trainer_notes.strip()) else "-"
-
-                cell_center_style = ParagraphStyle(
-                    'CellCenterStyle',
-                    parent=cell_style,
-                    alignment=1  # Center
-                )
                 table_data.append([
-                    Paragraph(reshape_multiline_text(raw_notes, max_width=116, font_name=FONT_NAME, font_size=9.5), cell_style),
                     Paragraph(reshape_text(str(we.tempo or "-")), cell_center_style),
                     Paragraph(reshape_text(f"{we.rest_seconds} ثانیه"), cell_center_style),
                     Paragraph(reshape_text(str(we.weight_suggestion or "-")), cell_center_style),
                     Paragraph(reshape_text(str(we.reps)), cell_center_style),
                     Paragraph(reshape_text(str(we.sets)), cell_center_style),
+                    Paragraph(st_cell_html, set_type_style),
                     name_display,
                     Paragraph(reshape_text(str(idx)), cell_center_style),
                 ])
 
-            t = Table(table_data, colWidths=[122, 56, 57, 50, 44, 30, 146, 30])
-            t.setStyle(TableStyle([
+                tint_hex = set_row_tints.get(st_kind)
+                if tint_hex:
+                    extra_styles.append(('BACKGROUND', (0, current_row), (7, current_row), colors.HexColor(tint_hex)))
+                current_row += 1
+
+                # Show only manual trainer notes in PDF (never auto-fill exercise bank description)
+                raw_notes = we.trainer_notes.strip() if (we.trainer_notes and we.trainer_notes.strip()) else ""
+                if raw_notes:
+                    note_body = reshape_multiline_text(raw_notes, max_width=500, font_name=FONT_NAME, font_size=8.5)
+                    note_para = Paragraph(
+                        f"{note_title_html}<br/><font color='#334155' size='8.5'>{note_body}</font>",
+                        note_row_style,
+                    )
+                    table_data.append([note_para, "", "", "", "", "", "", ""])
+                    extra_styles.extend([
+                        ('SPAN', (0, current_row), (7, current_row)),
+                        ('BACKGROUND', (0, current_row), (7, current_row), colors.HexColor("#F8FAFC")),
+                        ('LINEAFTER', (7, current_row), (7, current_row), 3, colors.HexColor(accent_hex)),
+                        ('TOPPADDING', (0, current_row), (7, current_row), 5),
+                        ('BOTTOMPADDING', (0, current_row), (7, current_row), 5),
+                        ('LEFTPADDING', (0, current_row), (7, current_row), 8),
+                        ('RIGHTPADDING', (0, current_row), (7, current_row), 10),
+                        ('ALIGN', (0, current_row), (7, current_row), 'RIGHT'),
+                    ])
+                    current_row += 1
+
+            t = Table(table_data, colWidths=[52, 66, 50, 46, 30, 72, 181, 38])
+            base_styles = [
                 ('BACKGROUND', (0,0), (-1,0), colors.HexColor(accent_hex)),
                 ('TEXTCOLOR', (0,0), (-1,0), colors.HexColor(header_text_hex)),
                 ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor("#CCCCCC")),
                 ('PADDING', (0,0), (-1,-1), 4),
                 ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
                 ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ]))
+            ]
+            t.setStyle(TableStyle(base_styles + extra_styles))
             elements.append(t)
             elements.append(Spacer(1, 12))
 

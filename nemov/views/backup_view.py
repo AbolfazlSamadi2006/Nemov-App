@@ -6,6 +6,10 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize, QTimer, QThread, QPoint
 from PyQt6.QtGui import QPixmap, QColor, QBrush
+try:
+    from PyQt6 import sip as _sip
+except ImportError:
+    _sip = None
 import config
 from nemov.services.backup_service import BackupService
 from nemov.auth.authentication import (
@@ -83,6 +87,9 @@ class BackupView(QWidget):
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.selected_photo_path = None
         self._prog_state = "running"
+        self._relayout_timer = QTimer(self)
+        self._relayout_timer.setSingleShot(True)
+        self._relayout_timer.timeout.connect(self._relayout_theme_grids)
         self.init_ui()
         self._apply_theme_style()
         try:
@@ -90,13 +97,21 @@ class BackupView(QWidget):
         except Exception:
             pass
 
+    def _schedule_relayout_theme_grids(self):
+        if _sip is not None and _sip.isdeleted(self):
+            return
+        if hasattr(self, "_relayout_timer"):
+            self._relayout_timer.start(0)
+
     def _on_theme_changed(self, _theme_key: str):
+        if _sip is not None and _sip.isdeleted(self):
+            return
         self._apply_theme_style()
         if hasattr(self, "theme_cards") and _theme_key:
             for cid, c_card in self.theme_cards.items():
                 if c_card.is_selected != (cid == _theme_key):
                     c_card.set_selected(cid == _theme_key)
-        QTimer.singleShot(0, self._relayout_theme_grids)
+        self._schedule_relayout_theme_grids()
 
     def _apply_progress_theme(self, pal=None):
         if pal is None:
@@ -435,7 +450,7 @@ class BackupView(QWidget):
         super().showEvent(event)
         self.load_all_data()
         self._relayout_theme_grids()
-        QTimer.singleShot(0, self._relayout_theme_grids)
+        self._schedule_relayout_theme_grids()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -444,7 +459,7 @@ class BackupView(QWidget):
     def _on_tab_changed(self, _index: int):
         if hasattr(self, "tabs") and hasattr(self, "tab_appearance") and self.tabs.currentWidget() is self.tab_appearance:
             self._relayout_theme_grids()
-            QTimer.singleShot(0, self._relayout_theme_grids)
+            self._schedule_relayout_theme_grids()
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -774,6 +789,8 @@ class BackupView(QWidget):
 
     def _relayout_theme_grids(self):
         """Reflows dark and light theme cards across available width (4 cols on standard laptops, up to 6-8 on TVs)."""
+        if _sip is not None and _sip.isdeleted(self):
+            return
         if not hasattr(self, "grid_dark") or not hasattr(self, "_dark_cards"):
             return
         avail_w = 0

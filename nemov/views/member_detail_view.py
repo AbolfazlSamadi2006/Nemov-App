@@ -2,7 +2,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTabWidget, QFrame, QMessageBox, QFileDialog, QDialog, QTableWidget, QTableWidgetItem, QHeaderView, QCheckBox, QTextEdit, QSizePolicy
 )
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import pyqtSignal, Qt, QSize
 from nemov.services.member_service import MemberService
 from nemov.models.database_models import Member
 from nemov.services.workout_service import WorkoutService
@@ -25,7 +25,7 @@ class ViewWorkoutPlanDialog(QDialog):
         self.member = member
         self.setWindowTitle(f"📋 جزئیات برنامه تمرینی: {plan.title or 'بدون عنوان'}")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.resize(1020, 640)
+        self.resize(1160, 660)
         self.init_ui()
 
     def show_notes_dialog(self, exercise_name: str, notes: str):
@@ -98,24 +98,37 @@ class ViewWorkoutPlanDialog(QDialog):
         tabs = QTabWidget()
         tabs.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 
+        from nemov.utils.workout_helpers import compute_set_group_roles, format_workout_day_header
+        from PyQt6.QtGui import QColor
+        pal = ThemeManager.get_current_palette()
+        set_type_fg = {
+            "superset": "#34D399" if pal.is_dark else "#047857",
+            "triset": "#A78BFA" if pal.is_dark else "#6D28D9",
+            "dropset": "#FBBF24" if pal.is_dark else "#B45309",
+            "rest_pause": "#38BDF8" if pal.is_dark else "#0369A1",
+            "pyramid": "#FB7185" if pal.is_dark else "#BE123C",
+            "single": pal.text_secondary,
+        }
+
         days = self.plan.days or []
         if not days:
             table = QTableWidget()
-            table.setColumnCount(9)
+            table.setColumnCount(10)
             table.setHorizontalHeaderLabels([
-                "ردیف", "نام حرکت ورزشی", "ست", "تکرار", "وزنه پیشنهادی", "زمان استراحت", "ریتم", "توضیحات مربی", "آموزش تصویری"
+                "ردیف", "نام حرکت ورزشی", "سیستم ست", "ست", "تکرار", "وزنه پیشنهادی", "زمان استراحت", "ریتم", "توضیحات مربی", "آموزش تصویری"
             ])
             header = table.horizontalHeader()
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            table.setColumnWidth(0, 45)
+            table.setColumnWidth(0, 52)
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-            table.setColumnWidth(2, 50)
-            table.setColumnWidth(3, 65)
-            table.setColumnWidth(4, 90)
+            table.setColumnWidth(2, 150)
+            table.setColumnWidth(3, 50)
+            table.setColumnWidth(4, 65)
             table.setColumnWidth(5, 90)
-            table.setColumnWidth(6, 80)
-            table.setColumnWidth(7, 90)
-            table.setColumnWidth(8, 100)
+            table.setColumnWidth(6, 90)
+            table.setColumnWidth(7, 80)
+            table.setColumnWidth(8, 108)
+            table.setColumnWidth(9, 100)
             table.verticalHeader().setVisible(False)
             table.setRowCount(0)
             tabs.addTab(table, "📅 روزهای تمرین")
@@ -127,26 +140,29 @@ class ViewWorkoutPlanDialog(QDialog):
                 page_layout.setSpacing(0)
 
                 table = QTableWidget()
-                table.setColumnCount(9)
+                table.setColumnCount(10)
                 table.setHorizontalHeaderLabels([
-                    "ردیف", "نام حرکت ورزشی", "ست", "تکرار", "وزنه پیشنهادی", "زمان استراحت", "ریتم", "توضیحات مربی", "آموزش تصویری"
+                    "ردیف", "نام حرکت ورزشی", "سیستم ست", "ست", "تکرار", "وزنه پیشنهادی", "زمان استراحت", "ریتم", "توضیحات مربی", "آموزش تصویری"
                 ])
                 header = table.horizontalHeader()
                 header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-                table.setColumnWidth(0, 45)   # ردیف
+                table.setColumnWidth(0, 52)   # ردیف
                 header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch) # نام حرکت ورزشی (فوق‌العاده عریض و بدون کوتاه‌سازی)
-                table.setColumnWidth(2, 50)   # ست
-                table.setColumnWidth(3, 65)   # تکرار
-                table.setColumnWidth(4, 90)   # وزنه پیشنهادی
-                table.setColumnWidth(5, 90)   # زمان استراحت
-                table.setColumnWidth(6, 80)   # ریتم
-                table.setColumnWidth(7, 90)   # توضیحات مربی (دکمه پاپ‌آپ شکیل)
-                table.setColumnWidth(8, 100)  # آموزش تصویری
+                table.setColumnWidth(2, 150)  # سیستم ست
+                table.setColumnWidth(3, 50)   # ست
+                table.setColumnWidth(4, 65)   # تکرار
+                table.setColumnWidth(5, 90)   # وزنه پیشنهادی
+                table.setColumnWidth(6, 90)   # زمان استراحت
+                table.setColumnWidth(7, 80)   # ریتم
+                table.setColumnWidth(8, 108)  # توضیحات مربی (دکمه پاپ‌آپ شکیل)
+                table.setColumnWidth(9, 100)  # آموزش تصویری
                 table.verticalHeader().setVisible(False)
                 table.verticalHeader().setDefaultSectionSize(44)
+                table.setIconSize(QSize(12, 12))
                 table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
 
-                exercises = day.workout_exercises or []
+                exercises = list(day.workout_exercises or [])
+                roles = compute_set_group_roles(exercises)
                 table.setRowCount(len(exercises))
                 for idx, we in enumerate(exercises):
                     ex_name = (we.exercise.name_fa if we.exercise else None) or getattr(we, "custom_exercise_name", None) or "-"
@@ -156,50 +172,68 @@ class ViewWorkoutPlanDialog(QDialog):
                     item_name.setToolTip(ex_name)
                     table.setItem(idx, 1, item_name)
 
-                    table.setItem(idx, 2, QTableWidgetItem(str(we.sets)))
-                    table.setItem(idx, 3, QTableWidgetItem(str(we.reps)))
-                    table.setItem(idx, 4, QTableWidgetItem(str(we.weight_suggestion or "-")))
-                    table.setItem(idx, 5, QTableWidgetItem(f"{we.rest_seconds} ثانیه"))
-                    table.setItem(idx, 6, QTableWidgetItem(we.tempo or "-"))
+                    role_info = roles[idx]
+                    st_fg_hex = set_type_fg.get(role_info["kind"], pal.text_secondary)
+                    st_label = role_info["display_label"]
+                    if role_info.get("role") == "paired":
+                        from nemov.views.components.workout_studio_widgets import make_rtl_link_arrow_icon
+                        st_label = st_label.lstrip("↳").strip()
+                        st_item = QTableWidgetItem(st_label)
+                        st_item.setIcon(make_rtl_link_arrow_icon(12, st_fg_hex))
+                    else:
+                        st_item = QTableWidgetItem(st_label)
+                    st_item.setToolTip(st_label)
+                    st_item.setForeground(QColor(st_fg_hex))
+                    table.setItem(idx, 2, st_item)
 
-                    for c in (0, 2, 3, 4, 5, 6):
+                    table.setItem(idx, 3, QTableWidgetItem(str(we.sets)))
+                    table.setItem(idx, 4, QTableWidgetItem(str(we.reps)))
+                    table.setItem(idx, 5, QTableWidgetItem(str(we.weight_suggestion or "-")))
+                    table.setItem(idx, 6, QTableWidgetItem(f"{we.rest_seconds} ثانیه"))
+                    table.setItem(idx, 7, QTableWidgetItem(we.tempo or "-"))
+
+                    for c in (0, 2, 3, 4, 5, 6, 7):
                         it = table.item(idx, c)
                         if it: it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-                    # توضیحات مربی (راهکار ۱: دکمه پاپ‌آپ و تول‌تیپ تعاملی)
-                    raw_notes = we.trainer_notes if (we.trainer_notes and we.trainer_notes.strip()) else (
-                        we.exercise.description if (we.exercise and we.exercise.description and we.exercise.description.strip()) else ""
-                    )
-                    if raw_notes and raw_notes.strip() and raw_notes.strip() != "-":
+                    # توضیحات مربی (فقط یادداشت دستی مربی؛ توضیحات بانک حرکات هرگز به‌صورت خودکار جایگزین نمی‌شود)
+                    raw_notes = we.trainer_notes.strip() if (we.trainer_notes and we.trainer_notes.strip()) else ""
+                    if raw_notes and raw_notes != "-":
                         btn_notes = QPushButton("📝 مشاهده")
                         btn_notes.setObjectName("secondary_button")
                         btn_notes.setStyleSheet("padding: 2px 8px; font-size: 11px; height: 28px;")
-                        btn_notes.setToolTip(raw_notes.strip())
-                        btn_notes.clicked.connect(lambda _, n=raw_notes.strip(), name=ex_name: self.show_notes_dialog(name, n))
-                        table.setCellWidget(idx, 7, btn_notes)
+                        btn_notes.setToolTip(raw_notes)
+                        btn_notes.clicked.connect(lambda _, n=raw_notes, name=ex_name: self.show_notes_dialog(name, n))
+                        table.setCellWidget(idx, 8, btn_notes)
                     else:
                         item_dash = QTableWidgetItem("-")
                         item_dash.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                        table.setItem(idx, 7, item_dash)
+                        table.setItem(idx, 8, item_dash)
 
                     # آموزش تصویری
                     btn_media = QPushButton("🎬 عکس/فیلم")
                     btn_media.setObjectName("secondary_button")
-                    btn_media.setStyleSheet("padding: 2px 6px; font-size: 11px; height: 28px;")
+                    media_dis_fg = "#94A3B8" if pal.is_dark else "#64748B"
+                    media_dis_bg = pal.bg_surface if pal.is_dark else "#F1F5F9"
+                    media_dis_bd = pal.border if pal.is_dark else "#CBD5E1"
+                    btn_media.setStyleSheet(
+                        "QPushButton { padding: 2px 6px; font-size: 11px; height: 28px; }"
+                        f"QPushButton:disabled {{ color: {media_dis_fg}; background-color: {media_dis_bg}; border: 1px solid {media_dis_bd}; }}"
+                    )
                     if we.exercise and (we.exercise.media_path or we.exercise.video_url or we.exercise.video_cloud_url):
                         btn_media.clicked.connect(lambda _, ex=we.exercise: self.show_media(ex))
                     else:
                         btn_media.setEnabled(False)
-                    table.setCellWidget(idx, 8, btn_media)
+                    table.setCellWidget(idx, 9, btn_media)
 
                 page_layout.addWidget(table)
-                tab_title = f"📅 {day.day_title or f'روز {day.day_number}'}"
+                tab_title = f"📅 {format_workout_day_header(day.day_number, day.day_title)}"
                 tabs.addTab(tab_page, tab_title)
 
         layout.addWidget(tabs)
 
         btn_box = QHBoxLayout()
-        btn_pdf = QPushButton("📄 صدور فایل PDF")
+        btn_pdf = QPushButton("\u2067صدور فایل \u2066PDF\u2069\u2069")
         btn_pdf.setFixedHeight(36)
         btn_pdf.clicked.connect(self.export_pdf)
 

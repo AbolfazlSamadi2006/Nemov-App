@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtGui import QFontDatabase
 from PyQt6.QtWidgets import QApplication, QPushButton
 
@@ -85,12 +86,19 @@ class TestDraftUxAndSidebarReadButton(unittest.TestCase):
     def tearDown(self):
         for w in reversed(getattr(self, "_widgets_to_dispose", [])):
             try:
+                binder = getattr(w, "_draft_binder", None)
+                if binder is not None:
+                    binder.clear_draft(rotate_id=False, emit_signal=False)
                 w.close()
                 w.deleteLater()
             except Exception:
                 pass
         self._widgets_to_dispose = []
         self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        import gc
+        gc.collect()
         ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
         self.app.processEvents()
         config.BACKUPS_DIR = self.orig_backups

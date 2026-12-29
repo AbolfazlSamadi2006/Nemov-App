@@ -8,7 +8,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, Qt
 from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, scoped_session
@@ -123,6 +123,11 @@ class TestAuditE2EFullAppWorkflowsAndDialogs(unittest.TestCase):
     def _pump(self):
         self.app.processEvents()
 
+    def _flush_deleted(self):
+        self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+
     # ------------------------------------------------------------------
     # 1. WorkoutEditorView & NutritionEditorView boundary + save flow
     # ------------------------------------------------------------------
@@ -164,6 +169,7 @@ class TestAuditE2EFullAppWorkflowsAndDialogs(unittest.TestCase):
             for d in (d1, d2):
                 self.assertEqual(d.layoutDirection(), Qt.LayoutDirection.RightToLeft)
                 d.deleteLater()
+        self._flush_deleted()
 
     # ------------------------------------------------------------------
     # 2. BackupView Club Branding UI -> Persistence Verification
@@ -190,7 +196,9 @@ class TestAuditE2EFullAppWorkflowsAndDialogs(unittest.TestCase):
             with patch("nemov.utils.image_source_chooser.get_image_file_path", return_value=str(self.sample_png)):
                 bv.upload_custom_logo_action()
             self.assertIn("club_logo_", BrandingService.get_pdf_logo_path())
+            bv.close()
             bv.deleteLater()
+        self._flush_deleted()
 
     # ------------------------------------------------------------------
     # 3. Templates, FoodLibrary, Assessment, HealthRecord & Aux Dialogs
@@ -257,7 +265,7 @@ class TestAuditE2EFullAppWorkflowsAndDialogs(unittest.TestCase):
                 if not isinstance(w, VideoRecorderAndEditorDialog):
                     self.assertEqual(w.layoutDirection(), Qt.LayoutDirection.RightToLeft, msg=f"{type(w).__name__} must be RTL")
                 w.deleteLater()
-        self._pump()
+        self._flush_deleted()
 
     # ------------------------------------------------------------------
     # 4. MainWindow Full Navigation + Theme Pair Toggle + MemberDetail
@@ -269,34 +277,40 @@ class TestAuditE2EFullAppWorkflowsAndDialogs(unittest.TestCase):
         with patch("nemov.views.main_window.MainWindow._start_background_update_check"), \
              patch("nemov.views.sms_view.SmsBalanceThread.start"), \
              patch("nemov.views.sms_view.SmsHistoryThread.start"), \
+             patch("nemov.views.sms_view.WalletBalanceThread.start"), \
+             patch("nemov.views.sms_view._TelegramStatusThread.start"), \
              patch("nemov.services.sms_service.SmsService.check_and_send_automated_birthdays", return_value={"executed": False, "sent_count": 0}), \
              patch("nemov.services.sms_service.SmsService.check_and_send_automated_tuitions", return_value={"executed": False, "sent_count": 0}):
             win = MainWindow()
-            win.resize(1366, 768)
-            win.show()
-            self._pump()
-
-            for page_id in (
-                "dashboard", "members", "workouts", "nutrition",
-                "templates", "exercises", "foods", "accounting",
-                "sms", "backup", "developer",
-            ):
-                win.sidebar.navigate(page_id)
+            try:
+                win.resize(1366, 768)
+                win.show()
                 self._pump()
 
-            # Open MemberDetailView for seeded athlete
-            win.open_member_detail(self.member_id)
-            self._pump()
+                for page_id in (
+                    "dashboard", "members", "workouts", "nutrition",
+                    "templates", "exercises", "foods", "accounting",
+                    "sms", "backup", "developer",
+                ):
+                    win.sidebar.navigate(page_id)
+                    self._pump()
 
-            # Switch Dark -> Light -> Dark theme cleanly
-            ThemeManager.apply_theme("crimson_light", self.app)
-            self._pump()
-            ThemeManager.apply_theme("crimson_fury", self.app)
-            self._pump()
+                # Open MemberDetailView for seeded athlete
+                win.open_member_detail(self.member_id)
+                self._pump()
 
-            win.close()
-            win.deleteLater()
-            self._pump()
+                # Switch Dark -> Light -> Dark theme cleanly
+                ThemeManager.apply_theme("crimson_light", self.app)
+                self._pump()
+                ThemeManager.apply_theme("crimson_fury", self.app)
+                self._pump()
+            finally:
+                overlay = getattr(win, "_theme_fade_overlay", None)
+                if overlay is not None:
+                    overlay.stop_and_cleanup()
+                win.close()
+                win.deleteLater()
+                self._flush_deleted()
 
 
 if __name__ == "__main__":

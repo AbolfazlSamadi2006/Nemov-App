@@ -50,12 +50,9 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             view.show()
             self._pump()
 
-            # 1) Form box objectName matches assign_plan_box (black base bg + grey input fields)
-            form_box = next(
-                gb for gb in view.findChildren(QGroupBox)
-                if "مشخصات کلی برنامه تمرینی" in gb.title()
-            )
-            self.assertEqual(form_box.objectName(), "assign_plan_box")
+            # 1) Unified Smart Header card (studio_header_card) replaces legacy QGroupBox
+            form_box = view.header_card
+            self.assertEqual(form_box.objectName(), "studio_header_card")
 
             # 2) Subtitle word "بانک" removed from Templates label & placeholder
             lbl_texts = [lbl.text() for lbl in form_box.findChildren(QLabel)]
@@ -63,44 +60,40 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             self.assertFalse(any("الگوهای آماده بانک" in t for t in lbl_texts))
             self.assertNotIn("بانک", view.combo_templates.itemText(0))
 
-            # 3) Uniform 32px height across every top form box & combo
+            # 3) Uniform 34px height across every top form box & combo; unified athlete alias
+            self.assertIs(view.combo_member_top, view.combo_member)
             controls = (
                 view.txt_title,
-                view.combo_member_top,
+                view.combo_member,
                 view.combo_templates,
-                view.combo_goal,
-                view.combo_days,
                 view.combo_level,
+                view.undo_redo_rocker,
             )
             for ctrl in controls:
-                self.assertEqual(ctrl.height(), 32)
+                self.assertEqual(ctrl.height(), 34)
                 self.assertTrue(ctrl.isVisible())
 
-            # 4) Row 1 (Title + Member) above Row 2 (Templates + Goal + Days + Level)
-            self.assertLess(view.txt_title.geometry().bottom(), view.combo_templates.geometry().top())
-            self.assertEqual(view.txt_title.geometry().y(), view.combo_member_top.geometry().y())
-            self.assertEqual(view.combo_templates.geometry().y(), view.combo_goal.geometry().y())
-            self.assertEqual(view.combo_goal.geometry().y(), view.combo_days.geometry().y())
-            self.assertEqual(view.combo_days.geometry().y(), view.combo_level.geometry().y())
+            # 4) Row 1 horizontal ordering in RTL: txt_title rightmost -> combo_member -> combo_templates -> combo_level -> rocker leftmost
+            self.assertEqual(view.txt_title.geometry().y(), view.combo_member.geometry().y())
+            self.assertEqual(view.combo_member.geometry().y(), view.combo_templates.geometry().y())
+            self.assertEqual(view.combo_templates.geometry().y(), view.combo_level.geometry().y())
+            self.assertGreater(view.txt_title.geometry().x(), view.combo_member.geometry().x())
+            self.assertGreater(view.combo_member.geometry().x(), view.combo_templates.geometry().x())
+            self.assertGreater(view.combo_templates.geometry().x(), view.combo_level.geometry().x())
+            self.assertGreater(view.combo_level.geometry().x(), view.undo_redo_rocker.geometry().x())
+            # Zero horizontal overlap in Row 1
+            self.assertGreaterEqual(view.txt_title.geometry().x(), view.combo_member.geometry().right())
+            self.assertGreaterEqual(view.combo_member.geometry().x(), view.combo_templates.geometry().right())
+            self.assertGreaterEqual(view.combo_templates.geometry().x(), view.combo_level.geometry().right())
+            self.assertGreaterEqual(view.combo_level.geometry().x(), view.undo_redo_rocker.geometry().right())
+            # Generous room for long program names & athlete names
+            self.assertGreaterEqual(view.txt_title.width(), 220)
+            self.assertGreaterEqual(view.combo_member.width(), 200)
+            # Goal pills visible below Row 1 (replacing hidden combo_goal adapter)
+            self.assertTrue(view.goal_buttons["hypertrophy"].isVisible())
+            self.assertLess(view.txt_title.geometry().bottom(), view.goal_buttons["hypertrophy"].geometry().top())
 
-            # In RTL, Row 1 right side is txt_title, left side is combo_member_top
-            self.assertGreater(view.txt_title.geometry().x(), view.combo_member_top.geometry().x())
-            # Both have generous room for long program names & long athlete names
-            self.assertGreaterEqual(view.txt_title.width(), 380)
-            self.assertGreaterEqual(view.combo_member_top.width(), 280)
-
-            # Row 2 RTL ordering: templates rightmost -> goal -> days -> level leftmost
-            self.assertGreater(view.combo_templates.geometry().x(), view.combo_goal.geometry().x())
-            self.assertGreater(view.combo_goal.geometry().x(), view.combo_days.geometry().x())
-            self.assertGreater(view.combo_days.geometry().x(), view.combo_level.geometry().x())
-
-            # Zero horizontal overlap in Row 1 and Row 2
-            self.assertGreaterEqual(view.txt_title.geometry().x(), view.combo_member_top.geometry().right())
-            self.assertGreaterEqual(view.combo_templates.geometry().x(), view.combo_goal.geometry().right())
-            self.assertGreaterEqual(view.combo_goal.geometry().x(), view.combo_days.geometry().right())
-            self.assertGreaterEqual(view.combo_days.geometry().x(), view.combo_level.geometry().right())
-
-            # 5) Bi-directional sync between combo_member_top and combo_member
+            # 5) Bi-directional sync between combo_member_top and combo_member (unified single widget)
             view.combo_member_top.setCurrentIndex(0)
             self.assertEqual(view.combo_member.currentData(), 1)
             view.combo_member.setCurrentIndex(1)
@@ -111,6 +104,9 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
 
             # Manual typing in combo_member_top resolves cleanly in assign_plan()
             view.txt_title.setText("برنامه تخصصی افزایش حجم و قدرت بالاتنه")
+            view._days_data = [{"day_title": "روز سینه و پا", "exercises": []}]
+            view._rebuild_day_adapters()
+            view._sync_combo_days_silently()
             _, tbl = view.day_tables[0]
             view.add_exercise_row(tbl, [ex_item])
             tbl.cellWidget(0, 0).setCurrentIndex(0)
@@ -122,10 +118,7 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
                  patch("nemov.views.workout_editor_view.WorkoutService.create_workout_plan", return_value=SimpleNamespace(id=99, title="x")), \
                  patch("nemov.views.workout_editor_view.WorkoutService.assign_plan_to_member") as m_ap, \
                  patch("nemov.views.workout_editor_view.QMessageBox.information"), \
-                 patch.object(view, "_handle_unregistered_exercises", return_value=True), \
-                 patch("nemov.views.workout_editor_view.IncompletePlanWarningDialog") as m_dlg:
-                from PyQt6.QtWidgets import QDialog
-                m_dlg.return_value.exec.return_value = QDialog.DialogCode.Accepted
+                 patch.object(view, "_handle_unregistered_exercises", return_value=True):
                 view.assign_plan()
                 m_ap.assert_called_once_with(2, 99)
 
@@ -222,7 +215,7 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
         qa_dir.mkdir(parents=True, exist_ok=True)
         ThemeManager.apply_theme("crimson_fury", self.app)
 
-        # 1) Workout table: Notes ("📝 توضیحات" / "📝 توضیحات ✓") and Delete ("🗑️ حذف")
+        # 1) Workout Studio row cards: compact vector Notes & Delete buttons + auto-open inline note bar
         ex_list = [SimpleNamespace(id=1, name_fa="اسکوات هالتر", primary_muscle="پا", description="")]
         with patch("nemov.views.workout_editor_view.MemberService.get_all_members", return_value=[]), \
              patch("nemov.views.workout_editor_view.WorkoutService.get_all_plans", return_value=[]), \
@@ -232,33 +225,20 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             w_view.show()
             tbl = w_view.day_tables[0][1]
             w_view.add_exercise_row(tbl, ex_list)
-            # Also add a row with custom trainer notes so checkmark state is verified
-            tbl.insertRow(1)
-            w_view._create_exercise_row_widgets(tbl, 1, ex_list, {"trainer_notes": "تست", "is_custom": True})
+            w_view.add_exercise_row(tbl, ex_list, {"exercise_id": 1, "trainer_notes": "تست", "is_custom": True})
             self._pump()
 
-            for row_idx in (0, 1):
-                row_h = tbl.rowHeight(row_idx)
-                row_top = tbl.rowViewportPosition(row_idx)
-                btn_notes = tbl.cellWidget(row_idx, 6)
-                btn_del = tbl.cellWidget(row_idx, 7)
+            self.assertEqual(len(w_view._row_cards), 2)
+            for row_idx, expected_note_open in ((0, False), (1, True)):
+                card = w_view._row_cards[row_idx]
+                self.assertFalse(card.btn_notes.icon().isNull())
+                self.assertFalse(card.btn_delete.icon().isNull())
+                self.assertEqual(card.btn_notes.size().width(), 24)
+                self.assertEqual(card.btn_delete.size().width(), 24)
+                self.assertEqual(card.note_bar.isVisible(), expected_note_open)
+                self.assertLessEqual(card.btn_delete.mapTo(card, QPoint(card.btn_delete.width() - 1, 0)).x(), card.width())
 
-                self.assertIn("توضیحات", btn_notes.text())
-                self.assertGreaterEqual(btn_notes.geometry().y() - row_top, 4)
-                self.assertLessEqual(btn_notes.geometry().bottom() - row_top, row_h - 4)
-                self.assertLessEqual(btn_notes.width(), tbl.columnWidth(6) - 10)
-                fm_n = QFontMetrics(btn_notes.font())
-                self.assertLess(fm_n.horizontalAdvance(btn_notes.text()) + 12, btn_notes.width())
-
-                self.assertIn("حذف", btn_del.text())
-                self.assertIn("🗑", btn_del.text())
-                self.assertGreaterEqual(btn_del.geometry().y() - row_top, 4)
-                self.assertLessEqual(btn_del.geometry().bottom() - row_top, row_h - 4)
-                self.assertLessEqual(btn_del.width(), tbl.columnWidth(7) - 10)
-                fm_d = QFontMetrics(btn_del.font())
-                self.assertLess(fm_d.horizontalAdvance("حذف") + 24, btn_del.width())
-
-            tbl.grab().save(str(qa_dir / "workout_table_buttons_qa.png"))
+            w_view.rows_scroll.grab().save(str(qa_dir / "workout_table_buttons_qa.png"))
             w_view.close()
 
         # 2) Nutrition table: Delete ("🗑️ حذف") inside food rows
@@ -908,7 +888,7 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             notes="تست لوگو",
             trainer_name="مربی",
             created_at=None,
-            days=[SimpleNamespace(day_title="روز اول — سینه", workout_exercises=[ex_item])],
+            days=[SimpleNamespace(day_number=1, day_title="روز اول — سینه", workout_exercises=[ex_item])],
         )
         with patch("nemov.services.branding_service.BrandingService.get_club_info", return_value={"club_name": "", "club_logo_path": ""}), \
              patch("nemov.services.branding_service.BrandingService.get_pdf_logo_path", wraps=BrandingService.get_pdf_logo_path) as spy_pdf_logo:

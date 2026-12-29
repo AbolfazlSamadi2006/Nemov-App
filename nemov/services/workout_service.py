@@ -1,12 +1,31 @@
 from datetime import datetime
+from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 from nemov.database.connection import get_session, mark_data_changed
 from nemov.models.database_models import (
     Exercise, WorkoutPlan, WorkoutDay, WorkoutExercise, WorkoutAssignment, HealthRecord
 )
 from nemov.utils.jalali_date import get_today_shamsi
+from nemov.utils.workout_helpers import normalize_set_type
 
 class WorkoutService:
+    @staticmethod
+    def get_exercises_cache_signature(include_unlisted: bool = False) -> tuple:
+        """Returns a lightweight `(count, max_id, max_updated_at)` tuple for cache invalidation."""
+        session = get_session()
+        try:
+            query = session.query(
+                func.count(Exercise.id),
+                func.max(Exercise.id),
+                func.max(Exercise.updated_at),
+            )
+            if not include_unlisted:
+                query = query.filter((Exercise.is_unlisted == False) | (Exercise.is_unlisted == None))
+            cnt, max_id, max_upd = query.one()
+            return (int(cnt or 0), int(max_id or 0), str(max_upd) if max_upd is not None else "")
+        finally:
+            session.close()
+
     @staticmethod
     def get_all_exercises(muscle_group: str = None, equipment: str = None, search_query: str = None, include_unlisted: bool = False):
         session = get_session()
@@ -195,6 +214,7 @@ class WorkoutService:
                         weight_suggestion=ex_info.get("weight_suggestion"),
                         rest_seconds=int(ex_info.get("rest_seconds", 60)),
                         tempo=ex_info.get("tempo"),
+                        set_type=normalize_set_type(ex_info.get("set_type")),
                         order_index=idx,
                         trainer_notes=ex_info.get("trainer_notes")
                     )
@@ -414,6 +434,7 @@ class WorkoutService:
                         weight_suggestion=ex_info.get("weight_suggestion"),
                         rest_seconds=int(ex_info.get("rest_seconds", 60)),
                         tempo=ex_info.get("tempo"),
+                        set_type=normalize_set_type(ex_info.get("set_type")),
                         order_index=idx,
                         trainer_notes=ex_info.get("trainer_notes")
                     )

@@ -10,6 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pypdfium2 as pdfium
+from PyQt6.QtCore import QCoreApplication, QEvent
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication
 
@@ -47,9 +48,15 @@ class TestPdfThemeTopBarAndCleanNotes(unittest.TestCase):
 
     def setUp(self):
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="nemov_pdf_qa_"))
+        self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
         ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
 
     def tearDown(self):
+        self.app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
         ThemeManager.apply_theme("crimson_fury", self.app, animate=False)
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
@@ -97,6 +104,7 @@ class TestPdfThemeTopBarAndCleanNotes(unittest.TestCase):
             days_per_week=1,
             days=[
                 SimpleNamespace(
+                    day_number=1,
                     day_title="روز ۱: بالاتنه",
                     workout_exercises=[
                         SimpleNamespace(
@@ -176,30 +184,35 @@ class TestPdfThemeTopBarAndCleanNotes(unittest.TestCase):
             patch("nemov.services.workout_service.WorkoutService.get_all_plans", return_value=[]),
         ):
             we = WorkoutEditorView()
-            we.show()
-            self.app.processEvents()
+            try:
+                we.show()
+                self.app.processEvents()
 
-            tbl = we.day_tables[0][1]
-            we.add_exercise_row(tbl)
-            cmb = tbl.cellWidget(0, 0)
-            btn_notes = tbl.cellWidget(0, 6)
-            cmb.setCurrentIndex(cmb.findData(1))
-            self.app.processEvents()
+                tbl = we.day_tables[0][1]
+                we.add_exercise_row(tbl)
+                cmb = tbl.cellWidget(0, 0)
+                btn_notes = tbl.cellWidget(0, 6)
+                cmb.setCurrentIndex(0)
+                self.app.processEvents()
 
-            # Selecting exercise from bank keeps trainer_notes EMPTY
-            self.assertEqual(btn_notes.property("trainer_notes"), "")
-            self.assertFalse(bool(btn_notes.property("is_custom")))
+                # Selecting exercise from bank keeps trainer_notes EMPTY
+                self.assertEqual(btn_notes.property("trainer_notes"), "")
+                self.assertFalse(bool(btn_notes.property("is_custom")))
 
-            # Loading a row with explicit manual trainer_notes preserves it
-            r2 = tbl.rowCount()
-            tbl.insertRow(r2)
-            we._create_exercise_row_widgets(
-                tbl, r2, [ex], data={"exercise_id": 1, "trainer_notes": "نکته اختصاصی مربی"}
-            )
-            btn2 = tbl.cellWidget(r2, 6)
-            self.assertEqual(btn2.property("trainer_notes"), "نکته اختصاصی مربی")
-            self.assertTrue(bool(btn2.property("is_custom")))
-            we.close()
+                # Loading a row with explicit manual trainer_notes preserves it
+                r2 = tbl.rowCount()
+                we.add_exercise_row(
+                    tbl, [ex], ex_data={"exercise_id": 1, "trainer_notes": "نکته اختصاصی مربی"}
+                )
+                btn2 = tbl.cellWidget(r2, 6)
+                self.assertEqual(btn2.property("trainer_notes"), "نکته اختصاصی مربی")
+                self.assertTrue(bool(btn2.property("is_custom")))
+            finally:
+                we.close()
+                we.deleteLater()
+                self.app.processEvents()
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                self.app.processEvents()
 
 
 if __name__ == "__main__":
