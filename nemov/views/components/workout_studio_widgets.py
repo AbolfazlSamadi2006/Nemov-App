@@ -3535,6 +3535,9 @@ class WorkoutExerciseRowCard(QFrame):
         self._drag_over = False
         self._press_pos: Optional[QPoint] = None
         self._field_states: Dict[str, str] = {}
+        self._corner_radii: Tuple[int, int, int, int] = (10, 10, 10, 10)
+        self._accent_stripe_color: Optional[str] = None
+        self._drag_top_color: Optional[str] = None
 
         note_val = str(self.ex_data.get("trainer_notes") or "").strip()
         self._note_open = bool(note_val)
@@ -3549,12 +3552,14 @@ class WorkoutExerciseRowCard(QFrame):
 
         # ---- Main Single Row ----
         row_w = QWidget(self)
+        row_w.setObjectName("ex_row_transparent_wrap")
         rl = QHBoxLayout(row_w)
         rl.setContentsMargins(10, 6, 10, 6)
         rl.setSpacing(5)
 
         # Col 0: Grip + Index
         idx_w = QWidget(row_w)
+        idx_w.setObjectName("ex_row_transparent_wrap")
         idx_w.setFixedWidth(_ROW_COL_WIDTHS["idx"])
         idx_w.setCursor(Qt.CursorShape.OpenHandCursor)
         il = QHBoxLayout(idx_w)
@@ -3570,6 +3575,7 @@ class WorkoutExerciseRowCard(QFrame):
 
         # Col 1: Static Exercise Name + muscle pill + vector caution chip + subtitle
         name_w = QWidget(row_w)
+        name_w.setObjectName("ex_row_transparent_wrap")
         name_w.setMinimumWidth(135)
         name_w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         nl = QVBoxLayout(name_w)
@@ -3662,6 +3668,7 @@ class WorkoutExerciseRowCard(QFrame):
 
         # Col 2: Set Type Combo OR Paired Read-Only Badge
         st_wrap = QWidget(row_w)
+        st_wrap.setObjectName("ex_row_transparent_wrap")
         st_wrap.setFixedWidth(_ROW_COL_WIDTHS["set_type"])
         sl = QHBoxLayout(st_wrap)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -3708,6 +3715,7 @@ class WorkoutExerciseRowCard(QFrame):
 
         # Col 8: Compact action buttons
         act_w = QWidget(row_w)
+        act_w.setObjectName("ex_row_transparent_wrap")
         act_w.setFixedWidth(_ROW_COL_WIDTHS["actions"])
         al = QHBoxLayout(act_w)
         al.setContentsMargins(0, 0, 0, 0)
@@ -3934,29 +3942,43 @@ class WorkoutExerciseRowCard(QFrame):
 
         is_super = (kind == "superset" and role in ("leader", "paired"))
         is_tri = (kind == "triset" and role in ("leader", "paired"))
+        self._corner_radii = (tl, tr, bl, br)
         if self._drag_over:
-            bd_rule = f"border: 1px solid {tok['border_strong']}; border-top: 2px solid {tok['accent']};"
+            bd_col = str(tok["border_strong"])
+            self._drag_top_color = str(tok["accent"])
+            self._accent_stripe_color = None
             bg_col = str(tok["surface2"])
         elif is_super:
-            bd_rule = f"border: 1px solid {tok['emerald_bd']}; border-right: 4px solid {tok['emerald']};"
+            bd_col = str(tok["emerald_bd"])
+            self._accent_stripe_color = str(tok["emerald"])
+            self._drag_top_color = None
             bg_col = str(tok["surface2"])
         elif is_tri:
-            bd_rule = f"border: 1px solid {tok['purple_bd']}; border-right: 4px solid {tok['purple']};"
+            bd_col = str(tok["purple_bd"])
+            self._accent_stripe_color = str(tok["purple"])
+            self._drag_top_color = None
             bg_col = str(tok["surface2"])
         else:
-            bd_rule = f"border: 1px solid {tok['border']};"
+            bd_col = str(tok["border"])
+            self._accent_stripe_color = None
+            self._drag_top_color = None
             bg_col = str(tok["surface2"] if self.row_idx % 2 == 0 else tok["surface"])
 
         self.setStyleSheet(f"""
             QFrame#workout_ex_row_card {{
                 background-color: {bg_col};
-                {bd_rule}
+                border: 1px solid {bd_col};
                 border-top-left-radius: {tl}px;
                 border-top-right-radius: {tr}px;
                 border-bottom-left-radius: {bl}px;
                 border-bottom-right-radius: {br}px;
             }}
+            QWidget#ex_row_transparent_wrap {{
+                background: transparent;
+                border: none;
+            }}
         """)
+        self.update()
 
         self._lbl_grip.setPixmap(_draw_grip_pixmap(str(tok["muted"])))
         self._lbl_idx.setStyleSheet(f"color: {tok['muted']}; font-size: 11px; font-weight: bold; background: transparent; border: none;")
@@ -4111,6 +4133,38 @@ class WorkoutExerciseRowCard(QFrame):
             event.acceptProposedAction()
             return
         event.ignore()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self._accent_stripe_color and not self._drag_top_color:
+            return
+        r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        tl, tr, bl, br = (max(0.0, float(v) - 1.0) for v in self._corner_radii)
+        path = QPainterPath()
+        path.moveTo(r.left() + tl, r.top())
+        path.lineTo(r.right() - tr, r.top())
+        if tr > 0:
+            path.arcTo(QRectF(r.right() - 2.0 * tr, r.top(), 2.0 * tr, 2.0 * tr), 90.0, -90.0)
+        path.lineTo(r.right(), r.bottom() - br)
+        if br > 0:
+            path.arcTo(QRectF(r.right() - 2.0 * br, r.bottom() - 2.0 * br, 2.0 * br, 2.0 * br), 0.0, -90.0)
+        path.lineTo(r.left() + bl, r.bottom())
+        if bl > 0:
+            path.arcTo(QRectF(r.left(), r.bottom() - 2.0 * bl, 2.0 * bl, 2.0 * bl), 270.0, -90.0)
+        path.lineTo(r.left(), r.top() + tl)
+        if tl > 0:
+            path.arcTo(QRectF(r.left(), r.top(), 2.0 * tl, 2.0 * tl), 180.0, -90.0)
+        path.closeSubpath()
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setClipPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        if self._accent_stripe_color:
+            p.fillRect(QRectF(float(self.width()) - 5.0, 0.0, 5.0, float(self.height())), QColor(self._accent_stripe_color))
+        if self._drag_top_color:
+            p.fillRect(QRectF(0.0, 0.0, float(self.width()), 3.0), QColor(self._drag_top_color))
+        p.end()
 
 
 # =========================================================================

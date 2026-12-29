@@ -1410,6 +1410,53 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
             self.assertGreaterEqual(empty.height(), we.rows_scroll.viewport().height() - 12)
             we.close()
 
+    def test_18_row_card_smooth_rounded_corners_no_asymmetric_qss_border(self):
+        from nemov.utils.theme_manager import ThemeManager
+        from nemov.views.components.workout_studio_widgets import WorkoutExerciseRowCard
+
+        cases = [
+            ("single", {"role": "single", "kind": "single"}, "single", False),
+            ("superset", {"role": "leader", "kind": "superset"}, "start", True),
+            ("single", {"role": "paired", "kind": "superset"}, "end", True),
+            ("triset", {"role": "leader", "kind": "triset"}, "start", True),
+            ("single", {"role": "paired", "kind": "triset"}, "mid", True),
+        ]
+        for theme_key in ("crimson_fury", "olympic_white"):
+            ThemeManager.apply_theme(theme_key, self.app, animate=False)
+            for idx, (st, r_info, g_pos, expect_stripe) in enumerate(cases):
+                card = WorkoutExerciseRowCard(
+                    day_idx=0,
+                    row_idx=idx,
+                    total_rows=len(cases),
+                    ex_data={
+                        "exercise_id": idx + 1,
+                        "exercise_text": "استپ",
+                        "muscle_key": "legs",
+                        "equipment": "bodyweight",
+                        "sets": 3,
+                        "reps": "12",
+                        "rest_seconds": 60,
+                        "set_type": st,
+                    },
+                    role_info=r_info,
+                    group_pos=g_pos,
+                )
+                self._widgets.append(card)
+                qss = card.styleSheet()
+                self.assertNotIn("border-right:", qss)
+                self.assertNotIn("border-top:", qss)
+                self.assertIn("QWidget#ex_row_transparent_wrap", qss)
+                if expect_stripe:
+                    self.assertIsNotNone(card._accent_stripe_color)
+                else:
+                    self.assertIsNone(card._accent_stripe_color)
+                card.resize(920, 66)
+                card.show()
+                self.app.processEvents()
+                pm = card.grab()
+                self.assertFalse(pm.isNull())
+                card.close()
+
 
 if __name__ == "__main__":
     unittest.main()
