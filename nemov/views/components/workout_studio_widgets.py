@@ -64,7 +64,10 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
     QStyledItemDelegate,
+    QStyleOptionComboBox,
+    QStylePainter,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -3471,6 +3474,29 @@ class WorkoutTableHeader(QFrame):
             lbl.setStyleSheet(f"color: {tok['muted']}; font-size: 11px; font-weight: bold; background: transparent; border: none;")
 
 
+class _CenteredSetTypeCombo(NoWheelComboBox):
+    """NoWheelComboBox that horizontally & vertically centers its closed display text without colliding with the dropdown arrow."""
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        arrow_r = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, opt, QStyle.SubControl.SC_ComboBoxArrow, self
+        )
+        r = self.rect()
+        if arrow_r.isValid() and arrow_r.center().x() > r.center().x():
+            text_r = r.adjusted(4, 0, -(r.right() - arrow_r.left() + 2), 0)
+        elif arrow_r.isValid():
+            text_r = r.adjusted(arrow_r.right() + 2, 0, -4, 0)
+        else:
+            text_r = r.adjusted(6, 0, -6, 0)
+        fm = painter.fontMetrics()
+        elided = fm.elidedText(self.currentText(), Qt.TextElideMode.ElideRight, max(10, text_r.width()))
+        painter.drawText(text_r, int(Qt.AlignmentFlag.AlignCenter), elided)
+
+
 class WorkoutExerciseRowCard(QFrame):
     """
     Compact single-row exercise card featuring:
@@ -3557,7 +3583,8 @@ class WorkoutExerciseRowCard(QFrame):
         name_w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         nl = QVBoxLayout(name_w)
         nl.setContentsMargins(0, 0, 0, 0)
-        nl.setSpacing(2)
+        nl.setSpacing(1)
+        nl.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         top_l = QHBoxLayout()
         top_l.setContentsMargins(0, 0, 0, 0)
@@ -3566,6 +3593,11 @@ class WorkoutExerciseRowCard(QFrame):
         self.lbl_name = QLabel(ex_name, name_w)
         self.lbl_name.setObjectName("ex_row_title")
         self.lbl_name.setWordWrap(False)
+        self.lbl_name.setAlignment(
+            Qt.AlignmentFlag.AlignRight
+            | Qt.AlignmentFlag.AlignAbsolute
+            | Qt.AlignmentFlag.AlignVCenter
+        )
         self.lbl_name.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self.lbl_name.setToolTip(ex_name)
         top_l.addWidget(self.lbl_name)
@@ -3650,11 +3682,16 @@ class WorkoutExerciseRowCard(QFrame):
             self.lbl_paired.setToolTip(f"این حرکت به‌صورت {pair_word} به حرکت بالایی متصل است")
             sl.addWidget(self.lbl_paired)
         else:
-            cmb = NoWheelComboBox(st_wrap)
+            cmb = _CenteredSetTypeCombo(st_wrap)
             cmb.setFixedHeight(28)
             cmb.setCursor(Qt.CursorShape.PointingHandCursor)
             for st in SET_TYPES:
                 cmb.addItem(st["label"], st["id"])
+                cmb.setItemData(
+                    cmb.count() - 1,
+                    Qt.AlignmentFlag.AlignCenter,
+                    Qt.ItemDataRole.TextAlignmentRole,
+                )
             cur_st = normalize_set_type(self.ex_data.get("set_type"))
             idx_st = cmb.findData(cur_st)
             if idx_st >= 0:

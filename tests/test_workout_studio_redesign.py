@@ -1245,6 +1245,67 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         self._widgets.append(c_other)
         self.assertIsNone(c_other._lbl_sub)
 
+    def test_15_row_card_vertical_centering_and_centered_set_type_combo(self):
+        from nemov.utils.theme_manager import ThemeManager
+        from nemov.views.components.workout_studio_widgets import (
+            NoWheelComboBox,
+            WorkoutExerciseRowCard,
+        )
+
+        expected_align = (
+            Qt.AlignmentFlag.AlignRight
+            | Qt.AlignmentFlag.AlignAbsolute
+            | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        for theme_key in ("crimson_fury", "olympic_white"):
+            ThemeManager.apply_theme(theme_key, self.app, animate=False)
+            for set_type, role_info in [
+                ("superset", {"role": "head", "kind": "superset"}),
+                ("single", {"role": "single", "kind": "single"}),
+            ]:
+                card = WorkoutExerciseRowCard(
+                    day_idx=0,
+                    row_idx=0,
+                    total_rows=2,
+                    ex_data={
+                        "exercise_id": 10,
+                        "exercise_text": "استپ آپ تک پا با اسمیت",
+                        "muscle_key": "legs",
+                        "equipment": "machine",
+                        "name_en": "استپ آپ تک پا با اسمیت",
+                        "sets": 3,
+                        "reps": "10-12",
+                        "rest_seconds": 60,
+                        "set_type": set_type,
+                    },
+                    role_info=role_info,
+                )
+                self._widgets.append(card)
+                nl = card.lbl_name.parentWidget().layout()
+                self.assertIsNotNone(nl)
+                self.assertTrue(bool(nl.alignment() & Qt.AlignmentFlag.AlignVCenter))
+                self.assertEqual(nl.spacing(), 1)
+                self.assertEqual(card.lbl_name.alignment(), expected_align)
+
+                cmb = card.combo_set_type
+                self.assertIsNotNone(cmb)
+                self.assertIsInstance(cmb, NoWheelComboBox)
+                self.assertEqual(type(cmb).__name__, "_CenteredSetTypeCombo")
+                self.assertGreater(cmb.count(), 0)
+                for i in range(cmb.count()):
+                    self.assertEqual(
+                        cmb.itemData(i, Qt.ItemDataRole.TextAlignmentRole),
+                        Qt.AlignmentFlag.AlignCenter,
+                    )
+
+                card.resize(940, 68)
+                card.show()
+                self.app.processEvents()
+                pm = card.grab()
+                self.assertFalse(pm.isNull())
+                card.close()
+
 
 if __name__ == "__main__":
     unittest.main()
