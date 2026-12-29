@@ -103,7 +103,8 @@ def add_months_shamsi(shamsi_str: str, months: int) -> str:
         month = j_date.month + months
         year = j_date.year + (month - 1) // 12
         month = (month - 1) % 12 + 1
-        day = min(j_date.day, 29 if month == 12 else 30 if month > 6 else 31)
+        esfand_days = 30 if jdatetime.date(year, 1, 1).isleap() else 29
+        day = min(j_date.day, esfand_days if month == 12 else 30 if month > 6 else 31)
         new_date = jdatetime.date(year, month, day)
         return new_date.strftime("%Y/%m/%d")
     except Exception:

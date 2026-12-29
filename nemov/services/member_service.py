@@ -387,6 +387,8 @@ class MemberService:
             for m in members:
                 if not m.birth_date_shamsi:
                     continue
+                if not (m.membership_expire_shamsi or "").strip() or not is_membership_active(m.membership_expire_shamsi):
+                    continue
                 try:
                     b_date = parse_shamsi(m.birth_date_shamsi)
                     if include_today and b_date.month == today.month and b_date.day == today.day:

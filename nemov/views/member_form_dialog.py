@@ -879,7 +879,7 @@ class MemberFormDialog(QDialog):
         if status_val == "archived":
             dot_col, text_col, bg_rgba, border_rgba = "#9CA3AF", "#9CA3AF", "rgba(156,163,175,0.14)", "rgba(156,163,175,0.35)"
             pill_txt = "آرشیو شده"
-        elif status_val == "expired" or (exp_str and days_left < 0):
+        elif status_val == "expired" or not exp_str or days_left < 0:
             dot_col, text_col, bg_rgba, border_rgba = "#EF4444", "#F87171", "rgba(239,68,68,0.14)", "rgba(239,68,68,0.40)"
             pill_txt = "منقضی شده"
         elif exp_str and 0 <= days_left <= 5:
@@ -898,7 +898,7 @@ class MemberFormDialog(QDialog):
         if palette and not palette.is_dark:
             if status_val == "archived":
                 text_col = "#475569"
-            elif status_val == "expired" or (exp_str and days_left < 0):
+            elif status_val == "expired" or not exp_str or days_left < 0:
                 text_col = "#DC2626"
             elif exp_str and 0 <= days_left <= 5:
                 text_col = "#B45309"

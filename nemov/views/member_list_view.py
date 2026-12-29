@@ -122,22 +122,7 @@ class MemberListView(QWidget):
 
         self.btn_bulk_delete = QPushButton("🗑️ حذف انتخاب‌شده‌ها")
         self.btn_bulk_delete.setEnabled(False)
-        self.btn_bulk_delete.setStyleSheet("""
-            QPushButton {
-                background-color: #DC2626;
-                color: #FFFFFF;
-                font-weight: bold;
-                border-radius: 6px;
-                padding: 6px 14px;
-            }
-            QPushButton:hover {
-                background-color: #B91C1C;
-            }
-            QPushButton:disabled {
-                background-color: #4B5563;
-                color: #9CA3AF;
-            }
-        """)
+        self._apply_bulk_delete_btn_style()
         self.btn_bulk_delete.clicked.connect(self.bulk_delete_members)
 
         controls.addWidget(QLabel("جستجو:"))
@@ -180,7 +165,7 @@ class MemberListView(QWidget):
         self.table.setColumnWidth(5, 95)
 
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        self.table.setColumnWidth(6, 125)
+        self.table.setColumnWidth(6, 160)
 
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Fixed)
         self.table.setColumnWidth(7, 304)
@@ -212,10 +197,10 @@ class MemberListView(QWidget):
         col3_w = 105
         col4_w = 105
         col5_w = 95
-        col6_w = 125
+        col6_w = 160
         col7_w = 304
         min_col1_w = 110
-        min_total = col0_w + min_col1_w + col2_w + col3_w + col4_w + col5_w + col6_w + col7_w  # 1014px
+        min_total = col0_w + min_col1_w + col2_w + col3_w + col4_w + col5_w + col6_w + col7_w  # 1049px
 
         if vw >= min_total:
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -224,7 +209,7 @@ class MemberListView(QWidget):
             c3 = min(120, col3_w + int(extra * 0.04))
             c4 = min(120, col4_w + int(extra * 0.04))
             c5 = min(110, col5_w + int(extra * 0.03))
-            c6 = min(150, col6_w + int(extra * 0.06))
+            c6 = min(178, col6_w + int(extra * 0.06))
             self.table.setColumnWidth(2, c2)
             self.table.setColumnWidth(3, c3)
             self.table.setColumnWidth(4, c4)
@@ -407,11 +392,13 @@ class MemberListView(QWidget):
                     status_item = QTableWidgetItem(status_text)
                     status_item.setForeground(Qt.GlobalColor.red)
                 elif 0 <= days_left <= 5:
-                    status_text = f"در آستانه انقضا ({days_left} روز) 🟡"
+                    fa_days = str(days_left).translate(_FA_DIGITS_TRANS)
+                    status_text = f"در آستانه انقضا ({fa_days} روز) 🟡"
                     status_item = QTableWidgetItem(status_text)
                     status_item.setForeground(Qt.GlobalColor.yellow)
                 else:
-                    status_text = f"فعال ({days_left} روز) 🟢"
+                    fa_days = str(days_left).translate(_FA_DIGITS_TRANS)
+                    status_text = f"فعال ({fa_days} روز) 🟢"
                     status_item = QTableWidgetItem(status_text)
                     status_item.setForeground(Qt.GlobalColor.green)
                 status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -787,6 +774,42 @@ class MemberListView(QWidget):
                     if circ_pix is not None and not circ_pix.isNull():
                         lbl_photo.setPixmap(circ_pix)
 
+    def _apply_bulk_delete_btn_style(self, palette=None) -> None:
+        if palette is None:
+            try:
+                from nemov.utils.theme_manager import ThemeManager
+                palette = ThemeManager.get_current_palette()
+            except Exception:
+                palette = None
+        is_dark = bool(getattr(palette, "is_dark", True)) if palette is not None else True
+        if is_dark:
+            disabled_bg = "#4B5563"
+            disabled_text = "#9CA3AF"
+        else:
+            disabled_bg = "#CBD5E1"
+            disabled_text = "#64748B"
+        if not hasattr(self, "btn_bulk_delete") or self.btn_bulk_delete is None:
+            return
+        self.btn_bulk_delete.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #DC2626;
+                color: #FFFFFF;
+                font-weight: bold;
+                border: 1px solid #DC2626;
+                border-radius: 6px;
+                padding: 6px 14px;
+            }}
+            QPushButton:hover {{
+                background-color: #B91C1C;
+                border-color: #B91C1C;
+            }}
+            QPushButton:disabled {{
+                background-color: {disabled_bg};
+                border-color: {disabled_bg};
+                color: {disabled_text};
+            }}
+        """)
+
     def _apply_theme_style(self) -> None:
         try:
             from nemov.utils.theme_manager import ThemeManager
@@ -795,6 +818,7 @@ class MemberListView(QWidget):
             return
         self._apply_member_cells_theme(palette)
         self._apply_bulk_archive_btn_style(getattr(self, "_bulk_archive_mode", "archive"), palette)
+        self._apply_bulk_delete_btn_style(palette)
 
     def _on_theme_changed(self, theme_key: str):
         try:

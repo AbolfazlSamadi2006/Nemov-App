@@ -15,7 +15,9 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from nemov.database.connection import init_db
+from nemov.database.connection import get_session, init_db
+from nemov.models.database_models import Member, NutritionPlan, WorkoutPlan
+from nemov.utils.jalali_date import add_days_shamsi, get_today_shamsi
 from nemov.utils.theme_manager import ThemeManager
 from nemov.views.food_library_dialog import FoodLibraryDialog
 from nemov.views.accounting_view import AccountingView
@@ -28,6 +30,7 @@ class TestTableActionButtonsGeometry(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         init_db()
+        cls._seed_minimal_records_if_empty()
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         for fp in (
@@ -37,6 +40,47 @@ class TestTableActionButtonsGeometry(unittest.TestCase):
             if fp.exists():
                 QFontDatabase.addApplicationFont(str(fp))
         cls.app.setFont(QFont("Vazirmatn", 11))
+
+    @classmethod
+    def _seed_minimal_records_if_empty(cls):
+        today = get_today_shamsi()
+        session = get_session()
+        try:
+            dirty = False
+            if session.query(Member).count() == 0:
+                session.add(Member(
+                    first_name="آرش",
+                    last_name="تست هندسه",
+                    phone="09120000099",
+                    gender="male",
+                    membership_type="12_sessions",
+                    membership_start_shamsi=today,
+                    membership_expire_shamsi=add_days_shamsi(today, 20),
+                    status="active",
+                ))
+                dirty = True
+            if session.query(WorkoutPlan).count() == 0:
+                session.add(WorkoutPlan(
+                    title="الگوی تمرینی تست هندسه",
+                    goal="hypertrophy",
+                    days_per_week=3,
+                    training_level="intermediate",
+                ))
+                dirty = True
+            if session.query(NutritionPlan).count() == 0:
+                session.add(NutritionPlan(
+                    title="الگوی غذایی تست هندسه",
+                    goal="muscle_gain",
+                    target_calories=2500.0,
+                    target_protein=160.0,
+                    target_carbs=280.0,
+                    target_fat=70.0,
+                ))
+                dirty = True
+            if dirty:
+                session.commit()
+        finally:
+            session.close()
 
     def setUp(self):
         self._widgets = []

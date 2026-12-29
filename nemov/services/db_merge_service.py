@@ -6,6 +6,8 @@ import re
 import sqlite3
 from typing import Any, Iterable
 
+from nemov.utils.jalali_date import format_shamsi
+
 _PERSIAN_DIGIT_TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 
 
@@ -219,10 +221,10 @@ def _merge_members(
                 if f in cols and f in sr_keys and _is_empty(match.get(f)) and not _is_empty(sr[f]):
                     updates[f] = sr[f]
 
-            rem_exp = _norm(sr["membership_expire_shamsi"]) if "membership_expire_shamsi" in sr_keys else ""
-            dst_exp = _norm(match.get("membership_expire_shamsi"))
+            rem_exp = format_shamsi(_norm(sr["membership_expire_shamsi"])) if "membership_expire_shamsi" in sr_keys else ""
+            dst_exp = format_shamsi(_norm(match.get("membership_expire_shamsi")))
             if rem_exp and (not dst_exp or rem_exp > dst_exp):
-                updates["membership_expire_shamsi"] = sr["membership_expire_shamsi"]
+                updates["membership_expire_shamsi"] = rem_exp
                 if "membership_start_shamsi" in cols and not _is_empty(sr["membership_start_shamsi"]):
                     updates["membership_start_shamsi"] = sr["membership_start_shamsi"]
                 if "membership_type" in cols and not _is_empty(sr["membership_type"]):

@@ -355,11 +355,13 @@ class DashboardView(QWidget):
                 status_item = QTableWidgetItem(status_text)
                 status_item.setForeground(Qt.GlobalColor.red)
             elif 0 <= days_left <= 5:
-                status_text = f"در آستانه انقضا ({days_left} روز) 🟡"
+                fa_days = str(days_left).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+                status_text = f"در آستانه انقضا ({fa_days} روز) 🟡"
                 status_item = QTableWidgetItem(status_text)
                 status_item.setForeground(Qt.GlobalColor.yellow)
             else:
-                status_text = f"فعال ({days_left} روز باقی‌مانده) 🟢"
+                fa_days = str(days_left).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+                status_text = f"فعال ({fa_days} روز باقی‌مانده) 🟢"
                 status_item = QTableWidgetItem(status_text)
                 status_item.setForeground(Qt.GlobalColor.green)
 

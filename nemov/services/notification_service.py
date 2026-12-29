@@ -129,7 +129,8 @@ class NotificationService:
 
             # 2. Process Expiration / Tuition Notifications
             for member, delta in upcoming_exps:
-                fa_exp = str(member.membership_expire_shamsi or "").translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+                norm_exp = format_shamsi(member.membership_expire_shamsi or "")
+                fa_exp = norm_exp.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
                 if delta == 0:
                     n_type = "expire_today"
                     raw_text = f"🚨 موعد شهریه: {member.full_name}"
@@ -139,7 +140,7 @@ class NotificationService:
                     raw_text = f"⏳ سررسید فردا: {member.full_name}"
                     desc_text = f"فردا پایان اعتبار شهریه {member.full_name} است — تاریخ انقضا: {fa_exp}"
 
-                n_key = f"exp_{member.id}_{member.membership_expire_shamsi}_{today_shamsi}_{delta}"
+                n_key = f"exp_{member.id}_{norm_exp}_{today_shamsi}_{delta}"
                 rec = session.query(NotificationHistory).filter_by(notif_key=n_key).first()
                 if not rec:
                     rec = NotificationHistory(

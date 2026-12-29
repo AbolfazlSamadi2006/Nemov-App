@@ -2081,7 +2081,7 @@ class SmsView(QWidget):
         if exp_shamsi and str(exp_shamsi).strip():
             return "active" if is_membership_active(str(exp_shamsi)) else "expired"
 
-        return "active" if raw_status == "active" else "expired"
+        return "expired"
 
     def _status_display_meta(self, status_code: str, pal=None):
         if pal is None:
