@@ -864,9 +864,11 @@ class WorkoutEditorView(QWidget):
 
         # Stacked content: Page 0 = Single-Day View, Page 1 = Weekly Kanban Board View
         self.content_stack = QStackedWidget(self.main_card)
+        self.content_stack.setObjectName("studio_content_stack")
 
         # --- Page 0: Single-Day Detail View ---
         day_page = QWidget(self.content_stack)
+        day_page.setObjectName("studio_day_page")
         dp_lay = QVBoxLayout(day_page)
         dp_lay.setContentsMargins(0, 0, 0, 0)
         dp_lay.setSpacing(7)
@@ -900,6 +902,7 @@ class WorkoutEditorView(QWidget):
         self.rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.rows_scroll.verticalScrollBar().valueChanged.connect(self._on_rows_scrolled)
+        self.rows_scroll.viewport().setObjectName("workout_rows_viewport")
 
         self._rows_host = QWidget()
         self._rows_host.setObjectName("workout_rows_host")
@@ -1038,7 +1041,10 @@ class WorkoutEditorView(QWidget):
                 border-radius: 13px;
             }}
             QScrollArea#day_tabs_scroll,
-            QScrollArea#workout_rows_scroll {{
+            QScrollArea#workout_rows_scroll,
+            QStackedWidget#studio_content_stack,
+            QWidget#studio_day_page,
+            QWidget#workout_rows_viewport {{
                 background: transparent;
                 border: none;
             }}
@@ -1744,6 +1750,7 @@ class WorkoutEditorView(QWidget):
         if not exs:
             empty = QFrame(self._rows_host)
             empty.setObjectName("empty_day_card")
+            empty.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             empty.setStyleSheet(f"""
                 QFrame#empty_day_card {{
                     background-color: {tok["surface2"]};
@@ -1754,6 +1761,7 @@ class WorkoutEditorView(QWidget):
             el = QVBoxLayout(empty)
             el.setContentsMargins(20, 34, 20, 34)
             el.setSpacing(6)
+            el.setAlignment(Qt.AlignmentFlag.AlignCenter)
             t1 = QLabel("هنوز حرکتی در این روز اضافه نشده است", empty)
             t1.setAlignment(Qt.AlignmentFlag.AlignCenter)
             t1.setStyleSheet(f"color: {tok['text_soft']}; font-size: 13px; font-weight: bold; background: transparent; border: none;")
@@ -1762,8 +1770,7 @@ class WorkoutEditorView(QWidget):
             t2.setStyleSheet(f"color: {tok['muted']}; font-size: 11px; background: transparent; border: none;")
             el.addWidget(t1)
             el.addWidget(t2)
-            self._rows_layout.addWidget(empty)
-            self._rows_layout.addStretch(1)
+            self._rows_layout.addWidget(empty, 1)
             return
 
         roles = compute_set_group_roles(exs)

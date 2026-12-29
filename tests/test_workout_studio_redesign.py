@@ -1379,6 +1379,37 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         self.assertAlmostEqual(we.btn_toggle_rail.current_angle(), 0.0, places=1)
         we.close()
 
+    def test_17_seamless_table_background_and_stretched_empty_day_card(self):
+        from PyQt6.QtWidgets import QFrame, QSizePolicy
+        from nemov.utils.theme_manager import ThemeManager
+        from nemov.views.workout_editor_view import WorkoutEditorView
+
+        for theme_key in ("crimson_fury", "olympic_white"):
+            ThemeManager.apply_theme(theme_key, self.app, animate=False)
+            we = WorkoutEditorView()
+            self._widgets.append(we)
+            we.resize(1280, 740)
+            we.show()
+            self.app.processEvents()
+
+            self.assertEqual(we.content_stack.objectName(), "studio_content_stack")
+            day_page = we.content_stack.widget(0)
+            self.assertEqual(day_page.objectName(), "studio_day_page")
+            self.assertEqual(we.rows_scroll.viewport().objectName(), "workout_rows_viewport")
+
+            qss = we.main_card.styleSheet()
+            self.assertIn("QStackedWidget#studio_content_stack", qss)
+            self.assertIn("QWidget#studio_day_page", qss)
+            self.assertIn("QWidget#workout_rows_viewport", qss)
+            self.assertIn("QLineEdit#studio_day_title_input", qss)
+
+            empty = we._rows_host.findChild(QFrame, "empty_day_card")
+            self.assertIsNotNone(empty)
+            self.assertEqual(empty.sizePolicy().verticalPolicy(), QSizePolicy.Policy.Expanding)
+            self.assertEqual(empty.layout().alignment(), Qt.AlignmentFlag.AlignCenter)
+            self.assertGreaterEqual(empty.height(), we.rows_scroll.viewport().height() - 12)
+            we.close()
+
 
 if __name__ == "__main__":
     unittest.main()
