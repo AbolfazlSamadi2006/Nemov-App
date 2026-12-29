@@ -1306,6 +1306,79 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
                 self.assertFalse(pm.isNull())
                 card.close()
 
+    def test_16_icon_only_rail_toggle_and_7_day_tabs_no_clipping(self):
+        from PyQt6.QtCore import QSize
+        from nemov.views.workout_editor_view import WorkoutEditorView
+
+        we = WorkoutEditorView()
+        self._widgets.append(we)
+        we.resize(1280, 740)
+        we.show()
+        self.app.processEvents()
+
+        # Record pill widths at 5 days, then grow to 6 and 7 days and assert ZERO size drop
+        while len(we._days_data) < 5:
+            we.add_day()
+        self.app.processEvents()
+        widths_5 = [p.sizeHint().width() for p in we.day_tabs_bar._pills]
+
+        we.add_day()
+        self.app.processEvents()
+        widths_6 = [p.sizeHint().width() for p in we.day_tabs_bar._pills[:5]]
+        self.assertEqual(widths_5, widths_6, "Day 1-5 tab widths must not shrink when adding Day 6")
+
+        we.add_day()
+        self.app.processEvents()
+        widths_7 = [p.sizeHint().width() for p in we.day_tabs_bar._pills[:5]]
+        self.assertEqual(widths_5, widths_7, "Day 1-5 tab widths must not shrink when adding Day 7")
+
+        self.assertEqual(we.btn_toggle_rail.text(), "پنل کناری")
+        self.assertEqual(we.btn_toggle_rail.height(), 32)
+        self.assertEqual(we.btn_toggle_rail.iconSize(), QSize(13, 13))
+        self.assertGreater(
+            we.btn_toggle_rail.geometry().x(),
+            we._tabs_scroll.geometry().x(),
+            "Rail toggle button must sit to the right of Day 1 tabs in RTL layout",
+        )
+        self.assertEqual(we.day_tabs_bar.count(), 7)
+        self.assertTrue(all(not p._compact for p in we.day_tabs_bar._pills))
+        self.assertTrue(all(not hasattr(p, "lbl_count") for p in we.day_tabs_bar._pills))
+
+        for w_size in ((1280, 740), (1366, 768)):
+            we.resize(*w_size)
+            self.app.processEvents()
+            tabs_w = we.day_tabs_bar.sizeHint().width()
+            vp_w = we._tabs_scroll.viewport().width()
+            print(f"[7DAY FIT {w_size[0]}x{w_size[1]}] tabs_hint={tabs_w}px viewport={vp_w}px")
+            self.assertLessEqual(
+                tabs_w,
+                vp_w,
+                f"7 day tabs overflow at {w_size}: tabs_hint={tabs_w} > viewport={vp_w}",
+            )
+
+        # Animated toggle starts both panel slide & chevron 180° rotation
+        self.assertTrue(we.library_rail.isVisible())
+        self.assertAlmostEqual(we.btn_toggle_rail.current_angle(), 0.0, places=1)
+        we.toggle_side_rail(animate=True)
+        from PyQt6.QtCore import QVariantAnimation
+        self.assertEqual(we._rail_anim.state(), QVariantAnimation.State.Running)
+        self.assertEqual(we.btn_toggle_rail._chevron_anim.state(), QVariantAnimation.State.Running)
+
+        # Instant state switches cleanly hide/show rail, rotate chevron 0° <-> 180°, and adjust workspace spacing
+        we.set_side_rail_visible(False, animate=False)
+        self.app.processEvents()
+        self.assertFalse(we.library_rail.isVisible())
+        self.assertEqual(we._workspace_lay.spacing(), 0)
+        self.assertAlmostEqual(we.btn_toggle_rail.current_angle(), 180.0, places=1)
+
+        we.set_side_rail_visible(True, animate=False)
+        self.app.processEvents()
+        self.assertTrue(we.library_rail.isVisible())
+        self.assertEqual(we._rail_host.width(), 296)
+        self.assertEqual(we._workspace_lay.spacing(), 10)
+        self.assertAlmostEqual(we.btn_toggle_rail.current_angle(), 0.0, places=1)
+        we.close()
+
 
 if __name__ == "__main__":
     unittest.main()

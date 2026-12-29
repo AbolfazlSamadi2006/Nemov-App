@@ -22,7 +22,17 @@ import copy
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QDialog,
@@ -73,6 +83,7 @@ from nemov.views.components.undo_delete_banner import UndoDeleteBanner
 from nemov.views.components.undo_redo_rocker import UndoRedoRockerWidget
 from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
 from nemov.views.components.workout_studio_widgets import (
+    AnimatedRailToggleButton,
     DraggableDayTabBar,
     HealthSeverityHeaderWidget,
     NoWheelComboBox,
@@ -86,7 +97,6 @@ from nemov.views.components.workout_studio_widgets import (
     _clear_layout_immediate,
     _draw_check_mark,
     _draw_plus,
-    _draw_rail_icon,
     _make_vector_icon,
     _slim_scrollbar_qss,
     get_studio_tokens,
@@ -776,12 +786,28 @@ class WorkoutEditorView(QWidget):
         # ---- Main Workspace: Collapsible Right Side Rail + Main Card ----
         workspace = QHBoxLayout()
         workspace.setSpacing(10)
+        self._workspace_lay = workspace
 
-        self.library_rail = QuickExerciseLibraryRail(self)
+        self._rail_host = QWidget(self)
+        self._rail_host.setObjectName("studio_rail_host")
+        self._rail_host.setFixedWidth(296)
+        rh_lay = QHBoxLayout(self._rail_host)
+        rh_lay.setContentsMargins(0, 0, 0, 0)
+        rh_lay.setSpacing(0)
+        rh_lay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.library_rail = QuickExerciseLibraryRail(self._rail_host)
         self.library_rail.add_single_requested.connect(self._on_library_add_single)
         self.library_rail.batch_add_requested.connect(self._on_library_batch_add)
         self.library_rail.add_custom_requested.connect(self._on_library_add_custom)
-        workspace.addWidget(self.library_rail)
+        rh_lay.addWidget(self.library_rail)
+        workspace.addWidget(self._rail_host)
+
+        self._rail_anim = QVariantAnimation(self)
+        self._rail_anim.setDuration(240)
+        self._rail_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._rail_anim.valueChanged.connect(self._on_rail_anim_tick)
+        self._rail_anim.finished.connect(self._on_rail_anim_finished)
 
         # Main Card (Fixed Shared Toolbar + Single-Day / Weekly Board Stack)
         self.main_card = QFrame(self)
@@ -792,7 +818,11 @@ class WorkoutEditorView(QWidget):
 
         # Shared Fixed Toolbar
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
+        toolbar.setSpacing(5)
+
+        self.btn_toggle_rail = AnimatedRailToggleButton(self.main_card)
+        self.btn_toggle_rail.clicked.connect(lambda: self.toggle_side_rail(animate=True))
+        toolbar.addWidget(self.btn_toggle_rail)
 
         self._tabs_scroll = QScrollArea(self.main_card)
         self._tabs_scroll.setObjectName("day_tabs_scroll")
@@ -813,15 +843,6 @@ class WorkoutEditorView(QWidget):
         self.lbl_board_hdr.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
         self.lbl_board_hdr.hide()
         toolbar.addWidget(self.lbl_board_hdr, 1)
-
-        self.btn_toggle_rail = QPushButton("پنل کناری", self.main_card)
-        self.btn_toggle_rail.setObjectName("studio_rail_toggle_btn")
-        self.btn_toggle_rail.setFixedHeight(32)
-        self.btn_toggle_rail.setIconSize(QSize(14, 14))
-        self.btn_toggle_rail.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_rail.setToolTip("نمایش یا مخفی کردن کتابخانه سریع حرکات و مانکن آناتومی")
-        self.btn_toggle_rail.clicked.connect(self.toggle_side_rail)
-        toolbar.addWidget(self.btn_toggle_rail)
 
         self.view_switcher = SlidingViewSwitcher(self.main_card)
         self.view_switcher.view_changed.connect(self._set_view_mode)
@@ -1118,7 +1139,7 @@ class WorkoutEditorView(QWidget):
     def _update_rail_toggle_style(self) -> None:
         tok = get_studio_tokens()
         if self._rail_visible:
-            self.btn_toggle_rail.setIcon(_make_vector_icon(_draw_rail_icon, 14, str(tok["accent"])))
+            self.btn_toggle_rail.set_icon_color(str(tok["accent"]))
             self.btn_toggle_rail.setStyleSheet(f"""
                 QPushButton#studio_rail_toggle_btn {{
                     background-color: {tok["accent_bg"]};
@@ -1127,23 +1148,23 @@ class WorkoutEditorView(QWidget):
                     color: {tok["accent"]};
                     font-size: 11px;
                     font-weight: bold;
-                    padding: 0px 7px;
+                    padding: 0px 8px;
                 }}
             """)
         else:
-            self.btn_toggle_rail.setIcon(_make_vector_icon(_draw_rail_icon, 14, str(tok["text_soft"])))
+            self.btn_toggle_rail.set_icon_color(str(tok["text_soft"]))
             self.btn_toggle_rail.setStyleSheet(f"""
                 QPushButton#studio_rail_toggle_btn {{
                     background-color: {tok["surface2"]};
-                    border: 1px solid {tok["border"]};
+                    border: 1px solid {tok["border_strong"]};
                     border-radius: 8px;
                     color: {tok["text_soft"]};
                     font-size: 11px;
                     font-weight: bold;
-                    padding: 0px 7px;
+                    padding: 0px 8px;
                 }}
                 QPushButton#studio_rail_toggle_btn:hover {{
-                    border-color: {tok["border_strong"]};
+                    border-color: {tok["accent_bd"]};
                     color: {tok["text"]};
                 }}
             """)
@@ -1351,12 +1372,53 @@ class WorkoutEditorView(QWidget):
     # VIEW / RAIL / GOAL / DAY INTERACTIONS
     # =====================================================================
 
-    def toggle_side_rail(self) -> None:
-        self._rail_visible = not self._rail_visible
-        self.library_rail.setVisible(self._rail_visible)
-        self._update_rail_toggle_style()
+    def _on_rail_anim_tick(self, value) -> None:
+        w = max(0, int(round(float(value))))
+        self._rail_host.setFixedWidth(w)
+        self._workspace_lay.setSpacing(int(round(10.0 * w / 296.0)))
         if self.validation_callout.isVisible():
             self.validation_callout.reposition()
+
+    def _on_rail_anim_finished(self) -> None:
+        if not self._rail_visible:
+            self._rail_host.hide()
+            self.library_rail.hide()
+            self._workspace_lay.setSpacing(0)
+        else:
+            self._rail_host.setFixedWidth(296)
+            self._workspace_lay.setSpacing(10)
+        if self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+
+    def set_side_rail_visible(self, visible: bool, animate: bool = True) -> None:
+        target = bool(visible)
+        if self._rail_anim.state() == QVariantAnimation.State.Running:
+            self._rail_anim.stop()
+        self._rail_visible = target
+        self._update_rail_toggle_style()
+        self.btn_toggle_rail.set_panel_open(target, animate=animate)
+
+        if not animate:
+            self._rail_host.setFixedWidth(296 if target else 0)
+            self._rail_host.setVisible(target)
+            self.library_rail.setVisible(target)
+            self._workspace_lay.setSpacing(10 if target else 0)
+            if self.validation_callout.isVisible():
+                self.validation_callout.reposition()
+            return
+
+        start_w = self._rail_host.width() if self._rail_host.isVisible() else 0
+        end_w = 296 if target else 0
+        if target:
+            self._rail_host.setFixedWidth(start_w)
+            self._rail_host.show()
+            self.library_rail.show()
+        self._rail_anim.setStartValue(float(start_w))
+        self._rail_anim.setEndValue(float(end_w))
+        self._rail_anim.start()
+
+    def toggle_side_rail(self, animate: bool = True) -> None:
+        self.set_side_rail_visible(not self._rail_visible, animate=animate)
 
     def _set_view_mode(self, mode: str) -> None:
         target = "board" if mode == "board" else "day"
@@ -1835,9 +1897,7 @@ class WorkoutEditorView(QWidget):
             return self.txt_day_title
         if rule == "day_empty":
             if not self._rail_visible:
-                self._rail_visible = True
-                self.library_rail.setVisible(True)
-                self._update_rail_toggle_style()
+                self.set_side_rail_visible(True, animate=False)
             self.library_rail.set_rail_tab("lib", animate=False)
             return self.library_rail.txt_search
         e_idx = err.get("ex_idx")

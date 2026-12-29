@@ -3186,7 +3186,7 @@ class _DayTabPill(QFrame):
     delete_clicked = pyqtSignal(int)
     dropped = pyqtSignal(int, int)
 
-    def __init__(self, index: int, label: str, ex_count: int, active: bool, can_delete: bool, parent=None):
+    def __init__(self, index: int, label: str, ex_count: int, active: bool, can_delete: bool, compact: bool = False, parent=None):
         super().__init__(parent)
         self.setObjectName("day_tab_pill")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
@@ -3194,7 +3194,9 @@ class _DayTabPill(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(32)
         self.index = int(index)
+        self._ex_count = int(ex_count)
         self._active = bool(active)
+        self._compact = False
         self._drag_over = False
         self._press_pos: Optional[QPoint] = None
 
@@ -3211,13 +3213,6 @@ class _DayTabPill(QFrame):
         self.lbl_name.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.lbl_name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.lbl_name)
-
-        self.lbl_count = QLabel(to_fa_digits(ex_count), self)
-        self.lbl_count.setFixedHeight(17)
-        self.lbl_count.setMinimumWidth(17)
-        self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_count.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(self.lbl_count)
 
         self.btn_del = QPushButton("×", self)
         self.btn_del.setObjectName("day_tab_del_btn")
@@ -3263,11 +3258,6 @@ class _DayTabPill(QFrame):
         self.lbl_name.setStyleSheet(f"""
             color: {tok["accent"] if self._active else tok["text_soft"]};
             font-size: 11px; font-weight: bold; background: transparent; border: none;
-        """)
-        self.lbl_count.setStyleSheet(f"""
-            background-color: {tok["accent"] if self._active else tok["surface3"]};
-            color: {tok["accent_fg"] if self._active else tok["text_soft"]};
-            border-radius: 9px; padding: 0px 5px; font-size: 10px; font-weight: bold; border: none;
         """)
         self.btn_del.setStyleSheet(f"""
             QPushButton#day_tab_del_btn {{
@@ -3389,8 +3379,9 @@ class DraggableDayTabBar(QWidget):
         self._pills.clear()
 
         can_delete = len(self._days_summary) > 1
+        self._lay.setSpacing(4)
         for i, (label, ex_cnt, tip) in enumerate(self._days_summary):
-            pill = _DayTabPill(i, label, ex_cnt, active=(i == self._active_idx), can_delete=can_delete, parent=self)
+            pill = _DayTabPill(i, label, ex_cnt, active=(i == self._active_idx), can_delete=can_delete, compact=False, parent=self)
             if tip:
                 pill.setToolTip(tip)
             pill.clicked.connect(self.day_selected.emit)
@@ -4920,3 +4911,76 @@ class SmartValidationCallout(QWidget):
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+def _make_double_chevron_icon(angle_deg: float, color_hex: str, size: int = 13) -> QIcon:
+    """Renders a crisp @2x DPR vector double-chevron rotated smoothly by angle_deg (0='»', 180='«')."""
+    dpr = 2
+    pm = QPixmap(size * dpr, size * dpr)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.translate(size / 2.0, size / 2.0)
+    p.rotate(float(angle_deg))
+    p.translate(-size / 2.0, -size / 2.0)
+    pen = QPen(
+        QColor(color_hex),
+        1.7,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.RoundCap,
+        Qt.PenJoinStyle.RoundJoin,
+    )
+    p.setPen(pen)
+    cy = size / 2.0
+    for ox in (4.5, 8.5):
+        p.drawLine(QPointF(ox - 1.6, cy - 3.2), QPointF(ox + 1.8, cy))
+        p.drawLine(QPointF(ox + 1.8, cy), QPointF(ox - 1.6, cy + 3.2))
+    p.end()
+    return QIcon(pm)
+
+
+class AnimatedRailToggleButton(QPushButton):
+    """Side-rail toggle button with a smoothly rotating 180° double-chevron icon."""
+
+    def __init__(self, parent=None):
+        super().__init__("پنل کناری", parent)
+        self.setObjectName("studio_rail_toggle_btn")
+        self.setFixedHeight(32)
+        self.setIconSize(QSize(13, 13))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("نمایش یا مخفی کردن پنل کناری (کتابخانه حرکات و آناتومی)")
+
+        self._angle: float = 0.0  # 0.0 = open ('»'), 180.0 = closed ('«')
+        self._icon_color: str = "#FFFFFF"
+        self._chevron_anim = QVariantAnimation(self)
+        self._chevron_anim.setDuration(240)
+        self._chevron_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._chevron_anim.valueChanged.connect(self._on_angle_tick)
+        self._refresh_icon()
+
+    def current_angle(self) -> float:
+        return self._angle
+
+    def set_icon_color(self, color_hex: str) -> None:
+        self._icon_color = str(color_hex)
+        self._refresh_icon()
+
+    def set_panel_open(self, is_open: bool, animate: bool = True) -> None:
+        target = 0.0 if is_open else 180.0
+        if self._chevron_anim.state() == QVariantAnimation.State.Running:
+            self._chevron_anim.stop()
+        if not animate or abs(self._angle - target) < 0.1:
+            self._angle = target
+            self._refresh_icon()
+            return
+        self._chevron_anim.setStartValue(self._angle)
+        self._chevron_anim.setEndValue(target)
+        self._chevron_anim.start()
+
+    def _on_angle_tick(self, value) -> None:
+        self._angle = float(value)
+        self._refresh_icon()
+
+    def _refresh_icon(self) -> None:
+        self.setIcon(_make_double_chevron_icon(self._angle, self._icon_color, 13))
