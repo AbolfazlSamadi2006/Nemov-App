@@ -2202,6 +2202,11 @@ QCheckBox::indicator:disabled {{
                 install_app_button_effects(target_app)
             except Exception:
                 pass
+            try:
+                from nemov.utils.smart_tooltip import install_app_smart_tooltips
+                install_app_smart_tooltips(target_app)
+            except Exception:
+                pass
 
         # 3. Notify all listeners live via Qt signal
         cls.theme_changed.emit(target_key)
