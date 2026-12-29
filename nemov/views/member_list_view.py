@@ -111,6 +111,15 @@ class MemberListView(QWidget):
         self.chk_select_all = QCheckBox("انتخاب همه")
         self.chk_select_all.toggled.connect(self.toggle_select_all)
 
+        self._bulk_archive_mode = "archive"
+        self.btn_bulk_archive = QPushButton("📦 آرشیو انتخاب‌شده‌ها")
+        self.btn_bulk_archive.setObjectName("btn_bulk_archive")
+        self.btn_bulk_archive.setEnabled(False)
+        self.btn_bulk_archive.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_bulk_archive.setToolTip("انتقال اعضای انتخاب‌شده به آرشیو یا بازگردانی از آرشیو")
+        self.btn_bulk_archive.clicked.connect(self.bulk_toggle_archive_members)
+        self._apply_bulk_archive_btn_style("archive")
+
         self.btn_bulk_delete = QPushButton("🗑️ حذف انتخاب‌شده‌ها")
         self.btn_bulk_delete.setEnabled(False)
         self.btn_bulk_delete.setStyleSheet("""
@@ -136,6 +145,7 @@ class MemberListView(QWidget):
         controls.addWidget(QLabel("وضعیت:"))
         controls.addWidget(self.combo_status)
         controls.addWidget(self.chk_select_all)
+        controls.addWidget(self.btn_bulk_archive)
         controls.addWidget(self.btn_bulk_delete)
         layout.addLayout(controls)
 
@@ -318,6 +328,7 @@ class MemberListView(QWidget):
                 chk = QCheckBox()
                 chk.setProperty("item_id", m.id)
                 chk.setProperty("item_name", m.full_name)
+                chk.setProperty("item_status", m.status or "active")
                 chk.toggled.connect(self.on_row_checkbox_toggled)
                 chk_l.addWidget(chk)
                 self.table.setCellWidget(row, 0, chk_w)
@@ -451,6 +462,8 @@ class MemberListView(QWidget):
         finally:
             self.table.setUpdatesEnabled(True)
 
+        self._update_bulk_archive_button()
+
     def open_tuition_dialog(self, member_id: int):
         try:
             from nemov.views.components.tuition_payment_dialog import TuitionPaymentDialog
@@ -491,6 +504,8 @@ class MemberListView(QWidget):
             self.btn_bulk_delete.setText("🗑️ حذف انتخاب‌شده‌ها")
             self.btn_bulk_delete.setEnabled(False)
 
+        self._update_bulk_archive_button()
+
     def get_selected_member_ids(self):
         selected_ids = []
         for r in range(self.table.rowCount()):
@@ -500,6 +515,150 @@ class MemberListView(QWidget):
                 if chk and chk.isChecked():
                     selected_ids.append(chk.property("item_id"))
         return selected_ids
+
+    def get_selected_members_meta(self):
+        selected = []
+        for r in range(self.table.rowCount()):
+            cell_w = self.table.cellWidget(r, 0)
+            if cell_w:
+                chk = cell_w.findChild(QCheckBox)
+                if chk and chk.isChecked():
+                    selected.append((chk.property("item_id"), chk.property("item_status") or "active"))
+        return selected
+
+    def _apply_bulk_archive_btn_style(self, mode: str, palette=None) -> None:
+        explicit_palette = palette is not None
+        if palette is None:
+            try:
+                from nemov.utils.theme_manager import ThemeManager
+                palette = ThemeManager.get_current_palette()
+            except Exception:
+                palette = None
+        is_dark = bool(getattr(palette, "is_dark", True)) if palette is not None else True
+
+        if mode == "unarchive":
+            bg = "#059669"
+            hover_bg = "#047857"
+        else:
+            mode = "archive"
+            bg = "#475569"
+            hover_bg = "#334155"
+
+        if is_dark:
+            disabled_bg = "#4B5563"
+            disabled_text = "#9CA3AF"
+        else:
+            disabled_bg = "#CBD5E1"
+            disabled_text = "#64748B"
+
+        self._bulk_archive_mode = mode
+        if not hasattr(self, "btn_bulk_archive") or self.btn_bulk_archive is None:
+            return
+
+        style_key = (mode, is_dark)
+        if explicit_palette or getattr(self, "_bulk_archive_style_key", None) != style_key:
+            self._bulk_archive_style_key = style_key
+            self.btn_bulk_archive.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {bg};
+                    color: #FFFFFF;
+                    font-weight: bold;
+                    border: 1px solid {bg};
+                    border-radius: 6px;
+                    padding: 6px 14px;
+                }}
+                QPushButton:hover {{
+                    background-color: {hover_bg};
+                    border-color: {hover_bg};
+                }}
+                QPushButton:disabled {{
+                    background-color: {disabled_bg};
+                    border-color: {disabled_bg};
+                    color: {disabled_text};
+                }}
+            """)
+
+    def _update_bulk_archive_button(self) -> None:
+        if not hasattr(self, "btn_bulk_archive"):
+            return
+        selected = self.get_selected_members_meta()
+        count = len(selected)
+        status_filter = self.combo_status.currentData()
+        is_unarchive = (status_filter == "archived") or (
+            count > 0 and all(st == "archived" for _, st in selected)
+        )
+        mode = "unarchive" if is_unarchive else "archive"
+
+        if count > 0:
+            fa_num = str(count).translate(_FA_DIGITS_TRANS)
+            label = f"♻️ خروج از آرشیو ({fa_num})" if is_unarchive else f"📦 آرشیو انتخاب‌شده‌ها ({fa_num})"
+            self.btn_bulk_archive.setText(label)
+            self.btn_bulk_archive.setEnabled(True)
+        else:
+            label = "♻️ خروج از آرشیو" if is_unarchive else "📦 آرشیو انتخاب‌شده‌ها"
+            self.btn_bulk_archive.setText(label)
+            self.btn_bulk_archive.setEnabled(False)
+
+        self._apply_bulk_archive_btn_style(mode)
+
+    def _refresh_related_views(self) -> None:
+        parent_win = self.window()
+        if hasattr(parent_win, "view_dashboard") and hasattr(parent_win.view_dashboard, "refresh_dashboard"):
+            parent_win.view_dashboard.refresh_dashboard()
+
+    def bulk_toggle_archive_members(self):
+        selected = self.get_selected_members_meta()
+        if not selected:
+            return
+
+        count = len(selected)
+        fa_count = str(count).translate(_FA_DIGITS_TRANS)
+        status_filter = self.combo_status.currentData()
+        is_unarchive = (status_filter == "archived") or all(st == "archived" for _, st in selected)
+
+        if is_unarchive:
+            title = "تایید خروج گروهی از آرشیو"
+            body = (
+                f"آیا از خروج {fa_count} ورزشکار انتخاب‌شده از آرشیو اطمینان دارید؟\n\n"
+                "وضعیت فعال یا منقضی آن‌ها بر اساس تاریخ انقضا محاسبه می‌شود."
+            )
+        else:
+            title = "تایید آرشیو گروهی اعضا"
+            body = (
+                f"آیا از انتقال {fa_count} ورزشکار انتخاب‌شده به آرشیو اطمینان دارید؟\n\n"
+                "اطلاعات و سوابق آن‌ها حذف نمی‌شود و هر زمان قابل بازگردانی است."
+            )
+
+        reply = QMessageBox.question(
+            self,
+            title,
+            body,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        errors = []
+        for mid in [m_id for m_id, _ in selected]:
+            try:
+                if is_unarchive:
+                    MemberService.unarchive_member(mid)
+                else:
+                    MemberService.archive_member(mid)
+            except Exception as e:
+                errors.append(str(e))
+
+        if errors:
+            action_label = "خروج از آرشیو" if is_unarchive else "آرشیو"
+            QMessageBox.warning(
+                self,
+                "هشدار",
+                f"برخی از عملیات‌های {action_label} با خطا مواجه شد:\n" + "\n".join(errors),
+            )
+
+        self.load_members()
+        self._refresh_related_views()
 
     def _hide_rows_by_ids(self, ids):
         id_set = set(ids)
@@ -583,6 +742,7 @@ class MemberListView(QWidget):
             dialog = MemberFormDialog(self)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.load_members()
+                self._refresh_related_views()
         except Exception as e:
             QMessageBox.critical(self, "خطا", f"خطایی رخ داد: {str(e)}")
 
@@ -591,6 +751,7 @@ class MemberListView(QWidget):
             dialog = MemberFormDialog(self, member_data=member)
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.load_members()
+                self._refresh_related_views()
         except Exception as e:
             QMessageBox.critical(self, "خطا", f"خطایی رخ داد: {str(e)}")
 
@@ -633,6 +794,7 @@ class MemberListView(QWidget):
         except Exception:
             return
         self._apply_member_cells_theme(palette)
+        self._apply_bulk_archive_btn_style(getattr(self, "_bulk_archive_mode", "archive"), palette)
 
     def _on_theme_changed(self, theme_key: str):
         try:

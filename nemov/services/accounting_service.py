@@ -347,7 +347,7 @@ class AccountingService:
             session.close()
 
     @staticmethod
-    def add_tuition_payment(member_id: int, amount: float, payment_date_shamsi: str, user_id: int = None, payment_type: str = "شهریه دوره ماهانه", notes: str = "") -> TuitionPayment:
+    def add_tuition_payment(member_id: int, amount: float, payment_date_shamsi: str, user_id: int = None, payment_type: str = "شهریه دوره ماهانه", notes: str = "", auto_extend: bool = True) -> TuitionPayment:
         """Records a new tuition payment."""
         parsed_amount = parse_persian_float(amount, 0.0)
         if parsed_amount <= 0:
@@ -379,16 +379,18 @@ class AccountingService:
 
             # Auto-renew membership expiration date if payment is for a monthly cycle
             norm_type = (payment_type or "").strip()
-            if "ماهانه" in norm_type or "دوره" in norm_type or not norm_type:
-                from nemov.utils.jalali_date import get_today_shamsi, add_months_shamsi, days_until_expire
+            if auto_extend and ("ماهانه" in norm_type or "دوره" in norm_type or not norm_type):
+                from nemov.utils.jalali_date import get_today_shamsi, add_months_shamsi, days_until_expire, is_membership_active
                 today_sh = get_today_shamsi()
+                if not (member.membership_start_shamsi or "").strip():
+                    member.membership_start_shamsi = format_shamsi(payment_date_shamsi) if payment_date_shamsi else today_sh
                 curr_exp = member.membership_expire_shamsi
                 if not curr_exp or days_until_expire(curr_exp) < 0:
                     base_d = format_shamsi(payment_date_shamsi) if payment_date_shamsi else today_sh
                 else:
                     base_d = format_shamsi(curr_exp) if is_valid_shamsi(curr_exp) else curr_exp
                 member.membership_expire_shamsi = add_months_shamsi(base_d, 1)
-                member.status = "active"
+                member.status = "active" if is_membership_active(member.membership_expire_shamsi) else "expired"
 
             session.commit()
             session.refresh(tp)

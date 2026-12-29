@@ -74,13 +74,12 @@ class MemberService:
             db_dirty = False
             for m in members:
                 old_status = m.status
-                if m.status == "archived" or not m.membership_start_shamsi or not m.membership_start_shamsi.strip():
+                if m.status == "archived" or not (m.membership_start_shamsi or "").strip():
                     m.status = "archived"
-                elif m.membership_expire_shamsi:
-                    if is_membership_active(m.membership_expire_shamsi):
-                        m.status = "active"
-                    else:
-                        m.status = "expired"
+                elif (m.membership_expire_shamsi or "").strip() and is_membership_active(m.membership_expire_shamsi):
+                    m.status = "active"
+                else:
+                    m.status = "expired"
                 if m.status != old_status:
                     db_dirty = True
 
@@ -106,13 +105,12 @@ class MemberService:
         try:
             member = session.query(Member).filter(Member.id == member_id).first()
             if member:
-                if member.status == "archived" or not member.membership_start_shamsi or not member.membership_start_shamsi.strip():
+                if member.status == "archived" or not (member.membership_start_shamsi or "").strip():
                     member.status = "archived"
-                elif member.membership_expire_shamsi:
-                    if is_membership_active(member.membership_expire_shamsi):
-                        member.status = "active"
-                    else:
-                        member.status = "expired"
+                elif (member.membership_expire_shamsi or "").strip() and is_membership_active(member.membership_expire_shamsi):
+                    member.status = "active"
+                else:
+                    member.status = "expired"
             return member
         finally:
             session.close()
@@ -137,16 +135,16 @@ class MemberService:
             ins_date = _norm_shamsi_opt(data.get("insurance_date_shamsi"))
             requested_status = data.get("status", "active")
 
-            if requested_status == "archived" or not raw_start:
-                status_val = "archived"
-            elif raw_exp and not is_membership_active(raw_exp):
-                status_val = "expired"
-            else:
-                status_val = "active"
-
             # Satisfy NOT NULL constraints in DB even when creating an archived member without dates
             start_date = raw_start or reg_date
             exp_date = raw_exp or start_date
+
+            if requested_status == "archived" or not raw_start:
+                status_val = "archived"
+            elif exp_date and is_membership_active(exp_date):
+                status_val = "active"
+            else:
+                status_val = "expired"
             phone_val = _clean_member_phone(data.get("phone"))
 
             from nemov.auth.authentication import CurrentUser
@@ -200,6 +198,12 @@ class MemberService:
             if not member:
                 raise ValueError("ورزشکار یافت نشد.")
             
+            raw_explicit_status = data.get("status")
+            explicit_status = (
+                raw_explicit_status.strip().lower()
+                if isinstance(raw_explicit_status, str) and raw_explicit_status.strip()
+                else None
+            )
             for key, val in data.items():
                 if hasattr(member, key):
                     if key == "phone" and val is not None:
@@ -211,15 +215,21 @@ class MemberService:
                         val = parsed_num if parsed_num > 0 else None
                     elif key == "tuition_fee" and val is not None:
                         val = parse_persian_float(val, 0.0)
+                    elif key == "status" and isinstance(val, str):
+                        val = val.strip().lower()
                     setattr(member, key, val)
-            
-            if member.status == "archived" or not member.membership_start_shamsi or not member.membership_start_shamsi.strip():
+
+            if explicit_status is not None and explicit_status != "archived" and not (member.membership_start_shamsi or "").strip():
+                member.membership_start_shamsi = (member.registration_date_shamsi or "").strip() or get_today_shamsi()
+                if not (member.membership_expire_shamsi or "").strip():
+                    member.membership_expire_shamsi = member.membership_start_shamsi
+
+            if member.status == "archived" or not (member.membership_start_shamsi or "").strip():
                 member.status = "archived"
-            elif member.membership_expire_shamsi:
-                if is_membership_active(member.membership_expire_shamsi):
-                    member.status = "active"
-                else:
-                    member.status = "expired"
+            elif (member.membership_expire_shamsi or "").strip() and is_membership_active(member.membership_expire_shamsi):
+                member.status = "active"
+            else:
+                member.status = "expired"
 
             session.commit()
             mark_data_changed()
@@ -230,6 +240,10 @@ class MemberService:
     @staticmethod
     def archive_member(member_id: int):
         return MemberService.update_member(member_id, {"status": "archived"})
+
+    @staticmethod
+    def unarchive_member(member_id: int):
+        return MemberService.update_member(member_id, {"status": "active"})
 
 
     @staticmethod

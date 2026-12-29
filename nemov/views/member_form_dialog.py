@@ -1244,12 +1244,14 @@ class MemberFormDialog(QDialog):
                 idx = self.combo_status.findData("archived")
                 if idx >= 0:
                     self.combo_status.setCurrentIndex(idx)
-            elif expire_date and not is_membership_active(expire_date):
-                idx = self.combo_status.findData("expired")
+            elif self.combo_status.currentData() == "archived":
+                pass
+            elif expire_date and is_membership_active(expire_date):
+                idx = self.combo_status.findData("active")
                 if idx >= 0:
                     self.combo_status.setCurrentIndex(idx)
             else:
-                idx = self.combo_status.findData("active")
+                idx = self.combo_status.findData("expired")
                 if idx >= 0:
                     self.combo_status.setCurrentIndex(idx)
         except Exception:

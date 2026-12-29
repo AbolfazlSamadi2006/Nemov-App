@@ -370,17 +370,22 @@ class TuitionPaymentDialog(QDialog):
                 payment_date_shamsi=date_val,
                 user_id=trainer_id,
                 payment_type=pay_type,
-                notes=notes
+                notes=notes,
+                auto_extend=False
             )
 
             # Optionally extend membership expiration
             if self.chk_extend.isChecked() and m:
                 new_exp = self._calculate_new_expiry(m, date_val)
                 if new_exp:
-                    MemberService.update_member(mid, {
+                    update_payload = {
                         "membership_expire_shamsi": new_exp,
-                        "tuition_fee": amount
-                    })
+                        "tuition_fee": amount,
+                        "status": "active",
+                    }
+                    if not (m.membership_start_shamsi or "").strip():
+                        update_payload["membership_start_shamsi"] = date_val
+                    MemberService.update_member(mid, update_payload)
 
             QMessageBox.information(self, "موفقیت", "پرداخت شهریه با موفقیت ثبت شد و در تراز مالی قرار گرفت.")
             self.accept()
