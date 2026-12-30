@@ -7,6 +7,8 @@ from botocore.client import Config
 from botocore.exceptions import ClientError
 from db import to_shamsi
 
+MEDIA_OBJECT_CACHE_CONTROL = "public, max-age=31536000, immutable"
+
 
 class ArvanS3Storage:
     """ArvanCloud Object Storage manager for private backups and public exercise media."""
@@ -230,6 +232,7 @@ class ArvanS3Storage:
                 "Key": key,
                 "ContentType": content_type,
                 "ACL": "public-read",
+                "CacheControl": MEDIA_OBJECT_CACHE_CONTROL,
             },
             ExpiresIn=expires_in,
             HttpMethod="PUT",
@@ -237,7 +240,11 @@ class ArvanS3Storage:
         self._media_cache = None
         return {
             "upload_url": upload_url,
-            "headers": {"Content-Type": content_type, "x-amz-acl": "public-read"},
+            "headers": {
+                "Content-Type": content_type,
+                "x-amz-acl": "public-read",
+                "Cache-Control": MEDIA_OBJECT_CACHE_CONTROL,
+            },
             "key": key,
             "expires_in": expires_in,
         }
@@ -252,8 +259,53 @@ class ArvanS3Storage:
             Body=file_bytes,
             ContentType=content_type,
             ACL="public-read",
+            CacheControl=MEDIA_OBJECT_CACHE_CONTROL,
         )
         self._media_cache = None
+
+    def copy_media(
+        self,
+        src_filename: str,
+        dst_filename: str,
+        is_image: bool = False,
+        content_type: str | None = None,
+        delete_source: bool = False,
+    ) -> dict:
+        if not self.client:
+            raise RuntimeError("S3 storage credentials are not configured.")
+        folder = "image" if is_image else "video"
+        src_key = f"{folder}/{src_filename}"
+        dst_key = f"{folder}/{dst_filename}"
+        try:
+            meta = self.client.head_object(Bucket=self.bucket, Key=src_key)
+        except ClientError as exc:
+            raise FileNotFoundError(src_key) from exc
+        size_bytes = int(meta.get("ContentLength", 0))
+        resolved_ctype = (
+            (content_type or "").strip()
+            or meta.get("ContentType")
+            or ("image/jpeg" if is_image else "video/mp4")
+        )
+        self.client.copy_object(
+            Bucket=self.bucket,
+            CopySource={"Bucket": self.bucket, "Key": src_key},
+            Key=dst_key,
+            ContentType=resolved_ctype,
+            CacheControl=MEDIA_OBJECT_CACHE_CONTROL,
+            ACL="public-read",
+            MetadataDirective="REPLACE",
+        )
+        should_delete = bool(delete_source and src_key != dst_key)
+        if should_delete:
+            self.client.delete_object(Bucket=self.bucket, Key=src_key)
+        self._media_cache = None
+        return {
+            "src_key": src_key,
+            "dst_key": dst_key,
+            "content_type": resolved_ctype,
+            "size": size_bytes,
+            "deleted_source": should_delete,
+        }
 
     def delete_media(self, filename: str, is_image: bool | None = None):
         if not self.client:

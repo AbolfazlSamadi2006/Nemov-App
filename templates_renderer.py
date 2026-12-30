@@ -3,7 +3,7 @@ import json
 import os
 import re
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
@@ -982,14 +982,31 @@ def render_dashboard_page(
     )
 
 
+def _build_preconnect_links(url: str) -> str:
+    try:
+        parts = urlsplit(str(url or "").strip())
+    except ValueError:
+        return ""
+    scheme = parts.scheme.lower()
+    if scheme in ("http", "https") and parts.netloc:
+        safe_origin = escape_html(f"{scheme}://{parts.netloc}")
+        return (
+            f'<link rel="preconnect" href="{safe_origin}" crossorigin>\n'
+            f'    <link rel="dns-prefetch" href="{safe_origin}">'
+        )
+    return ""
+
+
 def render_video_player(title: str, stream_url: str, filename: str) -> str:
     safe_title = escape_html(title or "حرکت تمرینی نِمُو")
     safe_url = escape_html(stream_url)
+    origin_links = _build_preconnect_links(stream_url)
+    origin_block = f"\n    {origin_links}" if origin_links else ""
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">{origin_block}
     <title>{safe_title} | راهنمای اجرای حرکت</title>
     <style>
         {SHARED_FONT_CSS}
@@ -1002,6 +1019,13 @@ def render_video_player(title: str, stream_url: str, filename: str) -> str:
         .gym-badge {{ background: linear-gradient(135deg, #A91D22, #7a1418); color: #ffffff; font-family: var(--font-heading); font-size: 11px; font-weight: bold; padding: 5px 12px; border-radius: 20px; }}
         .video-box {{ position: relative; width: 100%; background-color: #000000; display: flex; align-items: center; justify-content: center; min-height: 320px; }}
         video {{ width: 100%; height: auto; max-height: 75vh; min-height: 280px; display: block; outline: none; background-color: #000000; object-fit: contain; }}
+        .video-overlay {{ position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(0, 0, 0, 0.58); color: #f3f4f6; font-size: 13.5px; font-family: var(--font-body); pointer-events: none; transition: opacity 0.2s ease; z-index: 2; }}
+        .video-overlay.is-hidden {{ opacity: 0; visibility: hidden; }}
+        .video-overlay--error {{ background: rgba(11, 12, 14, 0.92); pointer-events: auto; z-index: 3; }}
+        .video-spinner {{ width: 38px; height: 38px; border: 3px solid rgba(255, 255, 255, 0.2); border-top-color: #ef4444; border-radius: 50%; animation: nemovSpin 0.8s linear infinite; }}
+        .retry-btn {{ background: #A91D22; color: #ffffff; border: 1px solid #dc2626; border-radius: 8px; padding: 8px 18px; font-family: var(--font-heading); font-size: 12.5px; font-weight: bold; cursor: pointer; }}
+        .retry-btn:hover {{ background: #c1252b; }}
+        @keyframes nemovSpin {{ to {{ transform: rotate(360deg); }} }}
         .player-footer {{ padding: 12px 20px; background: #101217; border-top: 1px solid #232730; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #8b92a0; }}
         .player-footer span {{ color: #A91D22; font-weight: bold; }}
         .download-btn {{ display: inline-flex; align-items: center; gap: 6px; background: #1e232d; color: #60a5fa; border: 1px solid #2f3644; padding: 5px 12px; border-radius: 8px; text-decoration: none; font-size: 11.5px; }}
@@ -1017,12 +1041,53 @@ def render_video_player(title: str, stream_url: str, filename: str) -> str:
             <video id="gymVideo" playsinline preload="auto" loop controls autoplay muted>
                 <source src="{safe_url}" type="video/mp4">
             </video>
+            <div id="videoLoader" class="video-overlay" role="status" aria-live="polite">
+                <div class="video-spinner" aria-hidden="true"></div>
+                <span>در حال بارگذاری ویدیو</span>
+            </div>
+            <div id="videoError" class="video-overlay video-overlay--error is-hidden" role="alert">
+                <p>خطا در بارگذاری ویدیو</p>
+                <button type="button" id="videoRetryBtn" class="retry-btn">تلاش مجدد</button>
+            </div>
         </div>
         <div class="player-footer">
             <div>طراحی شده برای ورزشکاران • <span>سامانه ورزشی نِمُو</span></div>
             <a class="download-btn" href="{safe_url}" download="{safe_title}.mp4">دانلود مستقیم ویدیو 📥</a>
         </div>
     </div>
+    <script>
+        (function() {{
+            var video = document.getElementById('gymVideo');
+            var loader = document.getElementById('videoLoader');
+            var errBox = document.getElementById('videoError');
+            var retryBtn = document.getElementById('videoRetryBtn');
+            var source = video ? video.querySelector('source') : null;
+            if (!video || !loader || !errBox) return;
+            function hideLoader() {{ loader.classList.add('is-hidden'); }}
+            function showLoader() {{ loader.classList.remove('is-hidden'); }}
+            function showError() {{ hideLoader(); errBox.classList.remove('is-hidden'); }}
+            function hideError() {{ errBox.classList.add('is-hidden'); }}
+            function onReady() {{ hideError(); hideLoader(); }}
+            if (video.readyState >= 2) {{ onReady(); }}
+            video.addEventListener('loadeddata', onReady);
+            video.addEventListener('canplay', onReady);
+            video.addEventListener('playing', onReady);
+            video.addEventListener('waiting', function() {{
+                if (errBox.classList.contains('is-hidden')) showLoader();
+            }});
+            video.addEventListener('error', showError);
+            if (source) {{ source.addEventListener('error', showError); }}
+            if (retryBtn) {{
+                retryBtn.addEventListener('click', function() {{
+                    hideError();
+                    showLoader();
+                    video.load();
+                    var p = video.play();
+                    if (p && typeof p.catch === 'function') {{ p.catch(function() {{}}); }}
+                }});
+            }}
+        }})();
+    </script>
 </body>
 </html>"""
 
@@ -1030,11 +1095,13 @@ def render_video_player(title: str, stream_url: str, filename: str) -> str:
 def render_image_viewer(title: str, image_url: str) -> str:
     safe_title = escape_html(title)
     safe_url = escape_html(image_url)
+    origin_links = _build_preconnect_links(image_url)
+    origin_block = f"\n    {origin_links}" if origin_links else ""
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">{origin_block}
     <title>{safe_title} | سامانه ورزشی نِمُو</title>
     <style>
         {SHARED_FONT_CSS}

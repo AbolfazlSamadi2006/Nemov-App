@@ -1187,6 +1187,90 @@ def api_media_delete_path(filename_raw: str, request: Request, x_api_key: str | 
     return JSONResponse({"success": True, "message": "رسانه حذف شد."})
 
 
+@app.post("/api/media/copy")
+async def api_media_copy(
+    request: Request,
+    x_api_key: str | None = Header(default=None),
+):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+
+    ip = get_client_ip(request)
+    ok_rl, retry = db.check_and_hit_rate_limit(f"rl:media:{ip}", limit=180, window_seconds=60)
+    if not ok_rl:
+        return _rate_limit_json(retry, f"تعداد درخواست‌های رسانه بیش از حد مجاز است. لطفاً {retry} ثانیه دیگر تلاش کنید.")
+
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    src_fn = str(payload.get("src_filename") or "").strip()
+    dst_fn = str(payload.get("dst_filename") or "").strip()
+    for fn_val in (src_fn, dst_fn):
+        if not fn_val or ".." in fn_val or "/" in fn_val or "\\" in fn_val:
+            return JSONResponse({"success": False, "detail": "نام فایل نامعتبر است."}, status_code=400)
+
+    raw_is_img = payload.get("is_image")
+    is_img_hint = None
+    if isinstance(raw_is_img, bool):
+        is_img_hint = raw_is_img
+    elif raw_is_img is not None and str(raw_is_img).strip() != "":
+        is_img_hint = str(raw_is_img).strip().lower() in ("1", "true", "yes")
+
+    raw_del = payload.get("delete_source", False)
+    if isinstance(raw_del, bool):
+        delete_source = raw_del
+    elif raw_del is None:
+        delete_source = False
+    else:
+        delete_source = str(raw_del).strip().lower() in ("1", "true", "yes")
+
+    is_image, ctype = _resolve_media_type_and_mime(
+        dst_fn,
+        is_image_hint=is_img_hint,
+        content_type_hint=str(payload.get("content_type") or ""),
+    )
+
+    try:
+        res = s3.copy_media(
+            src_fn,
+            dst_fn,
+            is_image=is_image,
+            content_type=ctype,
+            delete_source=delete_source,
+        )
+    except RuntimeError as exc:
+        return JSONResponse({"success": False, "detail": str(exc)}, status_code=503)
+    except FileNotFoundError:
+        return JSONResponse({"success": False, "detail": "فایل مبدا یافت نشد."}, status_code=404)
+
+    media_type = "image" if is_image else "video"
+    size_mb = round(res["size"] / (1024 * 1024), 2)
+    db.upsert_media_index_item(
+        filename=dst_fn,
+        media_type=media_type,
+        title_fa=resolve_exercise_title(dst_fn),
+        file_size_mb=size_mb,
+        upload_date=datetime.now(timezone.utc).isoformat(),
+        upload_shamsi=to_shamsi(),
+    )
+    if res["deleted_source"]:
+        db.delete_media_index_item(src_fn, media_type=media_type)
+
+    origin = get_origin(request)
+    return JSONResponse({
+        "success": True,
+        "src_filename": src_fn,
+        "dst_filename": dst_fn,
+        "url": f"{origin}/{media_type}/{dst_fn}",
+        "deleted_source": res["deleted_source"],
+        "size_mb": size_mb,
+    })
+
+
 MEDIA_CACHE_HEADERS = {"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"}
 
 
