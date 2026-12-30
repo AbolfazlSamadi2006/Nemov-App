@@ -362,6 +362,9 @@ def test_scale_30_exercises_and_30_foods_library_filter_delete_undo(
 
     _patch_confirm_yes(monkeypatch)
 
+    initial_ex_count = len(WorkoutService.get_all_exercises())
+    expected_ex = initial_ex_count + 30
+
     muscles = ["chest", "back", "legs_front", "shoulders", "biceps"]
     for i in range(1, 31):
         WorkoutService.create_exercise(
@@ -387,24 +390,24 @@ def test_scale_30_exercises_and_30_foods_library_filter_delete_undo(
             }
         )
 
-    # WorkoutLibraryView (3 seeded + 30 = 33)
+    # WorkoutLibraryView (initial + 30)
     main_window.switch_page("exercises")
     qtbot.wait(30)
     ev = main_window.view_exercises
-    _assert_all_rows_visible(ev.table, 33, "exercises_33")
+    _assert_all_rows_visible(ev.table, expected_ex, "exercises_33")
 
     ex_all = WorkoutService.get_all_exercises()
     ev.delete_exercise(ex_all[0])
     ev.undo_banner.trigger_undo()
     qtbot.wait(15)
-    assert len(WorkoutService.get_all_exercises()) == 33
-    _assert_all_rows_visible(ev.table, 33, "exercises_after_undo")
+    assert len(WorkoutService.get_all_exercises()) == expected_ex
+    _assert_all_rows_visible(ev.table, expected_ex, "exercises_after_undo")
 
     ev.delete_exercise(ex_all[0])
     ev.undo_banner.commit_now()
     qtbot.wait(15)
-    assert len(WorkoutService.get_all_exercises()) == 32
-    _assert_all_rows_visible(ev.table, 32, "exercises_after_single_del")
+    assert len(WorkoutService.get_all_exercises()) == expected_ex - 1
+    _assert_all_rows_visible(ev.table, expected_ex - 1, "exercises_after_single_del")
 
     for r in range(5):
         _set_row_checkbox(ev.table, r, True)
@@ -412,8 +415,8 @@ def test_scale_30_exercises_and_30_foods_library_filter_delete_undo(
     ev.bulk_delete_exercises()
     ev.undo_banner.commit_now()
     qtbot.wait(20)
-    assert len(WorkoutService.get_all_exercises()) == 27
-    _assert_all_rows_visible(ev.table, 27, "exercises_after_bulk_del")
+    assert len(WorkoutService.get_all_exercises()) == expected_ex - 6
+    _assert_all_rows_visible(ev.table, expected_ex - 6, "exercises_after_bulk_del")
 
     # FoodLibraryView (3 seeded + 30 = 33)
     main_window.switch_page("foods")

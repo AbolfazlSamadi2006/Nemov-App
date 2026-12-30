@@ -10,6 +10,15 @@ from db import to_shamsi
 MEDIA_OBJECT_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 
+def _normalize_public_base_url(raw: str) -> str:
+    value = str(raw or "").strip().rstrip("/")
+    if not value:
+        return ""
+    if not value.lower().startswith(("http://", "https://")):
+        value = f"https://{value}"
+    return value.rstrip("/")
+
+
 class ArvanS3Storage:
     """ArvanCloud Object Storage manager for private backups and public exercise media."""
 
@@ -20,6 +29,7 @@ class ArvanS3Storage:
         self.access_key = os.environ.get("S3_ACCESS_KEY", "").strip()
         self.secret_key = os.environ.get("S3_SECRET_KEY", "").strip()
         self.local_fallback_dir = os.environ.get("S3_LOCAL_FALLBACK_DIR", "").strip()
+        self.public_base_url = _normalize_public_base_url(os.environ.get("S3_PUBLIC_BASE_URL", ""))
         self._client = None
         self._media_cache = None
         self._media_cache_time = 0.0
@@ -75,6 +85,8 @@ class ArvanS3Storage:
 
     def get_public_media_url(self, filename: str, is_image: bool = False) -> str:
         folder = "image" if is_image else "video"
+        if self.public_base_url:
+            return f"{self.public_base_url}/{folder}/{quote(filename)}"
         host = self.endpoint.replace("https://", "").replace("http://", "").rstrip("/")
         return f"https://{self.bucket}.{host}/{folder}/{quote(filename)}"
 

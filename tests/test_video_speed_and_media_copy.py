@@ -1,10 +1,12 @@
 """Unit tests for S3 Cache-Control, server-side copy_media API, and video/image player UX."""
+import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
@@ -16,7 +18,7 @@ if str(RUNFLARE_DIR) not in sys.path:
 
 import db as rf_db  # noqa: E402
 import main as rf_main  # noqa: E402
-from s3_storage import ArvanS3Storage, MEDIA_OBJECT_CACHE_CONTROL  # noqa: E402
+from s3_storage import ArvanS3Storage, MEDIA_OBJECT_CACHE_CONTROL, _normalize_public_base_url  # noqa: E402
 from templates_renderer import render_image_viewer, render_video_player  # noqa: E402
 
 
@@ -485,6 +487,149 @@ class TestVideoAndImagePlayerTemplates(unittest.TestCase):
 
         rel_html = render_image_viewer("تست", "/image/local.jpg")
         self.assertNotIn('rel="preconnect"', rel_html)
+
+
+class TestArvanCdnPublicMediaUrl(unittest.TestCase):
+    """Covers S3_PUBLIC_BASE_URL normalization, fallback, encoding, and /video route integration."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self._orig_sqlite = rf_db.LOCAL_SQLITE
+        rf_db.LOCAL_SQLITE = Path(self._td.name) / "cdn_url_test.db"
+        self._temp_db = rf_db.DatabaseManager()
+        self._temp_db.use_pg = False
+        self._temp_db.init_and_seed()
+        self._db_patch = patch.object(rf_main, "db", self._temp_db)
+        self._db_patch.start()
+        self.client = TestClient(rf_main.app, follow_redirects=False)
+
+    def tearDown(self):
+        self._db_patch.stop()
+        rf_db.LOCAL_SQLITE = self._orig_sqlite
+        self._td.cleanup()
+
+    def test_unset_empty_and_whitespace_public_base_url_preserves_default_s3_url(self):
+        base_env = {k: v for k, v in os.environ.items() if k != "S3_PUBLIC_BASE_URL"}
+        base_env.update({
+            "S3_ENDPOINT": "https://s3.ir-central1.arvanstorage.ir",
+            "S3_BUCKET": "nemov-storage",
+        })
+        cases = (
+            ("unset", None),
+            ("empty", ""),
+            ("whitespace", "   "),
+        )
+        for label, val in cases:
+            env = dict(base_env)
+            if val is not None:
+                env["S3_PUBLIC_BASE_URL"] = val
+            with patch.dict(os.environ, env, clear=True):
+                storage = ArvanS3Storage()
+                self.assertEqual(storage.public_base_url, "", label)
+                self.assertEqual(
+                    storage.get_public_media_url("exercise_nemov_0426.mp4", is_image=False),
+                    "https://nemov-storage.s3.ir-central1.arvanstorage.ir/video/exercise_nemov_0426.mp4",
+                    label,
+                )
+                self.assertEqual(
+                    storage.get_public_media_url("squat.jpg", is_image=True),
+                    "https://nemov-storage.s3.ir-central1.arvanstorage.ir/image/squat.jpg",
+                    label,
+                )
+
+    def test_normalize_and_custom_public_base_url_variants(self):
+        self.assertEqual(_normalize_public_base_url("  "), "")
+        self.assertEqual(_normalize_public_base_url("///"), "")
+        self.assertEqual(_normalize_public_base_url("https://media.nemovapp.ir"), "https://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("https://media.nemovapp.ir/"), "https://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("https://media.nemovapp.ir///"), "https://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("media.nemovapp.ir"), "https://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("  media.nemovapp.ir/  "), "https://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("http://media.nemovapp.ir/"), "http://media.nemovapp.ir")
+        self.assertEqual(_normalize_public_base_url("HTTPS://media.nemovapp.ir/"), "HTTPS://media.nemovapp.ir")
+
+        variants = (
+            ("https://media.nemovapp.ir", "https://media.nemovapp.ir"),
+            ("https://media.nemovapp.ir/", "https://media.nemovapp.ir"),
+            ("media.nemovapp.ir", "https://media.nemovapp.ir"),
+            ("  ", "https://nemov-storage.s3.ir-central1.arvanstorage.ir"),
+        )
+        for raw_val, expected_origin in variants:
+            with patch.dict(
+                os.environ,
+                {
+                    "S3_ENDPOINT": "https://s3.ir-central1.arvanstorage.ir",
+                    "S3_BUCKET": "nemov-storage",
+                    "S3_PUBLIC_BASE_URL": raw_val,
+                },
+                clear=False,
+            ):
+                storage = ArvanS3Storage()
+                self.assertEqual(
+                    storage.get_public_media_url("clip.mp4", is_image=False),
+                    f"{expected_origin}/video/clip.mp4",
+                    f"raw={raw_val!r}",
+                )
+                self.assertEqual(
+                    storage.get_public_media_url("pose.png", is_image=True),
+                    f"{expected_origin}/image/pose.png",
+                    f"raw={raw_val!r}",
+                )
+
+    def test_persian_and_special_filenames_are_percent_encoded(self):
+        fname_vid = "اسکوات هالتر #1 (ویرایش).mp4"
+        fname_img = "پرس سینه دمبل & فیت 2.jpg"
+        with patch.dict(
+            os.environ,
+            {
+                "S3_ENDPOINT": "https://s3.ir-central1.arvanstorage.ir",
+                "S3_BUCKET": "nemov-storage",
+                "S3_PUBLIC_BASE_URL": "https://media.nemovapp.ir/",
+            },
+            clear=False,
+        ):
+            storage = ArvanS3Storage()
+            self.assertEqual(
+                storage.get_public_media_url(fname_vid, is_image=False),
+                f"https://media.nemovapp.ir/video/{quote(fname_vid)}",
+            )
+            self.assertEqual(
+                storage.get_public_media_url(fname_img, is_image=True),
+                f"https://media.nemovapp.ir/image/{quote(fname_img)}",
+            )
+
+    def test_video_route_html_and_raw_redirect_use_cdn_public_base_url(self):
+        expected_url = "https://media.nemovapp.ir/video/exercise_nemov_0426.mp4"
+        with patch.dict(
+            os.environ,
+            {
+                "S3_ENDPOINT": "https://s3.ir-central1.arvanstorage.ir",
+                "S3_BUCKET": "nemov-storage",
+                "S3_PUBLIC_BASE_URL": "https://media.nemovapp.ir",
+            },
+            clear=False,
+        ):
+            cdn_storage = ArvanS3Storage()
+            with patch.object(rf_main, "s3", cdn_storage):
+                html_resp = self.client.get(
+                    "/video/exercise_nemov_0426.mp4",
+                    headers={"Accept": "text/html,application/xhtml+xml"},
+                )
+                self.assertEqual(html_resp.status_code, 200)
+                self.assertIn(
+                    '<link rel="preconnect" href="https://media.nemovapp.ir" crossorigin>',
+                    html_resp.text,
+                )
+                self.assertIn(
+                    '<link rel="dns-prefetch" href="https://media.nemovapp.ir">',
+                    html_resp.text,
+                )
+                self.assertIn(f'<source src="{expected_url}"', html_resp.text)
+                self.assertIn(f'href="{expected_url}"', html_resp.text)
+
+                raw_resp = self.client.get("/video/exercise_nemov_0426.mp4?raw=1")
+                self.assertEqual(raw_resp.status_code, 302)
+                self.assertEqual(raw_resp.headers.get("location"), expected_url)
 
 
 if __name__ == "__main__":
