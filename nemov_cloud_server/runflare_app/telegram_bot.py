@@ -18,10 +18,34 @@ import uuid
 from sqlalchemy import or_, select
 
 try:
+    from .auto_sms_scheduler import run_auto_sms_check_for_trainer
     from .db import to_shamsi
+    from .jalali_helpers import (
+        add_months_shamsi,
+        days_until_expire,
+        format_shamsi,
+        get_today_shamsi,
+        gregorian_to_shamsi,
+        is_membership_active,
+        is_valid_shamsi,
+        shamsi_to_gregorian,
+        tehran_now,
+    )
     from .telegram_client import TelegramClient, inline_button, inline_keyboard
 except ImportError:
+    from auto_sms_scheduler import run_auto_sms_check_for_trainer
     from db import to_shamsi
+    from jalali_helpers import (
+        add_months_shamsi,
+        days_until_expire,
+        format_shamsi,
+        get_today_shamsi,
+        gregorian_to_shamsi,
+        is_membership_active,
+        is_valid_shamsi,
+        shamsi_to_gregorian,
+        tehran_now,
+    )
     from telegram_client import TelegramClient, inline_button, inline_keyboard
 
 logger = logging.getLogger("nemov.telegram_bot")
@@ -34,6 +58,21 @@ WALLET_MAX_TOPUP_TOMAN = 1_000_000
 MAX_TELEGRAM_DOCUMENT_BYTES = 50 * 1024 * 1024
 DESKTOP_LATEST_VERSION = "3.4.8"
 BROADCAST_DELAY_SECONDS = 0.05
+WELCOME_TEMPLATE_ID = 676700
+HOLIDAY_TEMPLATE_ID = 146877
+HOURS_TEMPLATE_ID = 385003
+
+_MEMBERSHIP_TYPE_TITLES = {
+    "8_sessions": "۸ جلسه در ماه",
+    "12_sessions": "۱۲ جلسه در ماه",
+    "16_sessions": "۱۶ جلسه در ماه",
+    "20_sessions": "۲۰ جلسه در ماه",
+    "daily_access": "همه‌روزه",
+}
+_GENDER_TITLES = {
+    "male": "آقا",
+    "female": "خانم",
+}
 
 _DIGIT_TRANS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 _FA_DIGIT_TRANS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -154,6 +193,7 @@ class TelegramBotService:
         self._main_site_url = main_site_url
         self._cached_license_ctx: Any = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._sms_dispatcher: Optional[Callable[..., Any]] = None
 
     @property
     def main_site_url(self) -> str:
@@ -162,6 +202,10 @@ class TelegramBotService:
 
     def set_event_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def set_sms_dispatcher(self, fn: Optional[Callable[..., Any]]) -> None:
+        """Injects the async cloud SMS dispatcher (`dispatch_sms_core`)."""
+        self._sms_dispatcher = fn
 
     def _get_zibal(self) -> Any:
         if self._zibal_client_factory is not None:
@@ -266,6 +310,9 @@ class TelegramBotService:
             [
                 inline_button("📊 وضعیت اشتراک و پیامک", callback_data="c:status", style="primary"),
                 inline_button("💎 خرید / تمدید لایسنس", callback_data="c:buy_lic", style="success"),
+            ],
+            [
+                inline_button("👥 مدیریت شاگردان و پیامک خودکار", callback_data="c:club_hub", style="primary"),
             ],
             [
                 inline_button("💬 شارژ بسته پیامکی", callback_data="c:sms_menu", style="success"),
@@ -489,6 +536,37 @@ class TelegramBotService:
             return await self._step_coach_lic_discount(chat_id, link, state, text)
         if step == "coach_await_support":
             return await self._step_coach_support_msg(chat_id, link, text, caption, photo_file_id)
+        if step in (
+            "m_add_name",
+            "m_add_phone",
+            "m_add_start_custom",
+            "m_add_exp_custom",
+            "m_add_edit_start",
+            "m_add_edit_exp",
+            "m_add_fee",
+            "m_add_bday",
+        ):
+            if not link.get("phone"):
+                self._clear_state(chat_id)
+                await self._prompt_otp_login(chat_id, prefix="ابتدا وارد حساب کاربری خود شوید:\n\n")
+                return {"ok": True, "action": "require_login"}
+            return await self._handle_member_add_text(chat_id, link, state, step, text)
+        if step in (
+            "m_search_q",
+            "m_ren_amount",
+            "m_edit_val",
+            "bc_hol_date_custom",
+            "bc_hol_reason",
+            "bc_hrs_days",
+            "bc_hrs_women",
+            "bc_hrs_men",
+            "bc_hrs_note",
+        ):
+            if not link.get("phone"):
+                self._clear_state(chat_id)
+                await self._prompt_otp_login(chat_id, prefix="ابتدا وارد حساب کاربری خود شوید:\n\n")
+                return {"ok": True, "action": "require_login"}
+            return await self._handle_phase2_club_text(chat_id, link, state, step, text)
 
         # Admin-only stateful steps
         if is_admin_chat(chat_id):
@@ -735,6 +813,91 @@ class TelegramBotService:
                 reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:menu")]]),
             )
             return {"ok": True, "action": "support_prompt"}
+        if data == "c:club_hub":
+            return await self._coach_club_hub(chat_id)
+        state = link.get("state") or {}
+        if data == "c:m_add":
+            return await self._coach_m_add_start(chat_id)
+        if data == "c:m_add_dup_ok":
+            return await self._coach_m_add_dup_ok(chat_id, state)
+        if data == "c:m_add_retry_phone":
+            return await self._coach_m_add_retry_phone(chat_id, state)
+        if data.startswith("c:m_add_g:"):
+            return await self._coach_m_add_set_gender(chat_id, state, data.split(":", 2)[2])
+        if data.startswith("c:m_add_mt:"):
+            return await self._coach_m_add_set_membership_type(chat_id, state, data.split(":", 2)[2])
+        if data == "c:m_add_start_today":
+            return await self._coach_m_add_set_start_today(chat_id, state)
+        if data == "c:m_add_start_custom":
+            return await self._coach_m_add_prompt_start_custom(chat_id, state)
+        if data.startswith("c:m_add_dur:"):
+            months = parse_strict_int(data.split(":", 2)[2])
+            if months in (1, 3, 6):
+                return await self._coach_m_add_set_duration(chat_id, state, months)
+        if data == "c:m_add_exp_custom":
+            return await self._coach_m_add_prompt_exp_custom(chat_id, state)
+        if data == "c:m_add_fee_skip":
+            return await self._coach_m_add_skip_fee(chat_id, state)
+        if data == "c:m_add_bday_skip":
+            return await self._coach_m_add_skip_bday(chat_id, state)
+        if data == "c:m_add_edit_start":
+            return await self._coach_m_add_edit_date_prompt(chat_id, state, "start")
+        if data == "c:m_add_edit_exp":
+            return await self._coach_m_add_edit_date_prompt(chat_id, state, "exp")
+        if data == "c:m_add_confirm":
+            return await self._coach_m_add_confirm(chat_id, link, state)
+        if data == "c:as_menu":
+            return await self._coach_auto_sms_menu(chat_id, phone)
+        if data.startswith("c:as_tog:"):
+            return await self._coach_auto_sms_toggle(chat_id, phone, data.split(":", 2)[2])
+        if data == "c:as_days_menu":
+            return await self._coach_auto_sms_days_menu(chat_id, phone)
+        if data.startswith("c:as_days:"):
+            days = parse_strict_int(data.split(":", 2)[2])
+            if days is not None and 0 <= days <= 3:
+                return await self._coach_auto_sms_set_days(chat_id, phone, days)
+        if data == "c:as_hour_menu":
+            return await self._coach_auto_sms_hour_menu(chat_id, phone)
+        if data.startswith("c:as_hour:"):
+            hour = parse_strict_int(data.split(":", 2)[2])
+            if hour is not None and 7 <= hour <= 21:
+                return await self._coach_auto_sms_set_hour(chat_id, phone, hour)
+        if data == "c:m_stats":
+            return await self._coach_member_stats(chat_id, phone)
+        if data.startswith("c:m_list:"):
+            return await self._coach_member_list(chat_id, phone, data.split(":", 2)[2])
+        if data == "c:sms_retry_today":
+            return await self._coach_sms_retry_today(chat_id, phone)
+        if data == "c:m_search":
+            return await self._coach_m_search_prompt(chat_id)
+        if data.startswith("c:m_card:"):
+            return await self._coach_m_card(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_ren:"):
+            return await self._coach_m_renew_prompt(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_ren_def:"):
+            return await self._coach_m_renew_default(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_ren_skip:"):
+            return await self._coach_m_renew_skip(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_arch:"):
+            return await self._coach_m_toggle_archive(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_edit:"):
+            return await self._coach_m_edit_menu(chat_id, phone, state, data.split(":", 2)[2])
+        if data.startswith("c:m_ef:"):
+            parts = data.split(":", 3)
+            if len(parts) == 4:
+                return await self._coach_m_edit_field_prompt(chat_id, phone, state, parts[2], parts[3])
+        if data == "c:bcast_menu":
+            return await self._coach_bcast_menu(chat_id)
+        if data == "c:bc_hol":
+            return await self._coach_bc_holiday_start(chat_id)
+        if data.startswith("c:bc_hd:"):
+            return await self._coach_bc_holiday_date_choice(chat_id, data.split(":", 2)[2])
+        if data == "c:bc_hrs":
+            return await self._coach_bc_hours_start(chat_id)
+        if data == "c:bc_hn_skip":
+            return await self._coach_bc_hours_note_skip(chat_id, link, state)
+        if data == "c:bc_send":
+            return await self._coach_bc_send(chat_id, link, state)
         return {"ok": True, "ignored": True}
 
     async def _coach_status(self, chat_id: int, phone: str) -> dict[str, Any]:
@@ -1445,6 +1608,1954 @@ class TelegramBotService:
             reply_markup=self._coach_menu_markup(chat_id),
         )
         return {"ok": True, "action": "support_forwarded", "admins_notified": len(admins)}
+
+    # ------------------- CLUB HUB, QUICK MEMBER ADD & AUTO-SMS -------------------
+
+    @staticmethod
+    def _member_display_name(member: dict[str, Any]) -> str:
+        first = str(member.get("first_name") or "").strip()
+        last = str(member.get("last_name") or "").strip()
+        if last == "-":
+            last = ""
+        return f"{first} {last}".strip() or "ورزشکار"
+
+    @staticmethod
+    def _days_ahead_label(days: int) -> str:
+        if days <= 0:
+            return "روز انقضا"
+        return f"{to_fa_digits(days)} روز قبل"
+
+    @staticmethod
+    def _hour_label(hour: int) -> str:
+        safe_h = max(7, min(21, int(hour)))
+        return f"{to_fa_digits(f'{safe_h:02d}')}:۰۰"
+
+    @staticmethod
+    def _days_until_birthday(birth_date_shamsi: str, today_g: Any, today_jy: int) -> Optional[int]:
+        if not birth_date_shamsi or not is_valid_shamsi(birth_date_shamsi):
+            return None
+        parts = format_shamsi(birth_date_shamsi).split("/")
+        bm, bd = int(parts[1]), int(parts[2])
+        best: Optional[int] = None
+        for jy in (today_jy, today_jy + 1):
+            try:
+                cand_g = shamsi_to_gregorian(f"{jy:04d}/{bm:02d}/{bd:02d}")
+            except ValueError:
+                continue
+            delta = (cand_g - today_g).days
+            if 0 <= delta <= 6 and (best is None or delta < best):
+                best = delta
+        return best
+
+    def _classify_coach_members(self, members: list[dict[str, Any]]) -> dict[str, Any]:
+        now_ir = tehran_now()
+        today_g = now_ir.date()
+        today_sh = get_today_shamsi()
+        today_jy = int(today_sh.split("/")[0])
+
+        active_count = 0
+        archived_count = 0
+        soon_items: list[tuple[int, dict[str, Any]]] = []
+        expired_items: list[tuple[int, dict[str, Any]]] = []
+        bday_items: list[tuple[int, dict[str, Any]]] = []
+
+        for m in members:
+            status_val = str(m.get("status") or "").strip().lower()
+            exp_raw = str(m.get("membership_expire_shamsi") or "").strip()
+            if status_val == "archived":
+                archived_count += 1
+                continue
+
+            if exp_raw and is_valid_shamsi(exp_raw):
+                d_left = days_until_expire(exp_raw, today_g)
+                if d_left >= 0:
+                    active_count += 1
+                    if d_left <= 5:
+                        soon_items.append((d_left, m))
+                else:
+                    expired_items.append((d_left, m))
+            elif status_val == "active":
+                active_count += 1
+            else:
+                expired_items.append((-999, m))
+
+            bday_raw = str(m.get("birth_date_shamsi") or "").strip()
+            b_delta = self._days_until_birthday(bday_raw, today_g, today_jy)
+            if b_delta is not None:
+                bday_items.append((b_delta, m))
+
+        soon_items.sort(key=lambda pair: (pair[0], self._member_display_name(pair[1])))
+        expired_items.sort(key=lambda pair: (pair[0] == -999, -pair[0], self._member_display_name(pair[1])))
+        bday_items.sort(key=lambda pair: (pair[0], self._member_display_name(pair[1])))
+
+        return {
+            "total": len(members),
+            "active": active_count,
+            "soon": soon_items,
+            "expired": expired_items,
+            "archived": archived_count,
+            "bday": bday_items,
+            "today_shamsi": today_sh,
+        }
+
+    async def _coach_club_hub(self, chat_id: int) -> dict[str, Any]:
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            "👥 <b>مدیریت شاگردان و پیامک خودکار</b>\n\n"
+            "از گزینه‌های زیر استفاده کنید:",
+            reply_markup=inline_keyboard([
+                [inline_button("➕ ثبت سریع شاگرد جدید", callback_data="c:m_add", style="success")],
+                [inline_button("🔍 جستجو و مدیریت شاگرد", callback_data="c:m_search", style="primary")],
+                [inline_button("📢 ارسال پیامک فوری باشگاه", callback_data="c:bcast_menu", style="primary")],
+                [inline_button("⚙️ تنظیمات پیامک خودکار", callback_data="c:as_menu", style="primary")],
+                [inline_button("📋 آمار و لیست‌های فوری باشگاه", callback_data="c:m_stats", style="primary")],
+                [inline_button("🔙 بازگشت به منو", callback_data="c:menu")],
+            ]),
+        )
+        return {"ok": True, "action": "club_hub"}
+
+    def _get_wizard_draft(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+        draft = state.get("draft")
+        return dict(draft) if isinstance(draft, dict) else None
+
+    async def _send_wizard_expired(self, chat_id: int) -> dict[str, Any]:
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            "⚠️ اطلاعات ثبت‌نام در حال انجام یافت نشد. لطفاً دوباره شروع کنید:",
+            reply_markup=inline_keyboard([
+                [inline_button("➕ ثبت سریع شاگرد جدید", callback_data="c:m_add", style="success")],
+                [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_expired"}
+
+    async def _coach_m_add_start(self, chat_id: int) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_name", "draft": {}})
+        await self.client.send_message(
+            chat_id,
+            "➕ <b>ثبت سریع شاگرد جدید</b>\n\n"
+            "مرحله ۱ از ۸: <b>نام و نام خانوادگی</b> شاگرد را ارسال کنید:",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_add_start"}
+
+    async def _prompt_m_add_gender(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_gender", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۳ از ۸: <b>جنسیت</b> شاگرد را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("👨 آقا", callback_data="c:m_add_g:male", style="primary"),
+                    inline_button("👩 خانم", callback_data="c:m_add_g:female", style="primary"),
+                ],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_gender"}
+
+    async def _prompt_m_add_membership_type(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_mt", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۴ از ۸: <b>نوع عضویت</b> را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("۸ جلسه در ماه", callback_data="c:m_add_mt:8_sessions"),
+                    inline_button("۱۲ جلسه در ماه", callback_data="c:m_add_mt:12_sessions", style="primary"),
+                ],
+                [
+                    inline_button("۱۶ جلسه در ماه", callback_data="c:m_add_mt:16_sessions"),
+                    inline_button("۲۰ جلسه در ماه", callback_data="c:m_add_mt:20_sessions"),
+                ],
+                [inline_button("همه‌روزه", callback_data="c:m_add_mt:daily_access", style="success")],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_mt"}
+
+    async def _prompt_m_add_start_date(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        today_sh = get_today_shamsi()
+        fa_today = to_fa_digits(today_sh)
+        self._set_state(chat_id, {"step": "m_add_start", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۵ از ۸: <b>تاریخ شروع عضویت</b> را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [inline_button(f"📅 امروز ({fa_today})", callback_data="c:m_add_start_today", style="success")],
+                [inline_button("✏️ تاریخ شروع دلخواه", callback_data="c:m_add_start_custom", style="primary")],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_start"}
+
+    async def _prompt_m_add_duration(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        start_fa = to_fa_digits(draft.get("membership_start_shamsi") or get_today_shamsi())
+        self._set_state(chat_id, {"step": "m_add_duration", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            f"مرحله ۶ از ۸: <b>مدت اعتبار / تاریخ انقضا</b> را انتخاب کنید:\n"
+            f"تاریخ شروع: <b>{esc(start_fa)}</b>",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("۱ ماهه", callback_data="c:m_add_dur:1", style="success"),
+                    inline_button("۳ ماهه", callback_data="c:m_add_dur:3", style="primary"),
+                    inline_button("۶ ماهه", callback_data="c:m_add_dur:6", style="primary"),
+                ],
+                [inline_button("✏️ تاریخ انقضای دلخواه", callback_data="c:m_add_exp_custom")],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_duration"}
+
+    async def _prompt_m_add_fee(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_fee", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۷ از ۸: مبلغ <b>شهریه</b> را به تومان وارد کنید (مثال: <code>1500000</code>):",
+            reply_markup=inline_keyboard([
+                [inline_button("⏭️ رد کردن", callback_data="c:m_add_fee_skip", style="primary")],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_fee"}
+
+    async def _prompt_m_add_bday(self, chat_id: int, draft: dict[str, Any]) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_bday", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۸ از ۸: <b>تاریخ تولد شمسی</b> شاگرد را وارد کنید (مثال: <code>1375/05/12</code>):",
+            reply_markup=inline_keyboard([
+                [inline_button("⏭️ رد کردن", callback_data="c:m_add_bday_skip", style="primary")],
+                [inline_button("❌ انصراف", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_prompt_bday"}
+
+    async def _send_m_add_preview(self, chat_id: int, draft: dict[str, Any], notice: str = "") -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_add_preview", "draft": draft})
+        full_name = self._member_display_name(draft)
+        m_phone = str(draft.get("phone") or "-")
+        phone_fa = to_fa_digits(m_phone) if m_phone != "-" else "ثبت نشده"
+        gender_fa = _GENDER_TITLES.get(str(draft.get("gender") or "male"), "آقا")
+        mt_fa = _MEMBERSHIP_TYPE_TITLES.get(
+            str(draft.get("membership_type") or "12_sessions"),
+            str(draft.get("membership_type") or "۱۲ جلسه در ماه"),
+        )
+        start_fa = to_fa_digits(str(draft.get("membership_start_shamsi") or "-"))
+        exp_fa = to_fa_digits(str(draft.get("membership_expire_shamsi") or "-"))
+        dur_months = draft.get("duration_months")
+        exp_suffix = f" ({to_fa_digits(dur_months)} ماهه)" if dur_months in (1, 3, 6) else ""
+        fee_val = draft.get("tuition_fee")
+        fee_fa = f"{fmt_toman(int(fee_val))} تومان" if fee_val is not None else "ثبت نشده"
+        bday_raw = str(draft.get("birth_date_shamsi") or "").strip()
+        bday_fa = to_fa_digits(bday_raw) if bday_raw else "ثبت نشده"
+
+        prefix = f"{notice}\n\n" if notice else ""
+        text = (
+            f"{prefix}"
+            "👁 <b>پیش‌نمایش ثبت شاگرد جدید</b>\n\n"
+            f"• <b>نام و نام خانوادگی:</b> {esc(full_name)}\n"
+            f"• <b>شماره موبایل:</b> <code>{esc(phone_fa)}</code>\n"
+            f"• <b>جنسیت:</b> {esc(gender_fa)}\n"
+            f"• <b>نوع عضویت:</b> {esc(mt_fa)}\n"
+            f"• <b>تاریخ شروع:</b> {esc(start_fa)}\n"
+            f"• <b>تاریخ انقضا:</b> {esc(exp_fa)}{esc(exp_suffix)}\n"
+            f"• <b>شهریه:</b> {esc(fee_fa)}\n"
+            f"• <b>تاریخ تولد:</b> {esc(bday_fa)}\n\n"
+            "در صورت تایید، دکمه «ثبت نهایی» را بزنید:"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("✅ ثبت نهایی", callback_data="c:m_add_confirm", style="success")],
+                [
+                    inline_button("✏️ ویرایش تاریخ شروع", callback_data="c:m_add_edit_start", style="primary"),
+                    inline_button("✏️ ویرایش تاریخ انقضا", callback_data="c:m_add_edit_exp", style="primary"),
+                ],
+                [inline_button("❌ انصراف", callback_data="c:club_hub", style="danger")],
+            ]),
+        )
+        return {"ok": True, "action": "m_add_preview", "draft": draft}
+
+    async def _coach_m_add_dup_ok(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        return await self._prompt_m_add_gender(chat_id, draft)
+
+    async def _coach_m_add_retry_phone(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        draft.pop("phone", None)
+        self._set_state(chat_id, {"step": "m_add_phone", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "مرحله ۲ از ۸: لطفاً <b>شماره موبایل</b> صحیح را وارد کنید (مثال: <code>09123456789</code> یا <code>-</code>):",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_add_retry_phone"}
+
+    async def _coach_m_add_set_gender(self, chat_id: int, state: dict[str, Any], gender: str) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        if gender not in ("male", "female"):
+            return {"ok": True, "ignored": True}
+        draft["gender"] = gender
+        return await self._prompt_m_add_membership_type(chat_id, draft)
+
+    async def _coach_m_add_set_membership_type(self, chat_id: int, state: dict[str, Any], mt_code: str) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        if mt_code not in _MEMBERSHIP_TYPE_TITLES:
+            return {"ok": True, "ignored": True}
+        draft["membership_type"] = mt_code
+        return await self._prompt_m_add_start_date(chat_id, draft)
+
+    async def _coach_m_add_set_start_today(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        draft["membership_start_shamsi"] = get_today_shamsi()
+        return await self._prompt_m_add_duration(chat_id, draft)
+
+    async def _coach_m_add_prompt_start_custom(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        self._set_state(chat_id, {"step": "m_add_start_custom", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "✏️ <b>تاریخ شروع</b> را به صورت شمسی وارد کنید (مثال: <code>1405/01/15</code>):",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_add_prompt_start_custom"}
+
+    async def _coach_m_add_set_duration(self, chat_id: int, state: dict[str, Any], months: int) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        start_sh = str(draft.get("membership_start_shamsi") or get_today_shamsi())
+        exp_sh = add_months_shamsi(start_sh, months)
+        if not exp_sh:
+            start_sh = get_today_shamsi()
+            draft["membership_start_shamsi"] = start_sh
+            exp_sh = add_months_shamsi(start_sh, months)
+        draft["membership_expire_shamsi"] = exp_sh
+        draft["duration_months"] = int(months)
+        return await self._prompt_m_add_fee(chat_id, draft)
+
+    async def _coach_m_add_prompt_exp_custom(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        self._set_state(chat_id, {"step": "m_add_exp_custom", "draft": draft})
+        await self.client.send_message(
+            chat_id,
+            "✏️ <b>تاریخ انقضا</b> را به صورت شمسی وارد کنید (مثال: <code>1405/02/15</code>):",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_add_prompt_exp_custom"}
+
+    async def _coach_m_add_skip_fee(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        draft["tuition_fee"] = None
+        return await self._prompt_m_add_bday(chat_id, draft)
+
+    async def _coach_m_add_skip_bday(self, chat_id: int, state: dict[str, Any]) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        draft["birth_date_shamsi"] = ""
+        return await self._send_m_add_preview(chat_id, draft)
+
+    async def _coach_m_add_edit_date_prompt(self, chat_id: int, state: dict[str, Any], which: str) -> dict[str, Any]:
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+        if which == "start":
+            self._set_state(chat_id, {"step": "m_add_edit_start", "draft": draft})
+            cur_fa = to_fa_digits(str(draft.get("membership_start_shamsi") or "-"))
+            await self.client.send_message(
+                chat_id,
+                f"✏️ <b>تاریخ شروع جدید</b> را وارد کنید (فعلی: {esc(cur_fa)}، مثال: <code>1405/01/15</code>):",
+                reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_add_edit_start_prompt"}
+        self._set_state(chat_id, {"step": "m_add_edit_exp", "draft": draft})
+        cur_fa = to_fa_digits(str(draft.get("membership_expire_shamsi") or "-"))
+        await self.client.send_message(
+            chat_id,
+            f"✏️ <b>تاریخ انقضای جدید</b> را وارد کنید (فعلی: {esc(cur_fa)}، مثال: <code>1405/02/15</code>):",
+            reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_add_edit_exp_prompt"}
+
+    async def _handle_member_add_text(
+        self,
+        chat_id: int,
+        link: dict[str, Any],
+        state: dict[str, Any],
+        step: str,
+        raw_text: str,
+    ) -> dict[str, Any]:
+        trainer_phone = str(link.get("phone") or "")
+        draft = self._get_wizard_draft(state)
+        if draft is None:
+            return await self._send_wizard_expired(chat_id)
+
+        if step == "m_add_name":
+            cleaned = " ".join(str(raw_text or "").split())
+            if len(cleaned) < 2 or len(cleaned) > 200:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ لطفاً نام و نام خانوادگی معتبر وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+                )
+                return {"ok": True, "action": "m_add_invalid_name"}
+            parts = cleaned.split(" ", 1)
+            draft["first_name"] = parts[0][:120]
+            draft["last_name"] = parts[1].strip()[:120] if len(parts) > 1 and parts[1].strip() else "-"
+            self._set_state(chat_id, {"step": "m_add_phone", "draft": draft})
+            await self.client.send_message(
+                chat_id,
+                "مرحله ۲ از ۸: <b>شماره موبایل</b> شاگرد را ارسال کنید (مثال: <code>09123456789</code> یا برای بدون شماره <code>-</code>):",
+                reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_add_prompt_phone"}
+
+        if step == "m_add_phone":
+            norm_raw = normalize_digits(raw_text).strip()
+            if norm_raw in ("-", "—", "–"):
+                m_phone = "-"
+            else:
+                compact = re.sub(r"[\s\-\u200c()]+", "", norm_raw)
+                m_phone = normalize_phone(compact)
+                if not m_phone:
+                    await self.client.send_message(
+                        chat_id,
+                        "❌ شماره موبایل معتبر نیست. لطفاً به‌صورت <code>09123456789</code> یا <code>-</code> وارد کنید:",
+                        reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+                    )
+                    return {"ok": True, "action": "m_add_invalid_phone"}
+            draft["phone"] = m_phone
+            if m_phone != "-":
+                existing = self.db.find_coach_member_by_phone(trainer_phone, m_phone)
+                if existing:
+                    ex_name = esc(self._member_display_name(existing))
+                    self._set_state(chat_id, {"step": "m_add_dup_confirm", "draft": draft})
+                    await self.client.send_message(
+                        chat_id,
+                        f"⚠️ این شماره موبایل (<code>{esc(to_fa_digits(m_phone))}</code>) قبلاً برای "
+                        f"<b>{ex_name}</b> ثبت شده است.\n\n"
+                        "می‌خواهید با همین شماره ادامه دهید یا آن را اصلاح کنید؟",
+                        reply_markup=inline_keyboard([
+                            [inline_button("✅ ادامه با شماره تکراری", callback_data="c:m_add_dup_ok", style="success")],
+                            [inline_button("✏️ اصلاح شماره", callback_data="c:m_add_retry_phone", style="primary")],
+                            [inline_button("❌ انصراف", callback_data="c:club_hub")],
+                        ]),
+                    )
+                    return {"ok": True, "action": "m_add_dup_warning", "phone": m_phone}
+            return await self._prompt_m_add_gender(chat_id, draft)
+
+        if step in ("m_add_start_custom", "m_add_edit_start"):
+            if not is_valid_shamsi(raw_text):
+                await self.client.send_message(
+                    chat_id,
+                    "❌ تاریخ شمسی معتبر نیست. لطفاً با قالب <code>1405/01/15</code> وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+                )
+                return {"ok": True, "action": "m_add_invalid_start"}
+            norm_start = format_shamsi(raw_text)
+            draft["membership_start_shamsi"] = norm_start
+            if step == "m_add_start_custom":
+                return await self._prompt_m_add_duration(chat_id, draft)
+            dur_months = draft.get("duration_months")
+            if dur_months in (1, 3, 6):
+                new_exp = add_months_shamsi(norm_start, int(dur_months))
+                if new_exp:
+                    draft["membership_expire_shamsi"] = new_exp
+                notice = (
+                    f"✅ تاریخ شروع به <b>{to_fa_digits(norm_start)}</b> تغییر یافت و تاریخ انقضا بر اساس دوره "
+                    f"<b>{to_fa_digits(dur_months)} ماهه</b> روی <b>{to_fa_digits(new_exp)}</b> به‌روزرسانی شد."
+                )
+            else:
+                cur_exp = str(draft.get("membership_expire_shamsi") or "")
+                extra_warn = ""
+                if cur_exp and is_valid_shamsi(cur_exp):
+                    if shamsi_to_gregorian(cur_exp) < shamsi_to_gregorian(norm_start):
+                        extra_warn = " (توجه: تاریخ انقضای فعلی قبل از تاریخ شروع جدید است!)"
+                notice = (
+                    f"✅ تاریخ شروع به <b>{to_fa_digits(norm_start)}</b> تغییر یافت؛ "
+                    f"تاریخ انقضای دلخواه بدون تغییر ماند.{extra_warn}"
+                )
+            return await self._send_m_add_preview(chat_id, draft, notice=notice)
+
+        if step in ("m_add_exp_custom", "m_add_edit_exp"):
+            if not is_valid_shamsi(raw_text):
+                await self.client.send_message(
+                    chat_id,
+                    "❌ تاریخ شمسی معتبر نیست. لطفاً با قالب <code>1405/02/15</code> وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+                )
+                return {"ok": True, "action": "m_add_invalid_exp"}
+            norm_exp = format_shamsi(raw_text)
+            start_sh = str(draft.get("membership_start_shamsi") or "")
+            if start_sh and is_valid_shamsi(start_sh):
+                if shamsi_to_gregorian(norm_exp) < shamsi_to_gregorian(start_sh):
+                    await self.client.send_message(
+                        chat_id,
+                        f"❌ تاریخ انقضا نمی‌تواند قبل از تاریخ شروع (<b>{to_fa_digits(start_sh)}</b>) باشد:",
+                        reply_markup=inline_keyboard([[inline_button("❌ انصراف", callback_data="c:club_hub")]]),
+                    )
+                    return {"ok": True, "action": "m_add_exp_before_start"}
+            draft["membership_expire_shamsi"] = norm_exp
+            draft["duration_months"] = None
+            if step == "m_add_exp_custom":
+                return await self._prompt_m_add_fee(chat_id, draft)
+            return await self._send_m_add_preview(
+                chat_id,
+                draft,
+                notice=f"✅ تاریخ انقضا به <b>{to_fa_digits(norm_exp)}</b> تغییر یافت.",
+            )
+
+        if step == "m_add_fee":
+            cleaned = normalize_digits(raw_text)
+            for tok in ("تومان", "تومن", "ریال", ",", "،", " ", "\u200c", "_"):
+                cleaned = cleaned.replace(tok, "")
+            if not cleaned.isdigit():
+                await self.client.send_message(
+                    chat_id,
+                    "❌ مبلغ شهریه معتبر نیست. فقط عدد تومان را وارد کنید یا «رد کردن» را بزنید:",
+                    reply_markup=inline_keyboard([
+                        [inline_button("⏭️ رد کردن", callback_data="c:m_add_fee_skip", style="primary")],
+                        [inline_button("❌ انصراف", callback_data="c:club_hub")],
+                    ]),
+                )
+                return {"ok": True, "action": "m_add_invalid_fee"}
+            fee_val = int(cleaned)
+            if fee_val > 500_000_000:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ مبلغ شهریه بسیار بزرگ است. لطفاً عدد صحیح به تومان وارد کنید:",
+                    reply_markup=inline_keyboard([
+                        [inline_button("⏭️ رد کردن", callback_data="c:m_add_fee_skip", style="primary")],
+                        [inline_button("❌ انصراف", callback_data="c:club_hub")],
+                    ]),
+                )
+                return {"ok": True, "action": "m_add_invalid_fee"}
+            draft["tuition_fee"] = fee_val
+            return await self._prompt_m_add_bday(chat_id, draft)
+
+        if step == "m_add_bday":
+            if not is_valid_shamsi(raw_text):
+                await self.client.send_message(
+                    chat_id,
+                    "❌ تاریخ تولد معتبر نیست. با قالب <code>1375/05/12</code> وارد کنید یا «رد کردن» را بزنید:",
+                    reply_markup=inline_keyboard([
+                        [inline_button("⏭️ رد کردن", callback_data="c:m_add_bday_skip", style="primary")],
+                        [inline_button("❌ انصراف", callback_data="c:club_hub")],
+                    ]),
+                )
+                return {"ok": True, "action": "m_add_invalid_bday"}
+            draft["birth_date_shamsi"] = format_shamsi(raw_text)
+            return await self._send_m_add_preview(chat_id, draft)
+
+        return await self._send_wizard_expired(chat_id)
+
+    async def _coach_m_add_confirm(self, chat_id: int, link: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+        if str(state.get("step") or "") != "m_add_preview":
+            return await self._send_wizard_expired(chat_id)
+        draft = self._get_wizard_draft(state)
+        if not draft or not draft.get("first_name"):
+            return await self._send_wizard_expired(chat_id)
+
+        trainer_phone = str(link.get("phone") or "")
+        self._clear_state(chat_id)
+
+        payload = {
+            "first_name": draft.get("first_name", ""),
+            "last_name": draft.get("last_name", "-"),
+            "phone": draft.get("phone", "-"),
+            "gender": draft.get("gender", "male"),
+            "membership_type": draft.get("membership_type", "12_sessions"),
+            "membership_start_shamsi": draft.get("membership_start_shamsi") or get_today_shamsi(),
+            "membership_expire_shamsi": draft.get("membership_expire_shamsi") or "",
+            "tuition_fee": draft.get("tuition_fee"),
+            "birth_date_shamsi": draft.get("birth_date_shamsi") or "",
+        }
+        try:
+            created = self.db.create_coach_member_from_telegram(trainer_phone, payload)
+        except Exception as exc:
+            logger.warning("Failed creating member from telegram for %s: %s", trainer_phone, exc)
+            await self.client.send_message(
+                chat_id,
+                "❌ ثبت شاگرد با خطا مواجه شد. لطفاً دوباره تلاش کنید.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_add_error"}
+
+        full_name = self._member_display_name(created)
+        member_phone = str(created.get("phone") or "-")
+        settings = self.db.get_coach_auto_sms_settings(trainer_phone) or {}
+        sms_acc = self.db.get_sms_account(trainer_phone) or {}
+        gym_name = (
+            str(settings.get("gym_name") or "").strip()
+            or str(sms_acc.get("gym_name") or "").strip()
+            or "باشگاه نِمو"
+        )
+        trainer_name = (
+            str(settings.get("trainer_name") or "").strip()
+            or str(link.get("full_name") or "").strip()
+            or str(sms_acc.get("trainer_name") or "").strip()
+            or "مربی"
+        )
+
+        welcome_line = ""
+        welcome_sent = False
+        welcome_low_credit = False
+        clean_recipient = normalize_phone(member_phone) if member_phone != "-" else ""
+
+        if settings.get("welcome_enabled") and clean_recipient and self._sms_dispatcher is not None:
+            try:
+                sms_res = await self._sms_dispatcher(
+                    trainer_phone,
+                    clean_recipient,
+                    template_id=WELCOME_TEMPLATE_ID,
+                    parameters=[
+                        {"name": "NAME", "value": full_name},
+                        {"name": "GYM", "value": gym_name},
+                    ],
+                    trainer_name=trainer_name,
+                    member_name=full_name,
+                    msg_type="welcome",
+                )
+            except Exception as exc:
+                logger.warning("Welcome SMS error for %s -> %s: %s", trainer_phone, clean_recipient, exc)
+                welcome_line = f"⚠️ ارسال پیامک خوش‌آمدگویی با خطا مواجه شد: {esc(str(exc))}"
+            else:
+                rem = int((sms_res or {}).get("remaining") or 0)
+                if isinstance(sms_res, dict) and sms_res.get("success"):
+                    welcome_sent = True
+                    welcome_line = (
+                        f"📩 پیامک خوش‌آمدگویی با موفقیت ارسال شد.\n"
+                        f"• موجودی باقی‌مانده پیامک: <b>{fmt_toman(rem)} عدد</b>"
+                    )
+                elif isinstance(sms_res, dict) and sms_res.get("low_credit"):
+                    welcome_low_credit = True
+                    welcome_line = (
+                        "⚠️ شاگرد ثبت شد، اما <b>پیامک خوش‌آمدگویی</b> به دلیل کمبود اعتبار ارسال نشد.\n"
+                        f"• موجودی فعلی پیامک: <b>{fmt_toman(rem)} عدد</b>"
+                    )
+                else:
+                    detail = str((sms_res or {}).get("detail") or "خطای نامشخص")
+                    welcome_line = f"⚠️ پیامک خوش‌آمدگویی ارسال نشد: {esc(detail)}"
+        elif settings.get("welcome_enabled") and not clean_recipient:
+            welcome_line = "ℹ️ به دلیل ثبت نشدن شماره موبایل، پیامک خوش‌آمدگویی ارسال نشد."
+        elif settings.get("welcome_enabled") and self._sms_dispatcher is None:
+            welcome_line = "ℹ️ سرویس ارسال پیامک خوش‌آمدگویی در دسترس نیست."
+        else:
+            welcome_line = "ℹ️ پیامک خوش‌آمدگویی در تنظیمات غیرفعال است."
+
+        rows: list[list[dict[str, Any]]] = []
+        if welcome_low_credit:
+            rows.append([inline_button("💬 شارژ سریع پیامک", callback_data="c:sms_menu", style="success")])
+        rows.append([inline_button("➕ ثبت شاگرد جدید", callback_data="c:m_add", style="success")])
+        rows.append([inline_button("🔙 بازگشت", callback_data="c:club_hub")])
+
+        text = (
+            "✅ <b>شاگرد جدید با موفقیت ثبت شد!</b>\n\n"
+            f"• <b>نام:</b> {esc(full_name)}\n"
+            f"• <b>شروع:</b> {to_fa_digits(str(created.get('membership_start_shamsi') or '-'))}\n"
+            f"• <b>انقضا:</b> {to_fa_digits(str(created.get('membership_expire_shamsi') or '-'))}\n\n"
+            f"{welcome_line}"
+        )
+        await self.client.send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+        return {
+            "ok": True,
+            "action": "m_add_confirmed",
+            "sync_uid": created.get("sync_uid"),
+            "welcome_sent": welcome_sent,
+            "welcome_low_credit": welcome_low_credit,
+        }
+
+    async def _coach_auto_sms_menu(self, chat_id: int, phone: str) -> dict[str, Any]:
+        settings = self.db.get_coach_auto_sms_settings(phone) or {}
+        sms_acc = self.db.get_sms_account(phone) or {}
+        w_on = bool(settings.get("welcome_enabled"))
+        b_on = bool(settings.get("birthday_enabled"))
+        t_on = bool(settings.get("tuition_enabled"))
+        days_ahead = max(0, min(3, int(settings.get("tuition_days_ahead") if settings.get("tuition_days_ahead") is not None else 1)))
+        send_hour = max(7, min(21, int(settings.get("send_hour_tehran") if settings.get("send_hour_tehran") is not None else 9)))
+        gym_name = (
+            str(settings.get("gym_name") or "").strip()
+            or str(sms_acc.get("gym_name") or "").strip()
+            or "ثبت نشده"
+        )
+
+        st_lbl = lambda flag: "✅ فعال" if flag else "⚪ غیرفعال"
+        text = (
+            "⚙️ <b>تنظیمات پیامک خودکار</b>\n\n"
+            f"• <b>خوش‌آمدگویی ثبت‌نام:</b> {st_lbl(w_on)}\n"
+            f"• <b>تبریک تولد:</b> {st_lbl(b_on)}\n"
+            f"• <b>یادآوری تمدید شهریه:</b> {st_lbl(t_on)}\n"
+            f"• <b>زمان یادآوری شهریه:</b> {self._days_ahead_label(days_ahead)}\n"
+            f"• <b>ساعت ارسال روزانه (تهران):</b> {self._hour_label(send_hour)}\n"
+            f"• <b>نام باشگاه:</b> {esc(gym_name)}\n\n"
+            "برای تغییر فوری هر مورد، دکمه مربوطه را لمس کنید:"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button(f"خوش‌آمدگویی: {st_lbl(w_on)}", callback_data="c:as_tog:welcome", style="success" if w_on else None)],
+                [inline_button(f"تبریک تولد: {st_lbl(b_on)}", callback_data="c:as_tog:birthday", style="success" if b_on else None)],
+                [inline_button(f"یادآوری شهریه: {st_lbl(t_on)}", callback_data="c:as_tog:tuition", style="success" if t_on else None)],
+                [
+                    inline_button("📅 روز یادآوری شهریه", callback_data="c:as_days_menu", style="primary"),
+                    inline_button("🕘 ساعت ارسال روزانه", callback_data="c:as_hour_menu", style="primary"),
+                ],
+                [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "as_menu", "settings": settings}
+
+    async def _coach_auto_sms_toggle(self, chat_id: int, phone: str, key: str) -> dict[str, Any]:
+        field_map = {
+            "welcome": "welcome_enabled",
+            "birthday": "birthday_enabled",
+            "tuition": "tuition_enabled",
+        }
+        field = field_map.get(key)
+        if not field:
+            return {"ok": True, "ignored": True}
+        cur = self.db.get_coach_auto_sms_settings(phone) or {}
+        new_val = not bool(cur.get(field))
+        self.db.upsert_coach_auto_sms_settings(phone, {field: new_val}, force=True)
+        return await self._coach_auto_sms_menu(chat_id, phone)
+
+    async def _coach_auto_sms_days_menu(self, chat_id: int, phone: str) -> dict[str, Any]:
+        settings = self.db.get_coach_auto_sms_settings(phone) or {}
+        cur_days = max(0, min(3, int(settings.get("tuition_days_ahead") if settings.get("tuition_days_ahead") is not None else 1)))
+
+        def _btn(d: int, lbl: str) -> dict[str, Any]:
+            active = d == cur_days
+            return inline_button(
+                f"{'✅ ' if active else ''}{lbl}",
+                callback_data=f"c:as_days:{d}",
+                style="success" if active else None,
+            )
+
+        await self.client.send_message(
+            chat_id,
+            "📅 <b>زمان ارسال یادآوری شهریه</b>\n\n"
+            f"تنظیم فعلی: <b>{self._days_ahead_label(cur_days)}</b>\n"
+            "گزینه مورد نظر را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [_btn(0, "روز انقضا"), _btn(1, "۱ روز قبل")],
+                [_btn(2, "۲ روز قبل"), _btn(3, "۳ روز قبل")],
+                [inline_button("🔙 بازگشت", callback_data="c:as_menu")],
+            ]),
+        )
+        return {"ok": True, "action": "as_days_menu", "current_days": cur_days}
+
+    async def _coach_auto_sms_set_days(self, chat_id: int, phone: str, days: int) -> dict[str, Any]:
+        self.db.upsert_coach_auto_sms_settings(phone, {"tuition_days_ahead": int(days)}, force=True)
+        return await self._coach_auto_sms_menu(chat_id, phone)
+
+    async def _coach_auto_sms_hour_menu(self, chat_id: int, phone: str) -> dict[str, Any]:
+        settings = self.db.get_coach_auto_sms_settings(phone) or {}
+        cur_hour = max(7, min(21, int(settings.get("send_hour_tehran") if settings.get("send_hour_tehran") is not None else 9)))
+        rows: list[list[dict[str, Any]]] = []
+        hours = list(range(7, 22))
+        for i in range(0, len(hours), 5):
+            row: list[dict[str, Any]] = []
+            for h in hours[i : i + 5]:
+                active = h == cur_hour
+                row.append(
+                    inline_button(
+                        f"{'✅ ' if active else ''}{self._hour_label(h)}",
+                        callback_data=f"c:as_hour:{h}",
+                        style="success" if active else None,
+                    )
+                )
+            rows.append(row)
+        rows.append([inline_button("🔙 بازگشت", callback_data="c:as_menu")])
+        await self.client.send_message(
+            chat_id,
+            "🕘 <b>ساعت ارسال روزانه پیامک‌های خودکار (به وقت تهران)</b>\n\n"
+            f"ساعت فعلی: <b>{self._hour_label(cur_hour)}</b>\n"
+            "ساعت دلخواه را انتخاب کنید:",
+            reply_markup=inline_keyboard(rows),
+        )
+        return {"ok": True, "action": "as_hour_menu", "current_hour": cur_hour}
+
+    async def _coach_auto_sms_set_hour(self, chat_id: int, phone: str, hour: int) -> dict[str, Any]:
+        self.db.upsert_coach_auto_sms_settings(phone, {"send_hour_tehran": int(hour)}, force=True)
+        return await self._coach_auto_sms_menu(chat_id, phone)
+
+    async def _coach_member_stats(self, chat_id: int, phone: str) -> dict[str, Any]:
+        members = self.db.list_coach_members(phone, include_deleted=False)
+        stats = self._classify_coach_members(members)
+        text = (
+            f"📋 <b>آمار و لیست‌های فوری باشگاه</b> ({to_fa_digits(stats['today_shamsi'])})\n\n"
+            f"• <b>کل شاگردان:</b> {to_fa_digits(stats['total'])} نفر\n"
+            f"• <b>فعال:</b> {to_fa_digits(stats['active'])} نفر\n"
+            f"• <b>در آستانه انقضا (تا ۵ روز):</b> {to_fa_digits(len(stats['soon']))} نفر\n"
+            f"• <b>منقضی‌شده:</b> {to_fa_digits(len(stats['expired']))} نفر\n"
+            f"• <b>بایگانی‌شده:</b> {to_fa_digits(stats['archived'])} نفر\n"
+            f"• <b>تولدهای امروز و این هفته:</b> {to_fa_digits(len(stats['bday']))} نفر"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("⏳ در آستانه انقضا", callback_data="c:m_list:soon", style="primary")],
+                [inline_button("🔴 منقضی‌شده‌ها", callback_data="c:m_list:expired", style="danger")],
+                [inline_button("🎂 تولدهای امروز و هفته", callback_data="c:m_list:bday", style="success")],
+                [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+            ]),
+        )
+        return {
+            "ok": True,
+            "action": "m_stats",
+            "total": stats["total"],
+            "active": stats["active"],
+            "soon_count": len(stats["soon"]),
+            "expired_count": len(stats["expired"]),
+            "archived": stats["archived"],
+            "bday_count": len(stats["bday"]),
+        }
+
+    async def _coach_member_list(self, chat_id: int, phone: str, kind: str) -> dict[str, Any]:
+        if kind not in ("soon", "expired", "bday"):
+            return {"ok": True, "ignored": True}
+        members = self.db.list_coach_members(phone, include_deleted=False)
+        stats = self._classify_coach_members(members)
+        items: list[tuple[int, dict[str, Any]]] = stats[kind]
+
+        titles = {
+            "soon": "⏳ <b>شاگردان در آستانه انقضا (۰ تا ۵ روز)</b>",
+            "expired": "🔴 <b>شاگردان منقضی‌شده</b>",
+            "bday": "🎂 <b>تولدهای امروز و این هفته</b>",
+        }
+        empty_msgs = {
+            "soon": "شاگردی در آستانه انقضا وجود ندارد ✅",
+            "expired": "شاگرد منقضی‌شده‌ای وجود ندارد ✅",
+            "bday": "تولدی در ۷ روز آینده ثبت نشده است.",
+        }
+
+        if not items:
+            text = f"{titles[kind]}\n\n{empty_msgs[kind]}"
+        else:
+            lines = [f"{titles[kind]} ({to_fa_digits(len(items))} نفر)\n"]
+            for idx, (delta, m) in enumerate(items[:20], start=1):
+                name = esc(self._member_display_name(m))
+                mp = str(m.get("phone") or "-")
+                mp_fa = esc(to_fa_digits(mp)) if mp != "-" else "بدون شماره"
+                if kind == "soon":
+                    when = "امروز" if delta == 0 else f"{to_fa_digits(delta)} روز مانده"
+                    exp_fa = to_fa_digits(str(m.get("membership_expire_shamsi") or "-"))
+                    lines.append(f"{to_fa_digits(idx)}. <b>{name}</b> — {when} ({esc(exp_fa)}) | <code>{mp_fa}</code>")
+                elif kind == "expired":
+                    if delta == -999:
+                        detail = "بدون تاریخ انقضا"
+                    else:
+                        detail = f"{to_fa_digits(abs(delta))} روز گذشته"
+                    exp_fa = to_fa_digits(str(m.get("membership_expire_shamsi") or "-"))
+                    lines.append(f"{to_fa_digits(idx)}. <b>{name}</b> — {detail} ({esc(exp_fa)}) | <code>{mp_fa}</code>")
+                else:
+                    when = "امروز 🎉" if delta == 0 else f"{to_fa_digits(delta)} روز دیگر"
+                    bday_fa = to_fa_digits(str(m.get("birth_date_shamsi") or "-"))
+                    lines.append(f"{to_fa_digits(idx)}. <b>{name}</b> — {when} ({esc(bday_fa)}) | <code>{mp_fa}</code>")
+            if len(items) > 20:
+                lines.append(f"\n… و {to_fa_digits(len(items) - 20)} نفر دیگر (مجموع: {to_fa_digits(len(items))} نفر)")
+            text = "\n".join(lines)
+
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("📋 بازگشت به آمار باشگاه", callback_data="c:m_stats", style="primary")],
+                [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": f"m_list_{kind}", "count": len(items)}
+
+    async def _coach_sms_retry_today(self, chat_id: int, phone: str) -> dict[str, Any]:
+        if self._sms_dispatcher is None:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ سرویس ارسال پیامک در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "sms_retry_today", "success": False, "detail": "missing_dispatcher"}
+        try:
+            res = await run_auto_sms_check_for_trainer(
+                self.db,
+                self._sms_dispatcher,
+                phone,
+                force_now=True,
+                retry_failed=True,
+                bot_service=self,
+            )
+        except Exception as exc:
+            logger.warning("Retry failed auto-SMS error for %s: %s", phone, exc)
+            await self.client.send_message(
+                chat_id,
+                f"❌ ارسال مجدد پیامک‌های امروز با خطا مواجه شد: {esc(str(exc))}",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "sms_retry_today", "success": False, "detail": str(exc)}
+
+        bday_s = int(res.get("birthday_sent") or 0)
+        tuition_s = int(res.get("tuition_sent") or 0)
+        fail_low = int(res.get("failed_low_credit") or 0)
+        fail_err = int(res.get("failed_error") or 0)
+        rem = int(res.get("remaining") or 0)
+
+        rows: list[list[dict[str, Any]]] = []
+        if fail_low > 0:
+            header = "⚠️ <b>هنوز برخی پیامک‌ها به دلیل کمبود اعتبار ارسال نشدند</b>"
+            rows.append([inline_button("💬 شارژ سریع پیامک", callback_data="c:sms_menu", style="success")])
+            rows.append([inline_button("🔄 تلاش مجدد", callback_data="c:sms_retry_today", style="primary")])
+        elif bday_s + tuition_s > 0:
+            header = "✅ <b>ارسال مجدد پیامک‌های جاافتاده امروز انجام شد</b>"
+        elif res.get("reason") == "disabled":
+            header = "ℹ️ پیامک‌های خودکار تولد و یادآوری شهریه غیرفعال هستند."
+        else:
+            header = "ℹ️ پیامک جاافتاده‌ای برای ارسال مجدد امروز وجود ندارد."
+        rows.append([inline_button("🔙 بازگشت", callback_data="c:club_hub")])
+
+        lines = [
+            header,
+            "",
+            f"• تبریک تولد ارسال‌شده: <b>{to_fa_digits(bday_s)}</b>",
+            f"• یادآوری شهریه ارسال‌شده: <b>{to_fa_digits(tuition_s)}</b>",
+            f"• ناموفق به‌دلیل کمبود اعتبار: <b>{to_fa_digits(fail_low)}</b>",
+        ]
+        if fail_err > 0:
+            lines.append(f"• خطای ارسال: <b>{to_fa_digits(fail_err)}</b>")
+        lines.append(f"• موجودی فعلی پیامک: <b>{fmt_toman(rem)} عدد</b>")
+
+        await self.client.send_message(chat_id, "\n".join(lines), reply_markup=inline_keyboard(rows))
+        return {"ok": True, "action": "sms_retry_today", **res}
+
+    # ------------- PHASE 2: SEARCH, MANAGEMENT & URGENT BROADCAST -------------
+
+    @staticmethod
+    def _sanitize_sms_param(raw: Any, fallback: str = "-", max_len: int = 120) -> str:
+        text = " ".join(str(raw if raw is not None else "").split()).strip()
+        if not text:
+            return fallback
+        return text[:max_len]
+
+    @staticmethod
+    def _render_holiday_sms_text(gym_name: str, date_shamsi: str, reason: str) -> str:
+        return (
+            f"ورزشکار محترم باشگاه {gym_name}، به اطلاع می‌رساند باشگاه در تاریخ "
+            f"{date_shamsi} به علت {reason} تعطیل می‌باشد."
+        )
+
+    @staticmethod
+    def _render_hours_sms_text(gym_name: str, days: str, women: str, men: str, note: str) -> str:
+        return (
+            f"ورزشکار محترم، زمان‌بندی جدید سانس‌های باشگاه ورزشی {gym_name}:\n"
+            f"روزها: {days}\n"
+            f"بانوان: {women}\n"
+            f"آقایان: {men}\n"
+            f"توضیحات: {note}"
+        )
+
+    @staticmethod
+    def _make_member_cb_ref(sync_uid: str, uid_refs: dict[str, str]) -> str:
+        uid = str(sync_uid or "").strip()
+        if len(uid.encode("utf-8")) <= 48:
+            return uid
+        import hashlib
+
+        short = "r_" + hashlib.sha256(uid.encode("utf-8")).hexdigest()[:12]
+        uid_refs[short] = uid
+        return short
+
+    @staticmethod
+    def _resolve_member_cb_ref(ref: str, state: dict[str, Any]) -> str:
+        clean_ref = str(ref or "").strip()
+        uid_refs = state.get("uid_refs") if isinstance(state, dict) else None
+        if isinstance(uid_refs, dict) and clean_ref in uid_refs:
+            return str(uid_refs[clean_ref])
+        return clean_ref
+
+    @staticmethod
+    def _member_status_badge(member: dict[str, Any]) -> tuple[str, str, int]:
+        st_raw = str(member.get("status") or "").strip().lower()
+        if st_raw == "archived":
+            return "archived", "آرشیو", -999
+        exp_raw = str(member.get("membership_expire_shamsi") or "").strip()
+        if exp_raw and is_valid_shamsi(exp_raw):
+            d_left = days_until_expire(exp_raw, tehran_now().date())
+            if d_left < 0:
+                return "expired", "منقضی", d_left
+            if d_left <= 5:
+                return "soon", "در آستانه انقضا", d_left
+            return "active", "فعال", d_left
+        return "expired", "منقضی", -999
+
+    def _get_club_gym_and_trainer(self, trainer_phone: str, link: dict[str, Any]) -> tuple[str, str]:
+        settings = self.db.get_coach_auto_sms_settings(trainer_phone) or {}
+        sms_acc = self.db.get_sms_account(trainer_phone) or {}
+        gym_name = (
+            str(settings.get("gym_name") or "").strip()
+            or str(sms_acc.get("gym_name") or "").strip()
+            or "باشگاه نِمو"
+        )
+        trainer_name = (
+            str(settings.get("trainer_name") or "").strip()
+            or str(link.get("full_name") or "").strip()
+            or str(sms_acc.get("trainer_name") or "").strip()
+            or "مربی"
+        )
+        return gym_name, trainer_name
+
+    def _get_club_broadcast_recipients(self, trainer_phone: str) -> list[dict[str, str]]:
+        today_g = tehran_now().date()
+        members = self.db.list_coach_members(trainer_phone, include_deleted=False)
+        recipients: list[dict[str, str]] = []
+        seen_phones: set[str] = set()
+        for m in members:
+            if str(m.get("status") or "").strip().lower() == "archived":
+                continue
+            exp_raw = str(m.get("membership_expire_shamsi") or "").strip()
+            if not exp_raw or not is_valid_shamsi(exp_raw) or not is_membership_active(exp_raw, today_g):
+                continue
+            raw_p = str(m.get("phone") or "").strip()
+            if not raw_p or raw_p == "-":
+                continue
+            norm_p = normalize_phone(raw_p)
+            if not norm_p or norm_p in seen_phones:
+                continue
+            seen_phones.add(norm_p)
+            recipients.append({
+                "phone": norm_p,
+                "name": self._member_display_name(m),
+                "sync_uid": str(m.get("sync_uid") or ""),
+            })
+        return recipients
+
+    @staticmethod
+    def _parse_tuition_amount(raw_text: str) -> Optional[int]:
+        cleaned = normalize_digits(raw_text)
+        for tok in ("تومان", "تومن", "ریال", ",", "،", " ", "\u200c", "_"):
+            cleaned = cleaned.replace(tok, "")
+        if not cleaned or not cleaned.isdigit():
+            return None
+        val = int(cleaned)
+        if val < 0 or val > 500_000_000:
+            return None
+        return val
+
+    async def _send_member_card(
+        self,
+        chat_id: int,
+        trainer_phone: str,
+        member: dict[str, Any],
+        *,
+        notice: str = "",
+        uid_refs: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        refs = dict(uid_refs) if isinstance(uid_refs, dict) else {}
+        uid = str(member.get("sync_uid") or "")
+        ref = self._make_member_cb_ref(uid, refs)
+        if refs:
+            self._set_state(chat_id, {"uid_refs": refs})
+        else:
+            self._clear_state(chat_id)
+
+        full_name = self._member_display_name(member)
+        m_phone = str(member.get("phone") or "-").strip() or "-"
+        phone_fa = to_fa_digits(m_phone) if m_phone != "-" else "ثبت نشده"
+        gender_fa = _GENDER_TITLES.get(str(member.get("gender") or "male"), "آقا")
+        mt_raw = str(member.get("membership_type") or "12_sessions")
+        mt_fa = _MEMBERSHIP_TYPE_TITLES.get(mt_raw, mt_raw)
+        start_raw = str(member.get("membership_start_shamsi") or "").strip()
+        start_fa = to_fa_digits(start_raw) if start_raw else "ثبت نشده"
+        exp_raw = str(member.get("membership_expire_shamsi") or "").strip()
+        exp_fa = to_fa_digits(exp_raw) if exp_raw else "ثبت نشده"
+        bday_raw = str(member.get("birth_date_shamsi") or "").strip()
+        bday_fa = to_fa_digits(bday_raw) if bday_raw else "ثبت نشده"
+        fee_raw = member.get("tuition_fee")
+        fee_fa = (
+            f"{fmt_toman(int(round(float(fee_raw))))} تومان"
+            if fee_raw is not None and float(fee_raw) > 0
+            else "ثبت نشده"
+        )
+        st_code, st_label, d_left = self._member_status_badge(member)
+        st_emoji = {"active": "🟢", "soon": "🟡", "expired": "🔴", "archived": "📦"}.get(st_code, "⚪")
+        days_note = ""
+        if st_code in ("active", "soon") and d_left >= 0:
+            days_note = " (امروز)" if d_left == 0 else f" ({to_fa_digits(d_left)} روز مانده)"
+        elif st_code == "expired" and d_left != -999:
+            days_note = f" ({to_fa_digits(abs(d_left))} روز گذشته)"
+
+        is_archived = st_code == "archived"
+        arch_label = "♻️ خروج از آرشیو" if is_archived else "📦 آرشیو"
+        prefix = f"{notice}\n\n" if notice else ""
+        text = (
+            f"{prefix}"
+            f"👤 <b>کارت شاگرد: {esc(full_name)}</b>\n\n"
+            f"• <b>شماره موبایل:</b> <code>{esc(phone_fa)}</code>\n"
+            f"• <b>جنسیت:</b> {esc(gender_fa)}\n"
+            f"• <b>نوع عضویت:</b> {esc(mt_fa)}\n"
+            f"• <b>تاریخ تولد:</b> {esc(bday_fa)}\n"
+            f"• <b>تاریخ شروع:</b> {esc(start_fa)}\n"
+            f"• <b>تاریخ انقضا:</b> {esc(exp_fa)}\n"
+            f"• <b>شهریه:</b> {esc(fee_fa)}\n"
+            f"• <b>وضعیت:</b> {st_emoji} <b>{esc(st_label)}</b>{esc(days_note)}"
+        )
+        await self.client.send_message(
+            chat_id,
+            text,
+            reply_markup=inline_keyboard([
+                [inline_button("💰 تمدید ۱ ماهه شهریه", callback_data=f"c:m_ren:{ref}", style="success")],
+                [
+                    inline_button(arch_label, callback_data=f"c:m_arch:{ref}"),
+                    inline_button("✏️ ویرایش سریع", callback_data=f"c:m_edit:{ref}", style="primary"),
+                ],
+                [
+                    inline_button("🔍 جستجوی جدید", callback_data="c:m_search"),
+                    inline_button("🔙 بازگشت", callback_data="c:club_hub"),
+                ],
+            ]),
+        )
+        return {
+            "ok": True,
+            "action": "m_card",
+            "sync_uid": uid,
+            "status": st_code,
+            "status_label": st_label,
+        }
+
+    async def _coach_m_search_prompt(self, chat_id: int) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "m_search_q"})
+        await self.client.send_message(
+            chat_id,
+            "🔍 <b>جستجو و مدیریت شاگرد</b>\n\n"
+            "نام، نام خانوادگی یا بخشی از شماره موبایل شاگرد را ارسال کنید:",
+            reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+        )
+        return {"ok": True, "action": "m_search_prompt"}
+
+    async def _coach_m_card(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            self._clear_state(chat_id)
+            await self.client.send_message(
+                chat_id,
+                "⚠️ شاگرد مورد نظر یافت نشد یا حذف شده است.",
+                reply_markup=inline_keyboard([
+                    [inline_button("🔍 جستجوی جدید", callback_data="c:m_search", style="primary")],
+                    [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+                ]),
+            )
+            return {"ok": True, "action": "m_not_found"}
+        refs = state.get("uid_refs") if isinstance(state.get("uid_refs"), dict) else {}
+        return await self._send_member_card(chat_id, trainer_phone, member, uid_refs=refs)
+
+    async def _coach_m_renew_prompt(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            return await self._coach_m_card(chat_id, trainer_phone, state, ref)
+
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        cb_ref = self._make_member_cb_ref(uid, refs)
+        today_sh = get_today_shamsi()
+        exp_raw = str(member.get("membership_expire_shamsi") or "").strip()
+        d_left = days_until_expire(exp_raw, tehran_now().date()) if (exp_raw and is_valid_shamsi(exp_raw)) else -999
+        base = format_shamsi(exp_raw) if d_left >= 0 else today_sh
+        new_exp = add_months_shamsi(base, 1)
+        cur_fee = int(round(float(member.get("tuition_fee") or 0)))
+
+        new_state: dict[str, Any] = {"step": "m_ren_amount", "sync_uid": uid}
+        if refs:
+            new_state["uid_refs"] = refs
+        self._set_state(chat_id, new_state)
+
+        rows: list[list[dict[str, Any]]] = []
+        if cur_fee > 0:
+            rows.append([
+                inline_button(
+                    f"✅ تایید مبلغ فعلی ({fmt_toman(cur_fee)} تومان)",
+                    callback_data=f"c:m_ren_def:{cb_ref}",
+                    style="success",
+                )
+            ])
+        rows.append([inline_button("⏭️ تمدید بدون ثبت مبلغ", callback_data=f"c:m_ren_skip:{cb_ref}")])
+        rows.append([inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")])
+
+        full_name = self._member_display_name(member)
+        await self.client.send_message(
+            chat_id,
+            f"💰 <b>تمدید ۱ ماهه شهریه — {esc(full_name)}</b>\n\n"
+            f"• تاریخ انقضای جدید: <b>{to_fa_digits(new_exp)}</b>\n\n"
+            "مبلغ پرداختی را به تومان وارد کنید یا یکی از گزینه‌های زیر را انتخاب نمایید:",
+            reply_markup=inline_keyboard(rows),
+        )
+        return {"ok": True, "action": "m_ren_prompt", "sync_uid": uid, "new_expire_shamsi": new_exp}
+
+    async def _execute_member_renewal(
+        self,
+        chat_id: int,
+        trainer_phone: str,
+        sync_uid: str,
+        amount: int,
+        *,
+        uid_refs: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        member = self.db.get_coach_member_by_uid(trainer_phone, sync_uid)
+        if not member:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ شاگرد مورد نظر یافت نشد یا حذف شده است.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_not_found"}
+
+        today_sh = get_today_shamsi()
+        exp_raw = str(member.get("membership_expire_shamsi") or "").strip()
+        d_left = days_until_expire(exp_raw, tehran_now().date()) if (exp_raw and is_valid_shamsi(exp_raw)) else -999
+        base = format_shamsi(exp_raw) if d_left >= 0 else today_sh
+        new_exp = add_months_shamsi(base, 1)
+
+        updates: dict[str, Any] = {
+            "membership_expire_shamsi": new_exp,
+            "status": "active",
+        }
+        if not str(member.get("membership_start_shamsi") or "").strip():
+            updates["membership_start_shamsi"] = today_sh
+        if amount > 0:
+            updates["tuition_fee"] = float(amount)
+
+        updated = self.db.update_coach_member_from_telegram(trainer_phone, sync_uid, updates)
+        if not updated:
+            return {"ok": True, "action": "m_not_found"}
+
+        event = None
+        if amount > 0:
+            event = self.db.create_pending_tuition_event(
+                trainer_phone,
+                sync_uid,
+                member_name=self._member_display_name(updated),
+                amount=float(amount),
+                payment_date_shamsi=today_sh,
+                new_expire_shamsi=new_exp,
+                notes="تمدید ۱ ماهه شهریه از ربات تلگرام",
+            )
+            notice = (
+                f"✅ عضویت تا تاریخ <b>{to_fa_digits(new_exp)}</b> تمدید شد و مبلغ "
+                f"<b>{fmt_toman(amount)} تومان</b> برای ثبت در حسابداری دسکتاپ صف‌بندی گردید."
+            )
+        else:
+            notice = (
+                f"✅ عضویت تا تاریخ <b>{to_fa_digits(new_exp)}</b> بدون ثبت سند مالی تمدید شد."
+            )
+
+        res = await self._send_member_card(chat_id, trainer_phone, updated, notice=notice, uid_refs=uid_refs)
+        res.update({
+            "action": "m_renewed",
+            "new_expire_shamsi": new_exp,
+            "amount": int(amount),
+            "event_id": event["event_id"] if event else "",
+        })
+        return res
+
+    async def _coach_m_renew_default(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        if str(state.get("step") or "") != "m_ren_amount" or str(state.get("sync_uid") or "") != uid:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ این درخواست تمدید قبلاً پردازش شده یا منقضی شده است.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_ren_stale"}
+        self._clear_state(chat_id)
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            return {"ok": True, "action": "m_not_found"}
+        cur_fee = int(round(float(member.get("tuition_fee") or 0)))
+        if cur_fee <= 0:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ مبلغ شهریه فعلی برای این شاگرد ثبت نشده است.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_ren_no_fee"}
+        return await self._execute_member_renewal(chat_id, trainer_phone, uid, cur_fee, uid_refs=refs)
+
+    async def _coach_m_renew_skip(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        if str(state.get("step") or "") != "m_ren_amount" or str(state.get("sync_uid") or "") != uid:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ این درخواست تمدید قبلاً پردازش شده یا منقضی شده است.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "m_ren_stale"}
+        self._clear_state(chat_id)
+        return await self._execute_member_renewal(chat_id, trainer_phone, uid, 0, uid_refs=refs)
+
+    async def _coach_m_toggle_archive(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            return await self._coach_m_card(chat_id, trainer_phone, state, ref)
+        is_archived = str(member.get("status") or "").strip().lower() == "archived"
+        target_status = "active" if is_archived else "archived"
+        updated = self.db.update_coach_member_from_telegram(trainer_phone, uid, {"status": target_status})
+        if not updated:
+            return {"ok": True, "action": "m_not_found"}
+        notice = "♻️ شاگرد از آرشیو خارج شد." if is_archived else "📦 شاگرد به آرشیو منتقل شد."
+        res = await self._send_member_card(chat_id, trainer_phone, updated, notice=notice, uid_refs=refs)
+        res["action"] = "m_archive_toggled"
+        return res
+
+    async def _coach_m_edit_menu(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str
+    ) -> dict[str, Any]:
+        uid = self._resolve_member_cb_ref(ref, state)
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            return await self._coach_m_card(chat_id, trainer_phone, state, ref)
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        cb_ref = self._make_member_cb_ref(uid, refs)
+        if refs:
+            self._set_state(chat_id, {"uid_refs": refs})
+        else:
+            self._clear_state(chat_id)
+        full_name = self._member_display_name(member)
+        await self.client.send_message(
+            chat_id,
+            f"✏️ <b>ویرایش سریع — {esc(full_name)}</b>\n\n"
+            "فیلد مورد نظر برای ویرایش را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button("شماره موبایل", callback_data=f"c:m_ef:{cb_ref}:phone", style="primary"),
+                    inline_button("تاریخ تولد", callback_data=f"c:m_ef:{cb_ref}:birth", style="primary"),
+                ],
+                [
+                    inline_button("تاریخ شروع", callback_data=f"c:m_ef:{cb_ref}:start", style="primary"),
+                    inline_button("تاریخ انقضا", callback_data=f"c:m_ef:{cb_ref}:expire", style="primary"),
+                ],
+                [inline_button("🔙 بازگشت به کارت شاگرد", callback_data=f"c:m_card:{cb_ref}")],
+            ]),
+        )
+        return {"ok": True, "action": "m_edit_menu", "sync_uid": uid}
+
+    async def _coach_m_edit_field_prompt(
+        self, chat_id: int, trainer_phone: str, state: dict[str, Any], ref: str, field: str
+    ) -> dict[str, Any]:
+        field_meta = {
+            "phone": ("شماره موبایل", "phone", "مثال: <code>09123456789</code> یا برای بدون شماره <code>-</code>"),
+            "birth": ("تاریخ تولد", "birth_date_shamsi", "مثال: <code>1375/05/12</code>"),
+            "start": ("تاریخ شروع", "membership_start_shamsi", "مثال: <code>1405/01/15</code>"),
+            "expire": ("تاریخ انقضا", "membership_expire_shamsi", "مثال: <code>1405/02/15</code>"),
+        }
+        if field not in field_meta:
+            return {"ok": True, "ignored": True}
+        uid = self._resolve_member_cb_ref(ref, state)
+        member = self.db.get_coach_member_by_uid(trainer_phone, uid)
+        if not member:
+            return await self._coach_m_card(chat_id, trainer_phone, state, ref)
+        refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+        cb_ref = self._make_member_cb_ref(uid, refs)
+        label, col, hint = field_meta[field]
+        cur_raw = str(member.get(col) or "").strip()
+        cur_fa = to_fa_digits(cur_raw) if (cur_raw and cur_raw != "-") else "ثبت نشده"
+        new_state: dict[str, Any] = {"step": "m_edit_val", "sync_uid": uid, "field": field}
+        if refs:
+            new_state["uid_refs"] = refs
+        self._set_state(chat_id, new_state)
+        await self.client.send_message(
+            chat_id,
+            f"✏️ <b>ویرایش {label}</b>\n"
+            f"مقدار فعلی: <b>{esc(cur_fa)}</b>\n\n"
+            f"مقدار جدید را ارسال کنید ({hint}):",
+            reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")]]),
+        )
+        return {"ok": True, "action": "m_edit_field_prompt", "sync_uid": uid, "field": field}
+
+    async def _coach_bcast_menu(self, chat_id: int) -> dict[str, Any]:
+        self._clear_state(chat_id)
+        await self.client.send_message(
+            chat_id,
+            "📢 <b>ارسال پیامک فوری باشگاه</b>\n\n"
+            "نوع اطلاع‌رسانی مورد نظر را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [inline_button("🏖️ اعلام تعطیلی باشگاه", callback_data="c:bc_hol", style="primary")],
+                [inline_button("⏰ تغییر ساعت و سانس‌های باشگاه", callback_data="c:bc_hrs", style="primary")],
+                [inline_button("🔙 بازگشت", callback_data="c:club_hub")],
+            ]),
+        )
+        return {"ok": True, "action": "bcast_menu"}
+
+    async def _coach_bc_holiday_start(self, chat_id: int) -> dict[str, Any]:
+        today_g = tehran_now().date()
+        today_sh = gregorian_to_shamsi(today_g)
+        tmrw_sh = gregorian_to_shamsi(today_g + timedelta(days=1))
+        self._set_state(chat_id, {"step": "bc_hol_date"})
+        await self.client.send_message(
+            chat_id,
+            "🏖️ <b>اعلام تعطیلی باشگاه</b>\n\n"
+            "مرحله ۱ از ۲: <b>تاریخ تعطیلی</b> را انتخاب کنید:",
+            reply_markup=inline_keyboard([
+                [
+                    inline_button(f"📅 امروز ({to_fa_digits(today_sh)})", callback_data="c:bc_hd:today", style="success"),
+                    inline_button(f"📅 فردا ({to_fa_digits(tmrw_sh)})", callback_data="c:bc_hd:tmrw", style="primary"),
+                ],
+                [inline_button("✏️ تاریخ دلخواه", callback_data="c:bc_hd:custom")],
+                [inline_button("🔙 انصراف", callback_data="c:bcast_menu")],
+            ]),
+        )
+        return {"ok": True, "action": "bc_hol_start"}
+
+    async def _prompt_bc_holiday_reason(self, chat_id: int, date_shamsi: str) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "bc_hol_reason", "date_shamsi": date_shamsi})
+        await self.client.send_message(
+            chat_id,
+            f"📅 تاریخ تعطیلی: <b>{to_fa_digits(date_shamsi)}</b>\n\n"
+            "مرحله ۲ از ۲: <b>علت تعطیلی</b> را ارسال کنید (مثال: تعمیرات و سرویس تجهیزات):",
+            reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+        )
+        return {"ok": True, "action": "bc_hol_prompt_reason", "date_shamsi": date_shamsi}
+
+    async def _coach_bc_holiday_date_choice(self, chat_id: int, choice: str) -> dict[str, Any]:
+        today_g = tehran_now().date()
+        if choice == "today":
+            return await self._prompt_bc_holiday_reason(chat_id, gregorian_to_shamsi(today_g))
+        if choice == "tmrw":
+            return await self._prompt_bc_holiday_reason(chat_id, gregorian_to_shamsi(today_g + timedelta(days=1)))
+        if choice == "custom":
+            self._set_state(chat_id, {"step": "bc_hol_date_custom"})
+            await self.client.send_message(
+                chat_id,
+                "✏️ <b>تاریخ تعطیلی</b> را به صورت شمسی وارد کنید (مثال: <code>1405/10/15</code>):",
+                reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_hol_date_custom_prompt"}
+        return {"ok": True, "ignored": True}
+
+    async def _coach_bc_hours_start(self, chat_id: int) -> dict[str, Any]:
+        self._set_state(chat_id, {"step": "bc_hrs_days"})
+        await self.client.send_message(
+            chat_id,
+            "⏰ <b>تغییر ساعت و سانس‌های باشگاه</b>\n\n"
+            "مرحله ۱ از ۴: <b>روزهای کاری</b> را وارد کنید (مثال: شنبه تا پنجشنبه):",
+            reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+        )
+        return {"ok": True, "action": "bc_hrs_start"}
+
+    async def _coach_bc_hours_note_skip(
+        self, chat_id: int, link: dict[str, Any], state: dict[str, Any]
+    ) -> dict[str, Any]:
+        if str(state.get("step") or "") != "bc_hrs_note":
+            await self.client.send_message(
+                chat_id,
+                "⚠️ اطلاعات پیامک منقضی شده است. لطفاً دوباره شروع کنید.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_expired"}
+        return await self._send_bcast_preview(
+            chat_id,
+            link,
+            kind="hours",
+            params={
+                "days": str(state.get("days") or "-"),
+                "women": str(state.get("women") or "-"),
+                "men": str(state.get("men") or "-"),
+                "note": "-",
+            },
+        )
+
+    async def _send_bcast_preview(
+        self,
+        chat_id: int,
+        link: dict[str, Any],
+        *,
+        kind: str,
+        params: dict[str, str],
+    ) -> dict[str, Any]:
+        trainer_phone = str(link.get("phone") or "")
+        gym_name, _ = self._get_club_gym_and_trainer(trainer_phone, link)
+        gym_clean = self._sanitize_sms_param(gym_name, fallback="باشگاه نِمو", max_len=80)
+
+        if kind == "holiday":
+            template_id = HOLIDAY_TEMPLATE_ID
+            d_val = self._sanitize_sms_param(params.get("date"), fallback=get_today_shamsi(), max_len=24)
+            r_val = self._sanitize_sms_param(params.get("reason"), fallback="مناسبت رسمی", max_len=120)
+            rendered = self._render_holiday_sms_text(gym_clean, d_val, r_val)
+            clean_params = {"gym": gym_clean, "date": d_val, "reason": r_val}
+        else:
+            template_id = HOURS_TEMPLATE_ID
+            days_v = self._sanitize_sms_param(params.get("days"), fallback="-", max_len=80)
+            women_v = self._sanitize_sms_param(params.get("women"), fallback="-", max_len=80)
+            men_v = self._sanitize_sms_param(params.get("men"), fallback="-", max_len=80)
+            note_v = self._sanitize_sms_param(params.get("note"), fallback="-", max_len=120)
+            rendered = self._render_hours_sms_text(gym_clean, days_v, women_v, men_v, note_v)
+            clean_params = {"gym": gym_clean, "days": days_v, "women": women_v, "men": men_v, "note": note_v}
+
+        recipients = self._get_club_broadcast_recipients(trainer_phone)
+        need = len(recipients)
+        sms_acc = self.db.get_sms_account(trainer_phone) or {}
+        balance = max(0, int(sms_acc.get("remaining") or 0))
+        shortage = max(0, need - balance)
+
+        rows: list[list[dict[str, Any]]] = []
+        if need == 0:
+            self._clear_state(chat_id)
+            status_line = "⚠️ هیچ شاگرد فعال با شماره موبایل معتبر برای ارسال یافت نشد."
+        elif balance < need:
+            self._clear_state(chat_id)
+            status_line = (
+                f"⚠️ <b>اعتبار پیامک کافی نیست!</b>\n"
+                f"کسری اعتبار: <b>{fmt_toman(shortage)} پیامک</b> — لطفاً ابتدا شارژ کنید."
+            )
+            rows.append([inline_button("💬 شارژ سریع پیامک", callback_data="c:sms_menu", style="success")])
+        else:
+            self._set_state(
+                chat_id,
+                {
+                    "step": "bc_confirm",
+                    "kind": kind,
+                    "template_id": template_id,
+                    "params": clean_params,
+                    "rendered_text": rendered,
+                },
+            )
+            status_line = "برای ارسال فوری به تمام شاگردان فعال، دکمه تایید را بزنید:"
+            rows.append([inline_button("✅ تایید و ارسال", callback_data="c:bc_send", style="success")])
+        rows.append([inline_button("🔙 انصراف", callback_data="c:bcast_menu")])
+
+        title = "🏖️ پیش‌نمایش پیامک اعلام تعطیلی" if kind == "holiday" else "⏰ پیش‌نمایش پیامک تغییر ساعت"
+        text = (
+            f"📢 <b>{title}</b>\n\n"
+            f"<b>متن کامل پیامک:</b>\n"
+            f"<blockquote>{esc(rendered)}</blockquote>\n\n"
+            f"• <b>تعداد گیرندگان فعال:</b> {fmt_toman(need)} نفر\n"
+            f"• <b>هزینه مورد نیاز:</b> {fmt_toman(need)} پیامک\n"
+            f"• <b>موجودی فعلی پیامک:</b> {fmt_toman(balance)} پیامک\n\n"
+            f"{status_line}"
+        )
+        await self.client.send_message(chat_id, text, reply_markup=inline_keyboard(rows))
+        return {
+            "ok": True,
+            "action": "bc_preview",
+            "kind": kind,
+            "template_id": template_id,
+            "recipient_count": need,
+            "balance": balance,
+            "sufficient_credit": balance >= need and need > 0,
+            "rendered_text": rendered,
+        }
+
+    async def _coach_bc_send(
+        self, chat_id: int, link: dict[str, Any], state: dict[str, Any]
+    ) -> dict[str, Any]:
+        if str(state.get("step") or "") != "bc_confirm":
+            await self.client.send_message(
+                chat_id,
+                "⚠️ این ارسال قبلاً پردازش شده یا منقضی شده است.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_stale"}
+
+        # Double-click guard: clear state BEFORE any await/dispatch!
+        kind = str(state.get("kind") or "holiday")
+        template_id = int(state.get("template_id") or (HOLIDAY_TEMPLATE_ID if kind == "holiday" else HOURS_TEMPLATE_ID))
+        params = dict(state.get("params") or {})
+        self._clear_state(chat_id)
+
+        if self._sms_dispatcher is None:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ سرویس ارسال پیامک در دسترس نیست. لطفاً کمی بعد دوباره تلاش کنید.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+            )
+            return {"ok": True, "action": "bc_send_error", "detail": "missing_dispatcher"}
+
+        trainer_phone = str(link.get("phone") or "")
+        gym_name, trainer_name = self._get_club_gym_and_trainer(trainer_phone, link)
+        gym_val = self._sanitize_sms_param(params.get("gym") or gym_name, fallback="باشگاه نِمو", max_len=80)
+
+        recipients = self._get_club_broadcast_recipients(trainer_phone)
+        need = len(recipients)
+        sms_acc = self.db.get_sms_account(trainer_phone) or {}
+        balance = max(0, int(sms_acc.get("remaining") or 0))
+        if need == 0:
+            await self.client.send_message(
+                chat_id,
+                "⚠️ هیچ شاگرد فعال با شماره موبایل معتبر برای ارسال یافت نشد.",
+                reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_no_recipients", "sent_count": 0, "failed_count": 0, "remaining": balance}
+
+        if balance < need:
+            shortage = need - balance
+            await self.client.send_message(
+                chat_id,
+                "⚠️ <b>اعتبار پیامک کافی نیست و ارسالی انجام نشد</b>\n\n"
+                f"• گیرندگان فعال: <b>{fmt_toman(need)} نفر</b>\n"
+                f"• موجودی فعلی: <b>{fmt_toman(balance)} پیامک</b>\n"
+                f"• کسری اعتبار: <b>{fmt_toman(shortage)} پیامک</b>",
+                reply_markup=inline_keyboard([
+                    [inline_button("💬 شارژ سریع پیامک", callback_data="c:sms_menu", style="success")],
+                    [inline_button("🔙 بازگشت", callback_data="c:bcast_menu")],
+                ]),
+            )
+            return {
+                "ok": True,
+                "action": "bc_low_credit",
+                "sent_count": 0,
+                "failed_count": 0,
+                "remaining": balance,
+                "required": need,
+            }
+
+        if kind == "holiday":
+            sms_params = [
+                {"name": "GYM", "value": gym_val},
+                {"name": "DATE", "value": self._sanitize_sms_param(params.get("date"), fallback=get_today_shamsi(), max_len=24)},
+                {"name": "REASON", "value": self._sanitize_sms_param(params.get("reason"), fallback="مناسبت رسمی", max_len=120)},
+            ]
+            msg_type = "holiday"
+        else:
+            sms_params = [
+                {"name": "GYM", "value": gym_val},
+                {"name": "DAYS", "value": self._sanitize_sms_param(params.get("days"), fallback="-", max_len=80)},
+                {"name": "WOMEN", "value": self._sanitize_sms_param(params.get("women"), fallback="-", max_len=80)},
+                {"name": "MEN", "value": self._sanitize_sms_param(params.get("men"), fallback="-", max_len=80)},
+                {"name": "NOTE", "value": self._sanitize_sms_param(params.get("note"), fallback="-", max_len=120)},
+            ]
+            msg_type = "hours"
+
+        sent_count = 0
+        failed_count = 0
+        low_credit_hit = False
+        last_rem = balance
+        for idx, rec in enumerate(recipients):
+            if idx > 0 and BROADCAST_DELAY_SECONDS > 0:
+                await asyncio.sleep(BROADCAST_DELAY_SECONDS)
+            try:
+                res = await self._sms_dispatcher(
+                    trainer_phone,
+                    rec["phone"],
+                    template_id=template_id,
+                    parameters=sms_params,
+                    trainer_name=trainer_name,
+                    member_name=rec["name"],
+                    msg_type=msg_type,
+                )
+            except Exception as exc:
+                logger.warning("Club broadcast SMS error %s -> %s: %s", trainer_phone, rec["phone"], exc)
+                failed_count += 1
+                continue
+            if isinstance(res, dict):
+                if res.get("remaining") is not None:
+                    last_rem = int(res.get("remaining") or 0)
+                if res.get("success"):
+                    sent_count += 1
+                else:
+                    failed_count += 1
+                    if res.get("low_credit"):
+                        low_credit_hit = True
+            else:
+                failed_count += 1
+
+        fresh_acc = self.db.get_sms_account(trainer_phone)
+        final_rem = int(fresh_acc.get("remaining") or 0) if fresh_acc else last_rem
+        rows: list[list[dict[str, Any]]] = []
+        if low_credit_hit:
+            rows.append([inline_button("💬 شارژ سریع پیامک", callback_data="c:sms_menu", style="success")])
+        rows.append([inline_button("🔙 بازگشت", callback_data="c:club_hub")])
+
+        header = (
+            "✅ <b>ارسال پیامک فوری باشگاه انجام شد</b>"
+            if failed_count == 0
+            else "⚠️ <b>ارسال پیامک فوری باشگاه با خطای جزئی تکمیل شد</b>"
+        )
+        await self.client.send_message(
+            chat_id,
+            f"{header}\n\n"
+            f"• ارسال موفق: <b>{fmt_toman(sent_count)}</b>\n"
+            f"• ناموفق: <b>{fmt_toman(failed_count)}</b>\n"
+            f"• موجودی باقی‌مانده پیامک: <b>{fmt_toman(final_rem)} عدد</b>",
+            reply_markup=inline_keyboard(rows),
+        )
+        return {
+            "ok": True,
+            "action": "bc_sent",
+            "kind": kind,
+            "sent_count": sent_count,
+            "failed_count": failed_count,
+            "remaining": final_rem,
+        }
+
+    async def _handle_phase2_club_text(
+        self,
+        chat_id: int,
+        link: dict[str, Any],
+        state: dict[str, Any],
+        step: str,
+        raw_text: str,
+    ) -> dict[str, Any]:
+        trainer_phone = str(link.get("phone") or "")
+
+        if step == "m_search_q":
+            q = str(raw_text or "").strip()
+            if not q:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ لطفاً نام یا بخشی از شماره موبایل شاگرد را وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+                )
+                return {"ok": True, "action": "m_search_empty"}
+            matches = self.db.search_coach_members(trainer_phone, q, limit=15)
+            if not matches:
+                self._set_state(chat_id, {"step": "m_search_q"})
+                await self.client.send_message(
+                    chat_id,
+                    f"ℹ️ هیچ شاگردی با عبارت «<b>{esc(q)}</b>» یافت نشد.\nعبارت دیگری را ارسال کنید:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 بازگشت", callback_data="c:club_hub")]]),
+                )
+                return {"ok": True, "action": "m_search_no_results", "count": 0}
+            uid_refs: dict[str, str] = {}
+            rows: list[list[dict[str, Any]]] = []
+            for m in matches:
+                ref = self._make_member_cb_ref(str(m.get("sync_uid") or ""), uid_refs)
+                st_code, _, _ = self._member_status_badge(m)
+                dot = {"active": "🟢", "soon": "🟡", "expired": "🔴", "archived": "📦"}.get(st_code, "⚪")
+                mp = str(m.get("phone") or "-").strip()
+                mp_lbl = to_fa_digits(mp) if mp and mp != "-" else "بدون شماره"
+                label = f"{dot} {self._member_display_name(m)} | {mp_lbl}"
+                rows.append([inline_button(label, callback_data=f"c:m_card:{ref}")])
+            rows.append([inline_button("🔍 جستجوی جدید", callback_data="c:m_search", style="primary")])
+            rows.append([inline_button("🔙 بازگشت", callback_data="c:club_hub")])
+            if uid_refs:
+                self._set_state(chat_id, {"uid_refs": uid_refs})
+            else:
+                self._clear_state(chat_id)
+            await self.client.send_message(
+                chat_id,
+                f"🔍 <b>نتایج جستجو برای «{esc(q)}»</b> ({to_fa_digits(len(matches))} نفر)\n"
+                "برای مشاهده کارت و مدیریت شاگرد، روی نام او بزنید:",
+                reply_markup=inline_keyboard(rows),
+            )
+            return {"ok": True, "action": "m_search_results", "count": len(matches)}
+
+        if step == "m_ren_amount":
+            uid = str(state.get("sync_uid") or "")
+            refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+            amount = self._parse_tuition_amount(raw_text)
+            if amount is None:
+                cb_ref = self._make_member_cb_ref(uid, refs)
+                await self.client.send_message(
+                    chat_id,
+                    "❌ مبلغ واردشده معتبر نیست. فقط عدد تومان را وارد کنید یا «تمدید بدون ثبت مبلغ» را بزنید:",
+                    reply_markup=inline_keyboard([
+                        [inline_button("⏭️ تمدید بدون ثبت مبلغ", callback_data=f"c:m_ren_skip:{cb_ref}")],
+                        [inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")],
+                    ]),
+                )
+                return {"ok": True, "action": "m_ren_invalid_amount"}
+            self._clear_state(chat_id)
+            return await self._execute_member_renewal(chat_id, trainer_phone, uid, amount, uid_refs=refs)
+
+        if step == "m_edit_val":
+            uid = str(state.get("sync_uid") or "")
+            field = str(state.get("field") or "")
+            refs = dict(state.get("uid_refs")) if isinstance(state.get("uid_refs"), dict) else {}
+            cb_ref = self._make_member_cb_ref(uid, refs)
+            if field == "phone":
+                norm_raw = normalize_digits(raw_text).strip()
+                if norm_raw in ("-", "—", "–"):
+                    val = "-"
+                else:
+                    compact = re.sub(r"[\s\-\u200c()]+", "", norm_raw)
+                    val = normalize_phone(compact)
+                    if not val:
+                        await self.client.send_message(
+                            chat_id,
+                            "❌ شماره موبایل معتبر نیست. لطفاً به‌صورت <code>09123456789</code> یا <code>-</code> وارد کنید:",
+                            reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")]]),
+                        )
+                        return {"ok": True, "action": "m_edit_invalid"}
+                col, label = "phone", "شماره موبایل"
+            elif field in ("birth", "start", "expire"):
+                if not is_valid_shamsi(raw_text):
+                    await self.client.send_message(
+                        chat_id,
+                        "❌ تاریخ شمسی معتبر نیست. لطفاً با قالب <code>1405/01/15</code> وارد کنید:",
+                        reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")]]),
+                    )
+                    return {"ok": True, "action": "m_edit_invalid"}
+                val = format_shamsi(raw_text)
+                col_map = {
+                    "birth": ("birth_date_shamsi", "تاریخ تولد"),
+                    "start": ("membership_start_shamsi", "تاریخ شروع"),
+                    "expire": ("membership_expire_shamsi", "تاریخ انقضا"),
+                }
+                col, label = col_map[field]
+            else:
+                self._clear_state(chat_id)
+                return {"ok": True, "ignored": True}
+
+            try:
+                updated = self.db.update_coach_member_from_telegram(trainer_phone, uid, {col: val})
+            except ValueError as exc:
+                await self.client.send_message(
+                    chat_id,
+                    f"❌ {esc(str(exc))}",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data=f"c:m_card:{cb_ref}")]]),
+                )
+                return {"ok": True, "action": "m_edit_invalid"}
+            if not updated:
+                self._clear_state(chat_id)
+                return {"ok": True, "action": "m_not_found"}
+            res = await self._send_member_card(
+                chat_id,
+                trainer_phone,
+                updated,
+                notice=f"✅ {label} با موفقیت به‌روزرسانی شد.",
+                uid_refs=refs,
+            )
+            res["action"] = "m_edit_saved"
+            res["field"] = field
+            return res
+
+        if step == "bc_hol_date_custom":
+            if not is_valid_shamsi(raw_text):
+                await self.client.send_message(
+                    chat_id,
+                    "❌ تاریخ شمسی معتبر نیست. لطفاً با قالب <code>1405/10/15</code> وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+                )
+                return {"ok": True, "action": "bc_invalid_date"}
+            return await self._prompt_bc_holiday_reason(chat_id, format_shamsi(raw_text))
+
+        if step == "bc_hol_reason":
+            reason = self._sanitize_sms_param(raw_text, fallback="", max_len=120)
+            if not reason:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ علت تعطیلی نمی‌تواند خالی باشد. لطفاً وارد کنید:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+                )
+                return {"ok": True, "action": "bc_invalid_reason"}
+            date_sh = str(state.get("date_shamsi") or get_today_shamsi())
+            return await self._send_bcast_preview(chat_id, link, kind="holiday", params={"date": date_sh, "reason": reason})
+
+        if step == "bc_hrs_days":
+            days_v = self._sanitize_sms_param(raw_text, fallback="", max_len=80)
+            if not days_v:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ روزهای کاری نمی‌تواند خالی باشد:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+                )
+                return {"ok": True, "action": "bc_invalid_days"}
+            self._set_state(chat_id, {"step": "bc_hrs_women", "days": days_v})
+            await self.client.send_message(
+                chat_id,
+                "مرحله ۲ از ۴: <b>ساعت سانس بانوان</b> را وارد کنید (مثال: ۰۸:۰۰ تا ۱۴:۰۰):",
+                reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_hrs_prompt_women"}
+
+        if step == "bc_hrs_women":
+            women_v = self._sanitize_sms_param(raw_text, fallback="", max_len=80)
+            if not women_v:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ ساعت سانس بانوان نمی‌تواند خالی باشد:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+                )
+                return {"ok": True, "action": "bc_invalid_women"}
+            self._set_state(
+                chat_id,
+                {"step": "bc_hrs_men", "days": str(state.get("days") or "-"), "women": women_v},
+            )
+            await self.client.send_message(
+                chat_id,
+                "مرحله ۳ از ۴: <b>ساعت سانس آقایان</b> را وارد کنید (مثال: ۱۴:۳۰ تا ۲۲:۳۰):",
+                reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+            )
+            return {"ok": True, "action": "bc_hrs_prompt_men"}
+
+        if step == "bc_hrs_men":
+            men_v = self._sanitize_sms_param(raw_text, fallback="", max_len=80)
+            if not men_v:
+                await self.client.send_message(
+                    chat_id,
+                    "❌ ساعت سانس آقایان نمی‌تواند خالی باشد:",
+                    reply_markup=inline_keyboard([[inline_button("🔙 انصراف", callback_data="c:bcast_menu")]]),
+                )
+                return {"ok": True, "action": "bc_invalid_men"}
+            self._set_state(
+                chat_id,
+                {
+                    "step": "bc_hrs_note",
+                    "days": str(state.get("days") or "-"),
+                    "women": str(state.get("women") or "-"),
+                    "men": men_v,
+                },
+            )
+            await self.client.send_message(
+                chat_id,
+                "مرحله ۴ از ۴: <b>توضیحات تکمیلی</b> را وارد کنید یا «بدون توضیح» را بزنید:",
+                reply_markup=inline_keyboard([
+                    [inline_button("⏭️ بدون توضیح", callback_data="c:bc_hn_skip", style="primary")],
+                    [inline_button("🔙 انصراف", callback_data="c:bcast_menu")],
+                ]),
+            )
+            return {"ok": True, "action": "bc_hrs_prompt_note"}
+
+        if step == "bc_hrs_note":
+            note_v = self._sanitize_sms_param(raw_text, fallback="-", max_len=120)
+            return await self._send_bcast_preview(
+                chat_id,
+                link,
+                kind="hours",
+                params={
+                    "days": str(state.get("days") or "-"),
+                    "women": str(state.get("women") or "-"),
+                    "men": str(state.get("men") or "-"),
+                    "note": note_v,
+                },
+            )
+
+        self._clear_state(chat_id)
+        return {"ok": True, "ignored": True}
 
     # ------------------------- ADMIN HANDLERS -------------------------
 

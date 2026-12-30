@@ -1099,11 +1099,81 @@ class SmsService:
     # =========================================================================
 
     @classmethod
+    def is_cloud_auto_sms_active(cls) -> bool:
+        """Returns True when cloud auto-SMS sync has completed at least once successfully."""
+        try:
+            from nemov.database.connection import SessionLocal
+            from nemov.models.database_models import SystemSetting
+
+            with SessionLocal() as session:
+                row = session.query(SystemSetting).filter_by(key="sms_cloud_sync_last_ok_utc").first()
+                return bool(row and str(row.value or "").strip())
+        except Exception:
+            return False
+
+    @classmethod
+    def trigger_cloud_auto_sms_now(
+        cls,
+        trainer_phone: str = None,
+        retry_failed: bool = False,
+    ) -> Dict[str, Any]:
+        """Triggers an immediate cloud auto-SMS check for this trainer via POST /api/sms/auto/trigger."""
+        phone = cls.normalize_phone_number(trainer_phone or cls.get_trainer_phone())
+        if not phone or phone == "-":
+            return {"success": False, "offline": False, "detail": "شماره موبایل مربی یافت نشد."}
+        base_url = cls._get_base_url()
+        if not base_url:
+            return {"success": False, "offline": True, "detail": "آدرس سرور تنظیم نشده است."}
+
+        url = f"{base_url}/api/sms/auto/trigger"
+        payload = {
+            "trainer_phone": phone,
+            "retry_failed": bool(retry_failed),
+        }
+        try:
+            req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=req_data, method="POST")
+            req.add_header("Content-Type", "application/json; charset=utf-8")
+            req.add_header("X-API-Key", cls._get_api_key())
+            req.add_header("User-Agent", "NemovApp-Client/3.4")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    data.setdefault("success", True)
+                    data.setdefault("offline", False)
+                    return data
+                return {"success": False, "offline": False, "detail": "پاسخ نامعتبر از سرور."}
+        except urllib.error.HTTPError as e:
+            try:
+                err_data = json.loads(e.read().decode("utf-8"))
+                return {
+                    "success": False,
+                    "offline": False,
+                    "detail": err_data.get("detail", f"خطای سرور: {e.code}"),
+                }
+            except Exception:
+                return {"success": False, "offline": False, "detail": f"خطای سرور: {e.code}"}
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            logger.warning(f"Error triggering cloud auto-SMS (offline): {e}")
+            return {"success": False, "offline": True, "detail": "اتصال به سرور برقرار نشد."}
+        except Exception as e:
+            logger.warning(f"Error triggering cloud auto-SMS: {e}")
+            return {"success": False, "offline": False, "detail": f"خطا در ارتباط با سرور: {str(e)}"}
+
+    @classmethod
     def check_and_send_automated_birthdays(cls) -> Dict[str, Any]:
         """
         Checks if auto birthday SMS is enabled. If enabled, sends birthday greetings
         for members whose birthday is today and records the send to avoid duplicates.
         """
+        if cls.is_cloud_auto_sms_active() and cls._get_base_url():
+            return {
+                "executed": False,
+                "sent_count": 0,
+                "delegated_to_cloud": True,
+                "reason": "ارسال خودکار بر عهده سرور است",
+            }
+
         from nemov.database.connection import SessionLocal
         from nemov.models.database_models import SystemSetting
         from nemov.services.member_service import MemberService
@@ -1171,6 +1241,14 @@ class SmsService:
         Checks if auto tuition reminder SMS is enabled. If enabled, sends reminders
         for members whose membership expires today/tomorrow and records the send.
         """
+        if cls.is_cloud_auto_sms_active() and cls._get_base_url():
+            return {
+                "executed": False,
+                "sent_count": 0,
+                "delegated_to_cloud": True,
+                "reason": "ارسال خودکار بر عهده سرور است",
+            }
+
         from nemov.database.connection import SessionLocal
         from nemov.models.database_models import SystemSetting
         from nemov.services.member_service import MemberService

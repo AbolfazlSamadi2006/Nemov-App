@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from datetime import datetime
@@ -559,6 +560,13 @@ class SmsView(QWidget):
                 tg_thr.finished_signal.disconnect(self._on_tg_status_received)
             except (RuntimeError, TypeError):
                 pass
+        for w_attr in ("_auto_settings_pull_worker", "_auto_settings_push_worker"):
+            w = getattr(self, w_attr, None)
+            if w is not None:
+                try:
+                    w.finished_signal.disconnect(self._on_auto_settings_cloud_synced)
+                except (RuntimeError, TypeError):
+                    pass
         for tbl_attr in ("table_members", "table_history"):
             tbl = getattr(self, tbl_attr, None)
             if tbl is not None and hasattr(tbl, "stop_smooth_scroll"):
@@ -907,6 +915,46 @@ class SmsView(QWidget):
             self.lbl_auto_head.setStyleSheet(f"font-size: 16px; font-weight: bold; color: {pal.text_primary};")
         if hasattr(self, "lbl_auto_desc"):
             self.lbl_auto_desc.setStyleSheet(f"font-size: 12px; color: {pal.text_secondary}; line-height: 1.6;")
+        if hasattr(self, "card_cloud_schedule"):
+            _, c_fg, c_bd, _ = ThemeManager.get_tone_colors("blue", pal)
+            card_bg = "#132033" if pal.is_dark else "#F8FBFF"
+            self.card_cloud_schedule.setStyleSheet(f"""
+                QFrame#cardCloudSchedule {{
+                    background-color: {card_bg};
+                    border: 1px solid {c_bd};
+                    border-radius: 10px;
+                }}
+            """)
+            if hasattr(self, "lbl_cloud_schedule_title"):
+                self.lbl_cloud_schedule_title.setStyleSheet(
+                    f"font-size: 14px; font-weight: bold; color: {c_fg}; background: transparent; border: none;"
+                )
+            if hasattr(self, "lbl_send_hour"):
+                self.lbl_send_hour.setStyleSheet(
+                    f"font-size: 12px; color: {pal.text_secondary}; font-weight: bold; background: transparent; border: none;"
+                )
+            if hasattr(self, "lbl_cloud_sync_note"):
+                self.lbl_cloud_sync_note.setStyleSheet(
+                    f"font-size: 12px; color: {pal.text_muted}; background: transparent; border: none;"
+                )
+            if hasattr(self, "combo_send_hour"):
+                self.combo_send_hour.setStyleSheet(f"""
+                    QComboBox {{
+                        background-color: {pal.input_bg};
+                        color: {pal.text_primary};
+                        border: 1px solid {pal.input_border};
+                        border-radius: 6px;
+                        padding: 5px 30px 5px 12px;
+                        font-size: 12px;
+                        font-weight: bold;
+                        min-height: 32px;
+                        min-width: 170px;
+                    }}
+                    QComboBox:hover {{
+                        border-color: {pal.input_focus_border};
+                    }}
+                """)
+            self._apply_cloud_sync_pill_style(pal)
         card_qss = f"""
             QFrame {{
                 background-color: {pal.bg_card};
@@ -1034,6 +1082,9 @@ class SmsView(QWidget):
         lbl_title.setObjectName("h1")
         lbl_sub = QLabel("ارسال پیام‌های گروهی، اعلام تعطیلی باشگاه و ارسال خودکار پیام‌های تبریک تولد و شهریه")
         lbl_sub.setObjectName("muted_text")
+        lbl_sub.setWordWrap(True)
+        lbl_sub.setMinimumWidth(0)
+        lbl_sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         title_box.addWidget(lbl_title)
         title_box.addWidget(lbl_sub)
         header_layout.addLayout(title_box, 1)
@@ -1045,13 +1096,16 @@ class SmsView(QWidget):
         self.card_balance = QFrame()
         self.card_balance.setObjectName("cardBalance")
         self.card_balance.setFixedHeight(38)
+        self.card_balance.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         cb_layout = QHBoxLayout(self.card_balance)
         cb_layout.setContentsMargins(4, 4, 12, 4)
         cb_layout.setSpacing(10)
         cb_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         self.lbl_b_caption = QLabel("پیامک:")
+        self.lbl_b_caption.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.lbl_balance_val = QLabel("در حال دریافت")
+        self.lbl_balance_val.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         self.btn_buy_pkg = QPushButton("+ شارژ")
         self.btn_buy_pkg.setFixedHeight(28)
         self.btn_buy_pkg.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1565,6 +1619,61 @@ class SmsView(QWidget):
         self.lbl_auto_desc.setWordWrap(True)
         layout.addWidget(self.lbl_auto_desc)
 
+        # Cloud Auto-SMS Schedule Card
+        self._cloud_sync_active = False
+        self.card_cloud_schedule = QFrame()
+        self.card_cloud_schedule.setObjectName("cardCloudSchedule")
+        l_cloud = QVBoxLayout(self.card_cloud_schedule)
+        l_cloud.setContentsMargins(18, 14, 18, 14)
+        l_cloud.setSpacing(12)
+
+        cloud_top = QHBoxLayout()
+        cloud_top.setSpacing(12)
+        self.lbl_cloud_schedule_title = QLabel("زمان‌بندی ارسال ابری پیامک‌های خودکار (تولد و یادآوری شهریه)")
+        self.lbl_cloud_schedule_title.setWordWrap(True)
+        self.lbl_cloud_sync_pill = QLabel("در انتظار همگام‌سازی با سرور")
+        self.lbl_cloud_sync_pill.setObjectName("lblCloudSyncPill")
+        self.lbl_cloud_sync_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cloud_top.addWidget(self.lbl_cloud_schedule_title, 1)
+        cloud_top.addWidget(self.lbl_cloud_sync_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        l_cloud.addLayout(cloud_top)
+
+        cloud_bottom = QHBoxLayout()
+        cloud_bottom.setSpacing(12)
+        self.lbl_send_hour = QLabel("ساعت ارسال روزانه (به وقت ایران):")
+        self.combo_send_hour = QComboBox()
+        self.combo_send_hour.setCursor(Qt.CursorShape.PointingHandCursor)
+        _fa_digits = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+        for hour in range(7, 22):
+            if hour < 12:
+                period = "صبح"
+            elif hour == 12:
+                period = "ظهر"
+            elif hour < 16:
+                period = "بعدازظهر"
+            elif hour < 19:
+                period = "عصر"
+            else:
+                period = "شب"
+            fa_h = f"{hour:02d}".translate(_fa_digits)
+            time_ltr = f"\u200e{fa_h}:۰۰\u200e"
+            label = f"ساعت {time_ltr} {period} (پیش‌فرض)" if hour == 9 else f"ساعت {time_ltr} {period}"
+            self.combo_send_hour.addItem(label, str(hour))
+        default_hour_idx = self.combo_send_hour.findData("9")
+        if default_hour_idx >= 0:
+            self.combo_send_hour.setCurrentIndex(default_hour_idx)
+
+        self.lbl_cloud_sync_note = QLabel("تغییرات شما به‌صورت خودکار با سرور و ربات تلگرام همگام‌سازی می‌شود.")
+        self.lbl_cloud_sync_note.setWordWrap(True)
+        self.lbl_cloud_sync_note.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+
+        cloud_bottom.addWidget(self.lbl_send_hour, 0, Qt.AlignmentFlag.AlignVCenter)
+        cloud_bottom.addWidget(self.combo_send_hour, 0, Qt.AlignmentFlag.AlignVCenter)
+        cloud_bottom.addSpacing(8)
+        cloud_bottom.addWidget(self.lbl_cloud_sync_note, 1, Qt.AlignmentFlag.AlignVCenter)
+        l_cloud.addLayout(cloud_bottom)
+        layout.addWidget(self.card_cloud_schedule)
+
         self._auto_cards = []
         self._auto_tpl_boxes = []
         self._auto_tag_labels = []
@@ -1657,6 +1766,7 @@ class SmsView(QWidget):
         self.combo_tuition_days.addItem("دقیقاً در روز پایان دوره", "0")
         self.combo_tuition_days.addItem("۱ روز قبل از انقضا", "1")
         self.combo_tuition_days.addItem("۲ روز قبل از انقضا", "2")
+        self.combo_tuition_days.addItem("۳ روز قبل از انقضا", "3")
         ctrl_row.addWidget(self.combo_tuition_days)
         l_tuition.addLayout(ctrl_row)
 
@@ -2509,7 +2619,45 @@ class SmsView(QWidget):
     # Automated Settings Persistence
     # =========================================================================
 
-    def load_auto_settings(self):
+    @staticmethod
+    def _is_cloud_sync_allowed_in_env() -> bool:
+        return not (
+            os.environ.get("NEMOV_TEST_DB_PATH")
+            and os.environ.get("NEMOV_ENABLE_CLOUD_SYNC_IN_TESTS") != "1"
+        )
+
+    def _apply_cloud_sync_pill_style(self, pal=None) -> None:
+        if not hasattr(self, "lbl_cloud_sync_pill") or self.lbl_cloud_sync_pill is None:
+            return
+        if pal is None:
+            pal = ThemeManager.get_current_palette()
+        if getattr(self, "_cloud_sync_active", False):
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("emerald", pal)
+        else:
+            bg, fg, bd, _ = ThemeManager.get_tone_colors("amber", pal)
+        self.lbl_cloud_sync_pill.setStyleSheet(f"""
+            QLabel#lblCloudSyncPill {{
+                background-color: {bg};
+                color: {fg};
+                border: 1px solid {bd};
+                border-radius: 12px;
+                padding: 4px 12px;
+                font-size: 11px;
+                font-weight: bold;
+            }}
+        """)
+
+    def _refresh_cloud_sync_pill(self, last_ok_utc: str = "") -> None:
+        self._cloud_sync_active = bool(str(last_ok_utc or "").strip())
+        if not hasattr(self, "lbl_cloud_sync_pill") or self.lbl_cloud_sync_pill is None:
+            return
+        if self._cloud_sync_active:
+            self.lbl_cloud_sync_pill.setText("همگام با سرور • ارسال خودکار حتی هنگام خاموشی لپ‌تاپ")
+        else:
+            self.lbl_cloud_sync_pill.setText("در انتظار همگام‌سازی با سرور")
+        self._apply_cloud_sync_pill_style()
+
+    def _load_auto_settings_from_db(self) -> None:
         session = SessionLocal()
         try:
             w_flag = session.query(SystemSetting).filter_by(key="sms_auto_welcome_enabled").first()
@@ -2526,24 +2674,67 @@ class SmsView(QWidget):
                 idx = self.combo_tuition_days.findData(t_days.value)
                 if idx >= 0:
                     self.combo_tuition_days.setCurrentIndex(idx)
+
+            send_hour = session.query(SystemSetting).filter_by(key="sms_auto_send_hour").first()
+            if hasattr(self, "combo_send_hour"):
+                target_hour = str(send_hour.value).strip() if (send_hour and send_hour.value) else "9"
+                h_idx = self.combo_send_hour.findData(target_hour)
+                if h_idx < 0:
+                    h_idx = self.combo_send_hour.findData("9")
+                if h_idx >= 0:
+                    self.combo_send_hour.setCurrentIndex(h_idx)
+
+            last_ok = session.query(SystemSetting).filter_by(key="sms_cloud_sync_last_ok_utc").first()
+            self._refresh_cloud_sync_pill(last_ok.value if last_ok else "")
         except Exception:
             pass
         finally:
             session.close()
 
+    def _on_auto_settings_cloud_synced(self, res: dict) -> None:
+        try:
+            if isinstance(res, dict) and res.get("success"):
+                self._load_auto_settings_from_db()
+        except RuntimeError:
+            pass
+
+    def load_auto_settings(self):
+        self._load_auto_settings_from_db()
+        if not self._is_cloud_sync_allowed_in_env():
+            return
+        prev_worker = getattr(self, "_auto_settings_pull_worker", None)
+        if prev_worker is not None and prev_worker.isRunning():
+            return
+        try:
+            from nemov.services.member_cloud_sync_service import MemberCloudSyncWorker
+            self._auto_settings_pull_worker = MemberCloudSyncWorker(
+                mode="settings",
+                push_local=False,
+                parent=self,
+            )
+            self._auto_settings_pull_worker.finished_signal.connect(self._on_auto_settings_cloud_synced)
+            self._auto_settings_pull_worker.start()
+        except Exception:
+            pass
+
     def save_auto_settings(self):
         session = SessionLocal()
         try:
+            from nemov.services.member_cloud_sync_service import get_iso_utc
             w_val = "1" if self.chk_auto_welcome.isChecked() else "0"
             b_val = "1" if self.chk_auto_birthday.isChecked() else "0"
             t_val = "1" if self.chk_auto_tuition.isChecked() else "0"
-            days_val = self.combo_tuition_days.currentData()
+            days_val = str(self.combo_tuition_days.currentData() or "1")
+            hour_val = str(self.combo_send_hour.currentData() or "9") if hasattr(self, "combo_send_hour") else "9"
+            updated_at_utc = get_iso_utc()
 
             for k, v in [
                 ("sms_auto_welcome_enabled", w_val),
                 ("sms_auto_birthday_enabled", b_val),
                 ("sms_auto_tuition_enabled", t_val),
-                ("sms_auto_tuition_days", days_val)
+                ("sms_auto_tuition_days", days_val),
+                ("sms_auto_send_hour", hour_val),
+                ("sms_auto_settings_updated_at_utc", updated_at_utc),
             ]:
                 s = session.query(SystemSetting).filter_by(key=k).first()
                 if s:
@@ -2552,6 +2743,20 @@ class SmsView(QWidget):
                     session.add(SystemSetting(key=k, value=v))
 
             session.commit()
+            if self._is_cloud_sync_allowed_in_env():
+                try:
+                    from nemov.services.member_cloud_sync_service import MemberCloudSyncWorker
+                    prev_push = getattr(self, "_auto_settings_push_worker", None)
+                    if prev_push is None or not prev_push.isRunning():
+                        self._auto_settings_push_worker = MemberCloudSyncWorker(
+                            mode="settings",
+                            push_local=True,
+                            parent=self,
+                        )
+                        self._auto_settings_push_worker.finished_signal.connect(self._on_auto_settings_cloud_synced)
+                        self._auto_settings_push_worker.start()
+                except Exception:
+                    pass
             QMessageBox.information(self, "موفقیت", "تنظیمات ارسال خودکار پیامک با موفقیت ذخیره شد.")
         except Exception as e:
             session.rollback()
@@ -2563,22 +2768,59 @@ class SmsView(QWidget):
         self.btn_run_check_now.setEnabled(False)
         self.btn_run_check_now.setText("در حال بررسی...")
 
-        r_bday = SmsService.check_and_send_automated_birthdays()
-        r_tui = SmsService.check_and_send_automated_tuitions()
+        b_count = 0
+        t_count = 0
+        failed_low_credit = 0
+        offline_delegated = False
 
-        self.btn_run_check_now.setEnabled(True)
-        self.btn_run_check_now.setText("⚡  بررسی و ارسال پیام‌های امروز هم‌اکنون")
+        try:
+            if SmsService.is_cloud_auto_sms_active():
+                cloud_res = SmsService.trigger_cloud_auto_sms_now()
+                if isinstance(cloud_res, dict) and cloud_res.get("success"):
+                    try:
+                        if hasattr(SmsService, "sync_cloud_history_to_local"):
+                            SmsService.sync_cloud_history_to_local()
+                    except Exception:
+                        pass
+                    b_count = int(cloud_res.get("birthday_sent") or 0)
+                    t_count = int(cloud_res.get("tuition_sent") or 0)
+                    failed_low_credit = int(cloud_res.get("failed_low_credit") or 0)
+                else:
+                    r_bday = SmsService.check_and_send_automated_birthdays()
+                    r_tui = SmsService.check_and_send_automated_tuitions()
+                    if r_bday.get("delegated_to_cloud") or r_tui.get("delegated_to_cloud"):
+                        offline_delegated = True
+                    else:
+                        b_count = int(r_bday.get("sent_count", 0) or 0)
+                        t_count = int(r_tui.get("sent_count", 0) or 0)
+            else:
+                r_bday = SmsService.check_and_send_automated_birthdays()
+                r_tui = SmsService.check_and_send_automated_tuitions()
+                b_count = int(r_bday.get("sent_count", 0) or 0)
+                t_count = int(r_tui.get("sent_count", 0) or 0)
+        finally:
+            self.btn_run_check_now.setEnabled(True)
+            self.btn_run_check_now.setText("⚡  بررسی و ارسال پیام‌های امروز هم‌اکنون")
+
         self.refresh_balance()
 
-        b_count = r_bday.get("sent_count", 0)
-        t_count = r_tui.get("sent_count", 0)
-        QMessageBox.information(
-            self,
-            "نتیجه بررسی خودکار",
+        if offline_delegated:
+            QMessageBox.information(
+                self,
+                "نتیجه بررسی خودکار",
+                "اتصال به سرور برای بررسی ابری برقرار نشد.\n"
+                "ارسال خودکار بر عهده سرور است؛ پس از اتصال اینترنت دوباره تلاش کنید یا منتظر اجرای خودکار سرور بمانید.",
+            )
+            return
+
+        msg = (
             f"بررسی با موفقیت انجام شد:\n"
             f"• پیامک‌های تبریک تولد امروز: {b_count} عدد\n"
             f"• پیامک‌های سررسید شهریه امروز: {t_count} عدد"
         )
+        if failed_low_credit > 0:
+            msg += f"\n• پیامک‌های ارسال‌نشده به علت کمبود اعتبار: {failed_low_credit} عدد"
+        QMessageBox.information(self, "نتیجه بررسی خودکار", msg)
 
     def on_tab_changed(self, index: int):
         if index == 2:  # Tab 3: SMS History

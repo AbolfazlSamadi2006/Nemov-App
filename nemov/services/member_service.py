@@ -1,5 +1,7 @@
+import uuid
+from datetime import datetime, timezone
 from nemov.database.connection import get_session, mark_data_changed
-from nemov.models.database_models import Member, HealthRecord, MedicalDocument
+from nemov.models.database_models import Member, HealthRecord, MedicalDocument, DeletedMemberSync
 from nemov.utils.jalali_date import (
     format_shamsi,
     get_today_shamsi,
@@ -169,7 +171,9 @@ class MemberService:
                 membership_expire_shamsi=exp_date,
                 photo_path=data.get("photo_path"),
                 notes=data.get("notes"),
-                status=status_val
+                status=status_val,
+                sync_uid=data.get("sync_uid") or uuid.uuid4().hex,
+                updated_at=datetime.now(timezone.utc).replace(tzinfo=None),
             )
 
             session.add(member)
@@ -183,6 +187,11 @@ class MemberService:
 
             session.commit()
             mark_data_changed()
+            try:
+                from nemov.services.member_cloud_sync_service import schedule_debounced_sync
+                schedule_debounced_sync()
+            except Exception:
+                pass
             return member
         except Exception as e:
             session.rollback()
@@ -231,8 +240,17 @@ class MemberService:
             else:
                 member.status = "expired"
 
+            if not member.sync_uid:
+                member.sync_uid = uuid.uuid4().hex
+            member.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
             session.commit()
             mark_data_changed()
+            try:
+                from nemov.services.member_cloud_sync_service import schedule_debounced_sync
+                schedule_debounced_sync()
+            except Exception:
+                pass
             return member
         finally:
             session.close()
@@ -257,6 +275,32 @@ class MemberService:
                 w_plan_ids = [a.plan_id for a in member.workout_assignments]
                 n_plan_ids = [a.plan_id for a in member.nutrition_assignments]
 
+                if member.sync_uid:
+                    t_phone = ""
+                    try:
+                        if member.trainer and getattr(member.trainer, "phone", None):
+                            t_phone = str(member.trainer.phone).strip()
+                    except Exception:
+                        t_phone = ""
+                    if not t_phone:
+                        try:
+                            from nemov.services.sms_service import SmsService
+                            t_phone = SmsService.get_trainer_phone() or ""
+                        except Exception:
+                            t_phone = ""
+                    if t_phone and t_phone != "-":
+                        try:
+                            from nemov.services.sms_service import SmsService
+                            t_phone = SmsService.normalize_phone_number(t_phone)
+                        except Exception:
+                            pass
+                    session.add(DeletedMemberSync(
+                        sync_uid=member.sync_uid,
+                        trainer_phone=t_phone or None,
+                        deleted_at_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        synced=False,
+                    ))
+
                 session.delete(member)
                 session.flush()
 
@@ -276,6 +320,11 @@ class MemberService:
 
                 session.commit()
                 mark_data_changed()
+                try:
+                    from nemov.services.member_cloud_sync_service import schedule_debounced_sync
+                    schedule_debounced_sync()
+                except Exception:
+                    pass
                 return True
             return False
         except Exception as e:

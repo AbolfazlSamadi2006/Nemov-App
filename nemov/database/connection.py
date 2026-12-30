@@ -178,6 +178,11 @@ def check_and_migrate_db():
         with engine.connect() as conn:
             if "export_folder_path" not in m_columns:
                 conn.execute(text("ALTER TABLE members ADD COLUMN export_folder_path VARCHAR(500);"))
+            if "sync_uid" not in m_columns:
+                conn.execute(text("ALTER TABLE members ADD COLUMN sync_uid VARCHAR(64);"))
+            if "updated_at" not in m_columns:
+                conn.execute(text("ALTER TABLE members ADD COLUMN updated_at DATETIME;"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_members_sync_uid ON members (sync_uid);"))
             conn.commit()
 
     if "health_records" in inspector.get_table_names():
@@ -242,8 +247,31 @@ def check_and_migrate_db():
             conn.commit()
 
     # Idempotently create unified local SMS log table (used for history & duplicate detection)
-    from nemov.models.database_models import SmsLog
+    from nemov.models.database_models import SmsLog, DeletedMemberSync, Member
     SmsLog.__table__.create(bind=engine, checkfirst=True)
+    DeletedMemberSync.__table__.create(bind=engine, checkfirst=True)
+
+    # Backfill sync_uid and updated_at for existing members missing sync_uid
+    if "members" in inspector.get_table_names():
+        import uuid
+        from datetime import datetime, timezone
+
+        session = SessionLocal()
+        try:
+            empty_members = session.query(Member).filter(
+                (Member.sync_uid.is_(None)) | (Member.sync_uid == "")
+            ).all()
+            if empty_members:
+                now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+                for m in empty_members:
+                    m.sync_uid = uuid.uuid4().hex
+                    if m.updated_at is None:
+                        m.updated_at = now_utc
+                session.commit()
+        except Exception:
+            session.rollback()
+        finally:
+            session.close()
 
 
 

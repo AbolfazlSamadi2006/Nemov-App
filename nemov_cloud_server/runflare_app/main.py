@@ -23,6 +23,12 @@ from s3_storage import ArvanS3Storage
 import telegram_hooks
 from telegram_bot import TelegramBotService
 from telegram_scheduler import reminder_loop
+try:
+    from .auto_sms_scheduler import auto_sms_loop, run_auto_sms_check_for_trainer
+    from .jalali_helpers import utc_now_iso
+except ImportError:
+    from auto_sms_scheduler import auto_sms_loop, run_auto_sms_check_for_trainer
+    from jalali_helpers import utc_now_iso
 from templates_renderer import (
     render_landing_page,
     render_legal_page,
@@ -134,14 +140,17 @@ async def lifespan(app_instance: FastAPI):
                 print(f"[STARTUP] media_index warmup skipped: {exc}", flush=True)
         threading.Thread(target=_bg_warmup_media_index, name="media-index-warmup", daemon=True).start()
     reminder_task = asyncio.create_task(reminder_loop(telegram_bot))
+    auto_sms_task = asyncio.create_task(auto_sms_loop(db, dispatch_sms_core, telegram_bot))
     try:
         yield
     finally:
         reminder_task.cancel()
-        try:
-            await reminder_task
-        except (asyncio.CancelledError, Exception):
-            pass
+        auto_sms_task.cancel()
+        for _task in (reminder_task, auto_sms_task):
+            try:
+                await _task
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
@@ -1392,6 +1401,112 @@ async def api_sms_register(request: Request):
     })
 
 
+async def dispatch_sms_core(
+    trainer_phone: str,
+    recipient: str,
+    *,
+    template_id=None,
+    parameters=None,
+    message_text: str = "",
+    trainer_name: str = "مربی",
+    member_name: str = "ورزشکار",
+    msg_type: str = "custom",
+) -> dict:
+    """Reusable SMS dispatch with atomic credit reservation, refund on failure, and logging."""
+    p = clean_phone(trainer_phone)
+    rec = normalize_iran_mobile(recipient) or clean_phone(recipient)
+    if not p or not rec:
+        return {
+            "success": False,
+            "remaining": 0,
+            "detail": "شماره فرستنده یا گیرنده نامعتبر است.",
+            "low_credit": False,
+        }
+
+    ok_deduct, rem_after = db.deduct_sms_credit_atomic(p)
+    if not ok_deduct:
+        return {
+            "success": False,
+            "remaining": 0,
+            "detail": "اعتبار بسته پیامک شما به پایان رسیده است. جهت خرید یا شارژ مجدد با مدیریت تماس بگیرید.",
+            "low_credit": True,
+        }
+
+    sms_success = False
+    sms_detail = ""
+    params_list = parameters or []
+
+    if SMS_API_KEY:
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                if template_id:
+                    sanitized_params = [
+                        {
+                            "name": str(param.get("name", "")).strip(),
+                            "value": str(param.get("value") if param.get("value") not in (None, "") else "-").strip(),
+                        }
+                        for param in params_list
+                        if isinstance(param, dict)
+                    ]
+                    res = await client.post(
+                        "https://api.sms.ir/v1/send/verify",
+                        headers={"Content-Type": "application/json", "Accept": "application/json", "X-API-KEY": SMS_API_KEY},
+                        json={"mobile": rec, "templateId": int(template_id), "parameters": sanitized_params},
+                    )
+                    rj = res.json()
+                    if res.status_code == 200 and rj.get("status") in (1, 200):
+                        sms_success = True
+                        sms_detail = "ارسال موفق از طریق الگوی خدماتی SMS.ir"
+                    else:
+                        sms_detail = rj.get("message") or f"خطای درگاه پیامک: {res.status_code}"
+                else:
+                    res = await client.post(
+                        "https://api.sms.ir/v1/send/bulk",
+                        headers={"Content-Type": "application/json", "Accept": "application/json", "X-API-KEY": SMS_API_KEY},
+                        json={"lineNumber": SMS_LINE_NUMBER, "messageText": message_text, "mobiles": [rec]},
+                    )
+                    rj = res.json()
+                    if res.status_code == 200 and rj.get("status") in (1, 200):
+                        sms_success = True
+                        sms_detail = "ارسال موفق پیامک متنی"
+                    else:
+                        sms_detail = rj.get("message") or f"خطای خط پیامک: {res.status_code}"
+        except Exception as exc:
+            sms_detail = f"خطا در اتصال به درگاه پیامک: {exc}"
+    else:
+        sms_success = True
+        sms_detail = "ارسال آزمایشی موفق (شبیه‌ساز پیامک فعال است - SMS_API_KEY تنظیم نشده)"
+
+    if sms_success:
+        db.add_sms_log({
+            "id": f"sms_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
+            "date_shamsi": to_shamsi(),
+            "trainer_name": trainer_name or "مربی",
+            "trainer_phone": p,
+            "recipient": rec,
+            "member_name": member_name or "ورزشکار",
+            "type": msg_type or "custom",
+            "detail": sms_detail,
+        })
+        return {
+            "success": True,
+            "remaining": rem_after,
+            "detail": sms_detail,
+            "low_credit": False,
+        }
+
+    refunded_rem = db.refund_sms_credit_atomic(p)
+    return {
+        "success": False,
+        "remaining": refunded_rem,
+        "detail": sms_detail or "ارسال پیامک با خطا مواجه شد.",
+        "low_credit": False,
+    }
+
+
+telegram_bot.set_sms_dispatcher(dispatch_sms_core)
+
+
 @app.post("/api/sms/send")
 async def api_sms_send(request: Request, x_api_key: str | None = Header(default=None)):
     if not check_api_key(x_api_key):
@@ -1435,83 +1550,33 @@ async def api_sms_send(request: Request, x_api_key: str | None = Header(default=
         if not ok_rl:
             return _rate_limit_json(retry, f"محدودیت ارسال پیامک فعال است. لطفاً {retry} ثانیه دیگر مجدداً تلاش کنید.")
 
-    acc = db.get_sms_account(p)
-    if not acc or int(acc.get("remaining", 0) or 0) <= 0:
+    res = await dispatch_sms_core(
+        p,
+        recipient,
+        template_id=template_id,
+        parameters=parameters,
+        message_text=message_text,
+        trainer_name=trainer_name,
+        member_name=member_name,
+        msg_type=msg_type,
+    )
+    if res["low_credit"]:
         return JSONResponse({
             "success": False,
             "remaining": 0,
-            "detail": "اعتبار بسته پیامک شما به پایان رسیده است. جهت خرید یا شارژ مجدد با مدیریت تماس بگیرید.",
+            "detail": res["detail"],
         }, status_code=402)
-
-    sms_success = False
-    sms_detail = ""
-
-    if SMS_API_KEY:
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                if template_id:
-                    sanitized_params = [
-                        {
-                            "name": str(param.get("name", "")).strip(),
-                            "value": str(param.get("value") if param.get("value") not in (None, "") else "-").strip(),
-                        }
-                        for param in parameters
-                        if isinstance(param, dict)
-                    ]
-                    res = await client.post(
-                        "https://api.sms.ir/v1/send/verify",
-                        headers={"Content-Type": "application/json", "Accept": "application/json", "X-API-KEY": SMS_API_KEY},
-                        json={"mobile": recipient, "templateId": int(template_id), "parameters": sanitized_params},
-                    )
-                    rj = res.json()
-                    if res.status_code == 200 and rj.get("status") in (1, 200):
-                        sms_success = True
-                        sms_detail = "ارسال موفق از طریق الگوی خدماتی SMS.ir"
-                    else:
-                        sms_detail = rj.get("message") or f"خطای درگاه پیامک: {res.status_code}"
-                else:
-                    res = await client.post(
-                        "https://api.sms.ir/v1/send/bulk",
-                        headers={"Content-Type": "application/json", "Accept": "application/json", "X-API-KEY": SMS_API_KEY},
-                        json={"lineNumber": SMS_LINE_NUMBER, "messageText": message_text, "mobiles": [recipient]},
-                    )
-                    rj = res.json()
-                    if res.status_code == 200 and rj.get("status") in (1, 200):
-                        sms_success = True
-                        sms_detail = "ارسال موفق پیامک متنی"
-                    else:
-                        sms_detail = rj.get("message") or f"خطای خط پیامک: {res.status_code}"
-        except Exception as exc:
-            sms_detail = f"خطا در اتصال به درگاه پیامک: {exc}"
-    else:
-        sms_success = True
-        sms_detail = "ارسال آزمایشی موفق (شبیه‌ساز پیامک فعال است - SMS_API_KEY تنظیم نشده)"
-
-    if sms_success:
-        acc["remaining"] = max(0, int(acc.get("remaining", 0)) - 1)
-        acc["total_used"] = int(acc.get("total_used", 0)) + 1
-        db.upsert_sms_account(acc)
-        db.add_sms_log({
-            "id": f"sms_{int(time.time() * 1000)}",
-            "date_shamsi": to_shamsi(),
-            "trainer_name": trainer_name,
-            "trainer_phone": p,
-            "recipient": recipient,
-            "member_name": member_name,
-            "type": msg_type,
-            "detail": sms_detail,
-        })
+    if res["success"]:
         return JSONResponse({
             "success": True,
-            "remaining": acc["remaining"],
+            "remaining": res["remaining"],
             "message": "پیامک با موفقیت ارسال شد.",
-            "detail": sms_detail,
+            "detail": res["detail"],
         })
-
     return JSONResponse({
         "success": False,
-        "remaining": acc.get("remaining", 0),
-        "detail": sms_detail or "ارسال پیامک با خطا مواجه شد.",
+        "remaining": res["remaining"],
+        "detail": res["detail"],
     }, status_code=502)
 
 
@@ -2363,6 +2428,124 @@ def api_telegram_status(phone: str = "", x_api_key: str | None = Header(default=
         "linked_at": str(primary.get("linked_at") or "") if primary else "",
         "bot_username": bot_username,
     })
+
+
+# ------------------------------------------------------------------
+# Cloud Auto-SMS & Two-Way Member Sync Endpoints
+# ------------------------------------------------------------------
+@app.post("/api/sync/auto-sms-settings")
+async def api_sync_auto_sms_settings(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("trainer_phone") or body.get("phone") or "")
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل مربی نامعتبر است."}, status_code=400)
+
+    push_local = bool(body.get("push_local", True))
+    force = bool(body.get("force", False))
+    settings_payload = body.get("settings") if isinstance(body.get("settings"), dict) else body
+    setting_keys = (
+        "trainer_name",
+        "gym_name",
+        "welcome_enabled",
+        "birthday_enabled",
+        "tuition_enabled",
+        "tuition_days_ahead",
+        "send_hour_tehran",
+        "updated_at_utc",
+    )
+    filtered = {k: settings_payload[k] for k in setting_keys if k in settings_payload}
+    # Allow top-level trainer_name/gym_name fallback when nested `settings` dict is passed.
+    for meta_key in ("trainer_name", "gym_name"):
+        if meta_key not in filtered and body.get(meta_key):
+            filtered[meta_key] = body[meta_key]
+
+    if push_local and filtered:
+        settings = db.upsert_coach_auto_sms_settings(phone, filtered, force=force)
+    else:
+        settings = db.get_coach_auto_sms_settings(phone)
+
+    return JSONResponse({
+        "success": True,
+        "trainer_phone": phone,
+        "settings": settings,
+    })
+
+
+@app.post("/api/sync/members")
+async def api_sync_members(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("trainer_phone") or body.get("phone") or "")
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل مربی نامعتبر است."}, status_code=400)
+
+    incoming = body.get("members")
+    if incoming is None:
+        incoming = []
+    if not isinstance(incoming, list):
+        return JSONResponse({"success": False, "detail": "فیلد members باید یک آرایه باشد."}, status_code=400)
+
+    acked_raw = body.get("acked_tuition_event_ids")
+    if acked_raw is not None:
+        if not isinstance(acked_raw, list):
+            return JSONResponse({"success": False, "detail": "فیلد acked_tuition_event_ids باید یک آرایه باشد."}, status_code=400)
+        acked_ids = [str(item).strip() for item in acked_raw if item is not None and str(item).strip()]
+        if acked_ids:
+            db.ack_tuition_events(phone, acked_ids)
+
+    since_utc = str(body.get("since_utc") or "").strip()
+    result = db.sync_coach_members(phone, incoming, since_utc=since_utc)
+    pending_events = db.list_pending_tuition_events(phone)
+    return JSONResponse({
+        "success": True,
+        "trainer_phone": phone,
+        **result,
+        "pending_tuition_events": pending_events,
+        "server_time_utc": utc_now_iso(),
+    })
+
+
+@app.post("/api/sms/auto/trigger")
+async def api_sms_auto_trigger(request: Request, x_api_key: str | None = Header(default=None)):
+    if not check_api_key(x_api_key):
+        return JSONResponse({"success": False, "detail": "کلید امنیتی سرور نامعتبر است."}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "detail": "بدنه درخواست نامعتبر است."}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"success": False, "detail": "بدنه درخواست باید یک شیء JSON باشد."}, status_code=400)
+
+    phone = normalize_iran_mobile(body.get("trainer_phone") or body.get("phone") or "")
+    if not phone:
+        return JSONResponse({"success": False, "detail": "شماره موبایل مربی نامعتبر است."}, status_code=400)
+
+    force_now = bool(body.get("force_now", True))
+    retry_failed = bool(body.get("retry_failed", False))
+    result = await run_auto_sms_check_for_trainer(
+        db,
+        dispatch_sms_core,
+        phone,
+        force_now=force_now,
+        retry_failed=retry_failed,
+        bot_service=telegram_bot,
+    )
+    return JSONResponse(result)
 
 
 cloud_app = app

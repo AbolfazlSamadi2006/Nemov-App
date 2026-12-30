@@ -78,6 +78,8 @@ class Member(Base):
     notes = Column(Text, nullable=True)
     export_folder_path = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive)
+    sync_uid = Column(String(64), nullable=True, index=True)
+    updated_at = Column(DateTime, default=_utc_now_naive, nullable=True)
 
     # Relationships
     trainer = relationship("User", foreign_keys=[user_id])
@@ -447,4 +449,15 @@ class SmsLog(Base):
     sent_at_shamsi = Column(String(32), nullable=True)
     source = Column(String(16), nullable=False, default="local")
     created_at = Column(DateTime, default=_utc_now_naive)
+
+
+class DeletedMemberSync(Base):
+    __tablename__ = "deleted_member_sync_queue"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    sync_uid = Column(String(64), nullable=False, index=True)
+    trainer_phone = Column(String(32), nullable=True)
+    deleted_at_utc = Column(String(40), nullable=False)
+    synced = Column(Boolean, default=False, index=True)
+
 

@@ -3,6 +3,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QIcon
+import os
 import webbrowser
 import config
 from nemov.views.components.sidebar import Sidebar
@@ -804,6 +805,7 @@ class MainWindow(QMainWindow):
         self.refresh_license_status_ui()
         self._trigger_license_heartbeat()
         self._trigger_startup_cloud_sync()
+        self._trigger_startup_member_cloud_sync()
         if hasattr(self, "_login_update_timer") and self._login_update_timer:
             self._login_update_timer.start(4000)
 
@@ -855,6 +857,42 @@ class MainWindow(QMainWindow):
                     self.view_dashboard.refresh_dashboard()
                 except Exception:
                     pass
+        except Exception:
+            pass
+
+    def _trigger_startup_member_cloud_sync(self):
+        """Runs non-blocking bidirectional sync for Telegram-registered members and auto-SMS settings on login."""
+        try:
+            if os.environ.get("NEMOV_TEST_DB_PATH") and os.environ.get("NEMOV_ENABLE_CLOUD_SYNC_IN_TESTS") != "1":
+                return
+            worker = getattr(self, "_startup_member_sync_worker", None)
+            if worker is not None and worker.isRunning():
+                return
+            from nemov.services.member_cloud_sync_service import MemberCloudSyncWorker
+            self._startup_member_sync_worker = MemberCloudSyncWorker(mode="all", parent=self)
+            self._startup_member_sync_worker.finished_signal.connect(self._on_startup_member_cloud_sync_finished)
+            self._startup_member_sync_worker.start()
+        except Exception:
+            pass
+
+    def _on_startup_member_cloud_sync_finished(self, res: dict):
+        try:
+            if not isinstance(res, dict):
+                return
+            pulled_new = int(res.get("pulled_new") or 0)
+            pulled_updated = int(res.get("pulled_updated") or 0)
+            pulled_deleted = int(res.get("pulled_deleted") or 0)
+            if pulled_new > 0 or pulled_updated > 0 or pulled_deleted > 0:
+                if self._view_members is not None:
+                    try:
+                        self._view_members.load_members()
+                    except Exception:
+                        pass
+                if getattr(self, "view_dashboard", None) is not None:
+                    try:
+                        self.view_dashboard.refresh_dashboard()
+                    except Exception:
+                        pass
         except Exception:
             pass
 

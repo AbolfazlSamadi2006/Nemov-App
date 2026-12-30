@@ -1,12 +1,31 @@
 import os
+import re
 import json
 import time
+import uuid
 import random
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
+
+try:
+    from .jalali_helpers import (
+        format_shamsi,
+        get_today_shamsi,
+        is_membership_active,
+        is_valid_shamsi,
+        utc_now_iso,
+    )
+except ImportError:
+    from jalali_helpers import (
+        format_shamsi,
+        get_today_shamsi,
+        is_membership_active,
+        is_valid_shamsi,
+        utc_now_iso,
+    )
 
 try:
     import psycopg
@@ -385,6 +404,79 @@ class DatabaseManager:
             """)
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_index_upload_date ON media_index (upload_date DESC);")
             self._media_index_ready = True
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS coach_auto_sms_settings (
+                    trainer_phone VARCHAR(32) PRIMARY KEY,
+                    trainer_name VARCHAR(160) NOT NULL DEFAULT '',
+                    gym_name VARCHAR(160) NOT NULL DEFAULT '',
+                    welcome_enabled INTEGER NOT NULL DEFAULT 0,
+                    birthday_enabled INTEGER NOT NULL DEFAULT 0,
+                    tuition_enabled INTEGER NOT NULL DEFAULT 0,
+                    tuition_days_ahead INTEGER NOT NULL DEFAULT 1,
+                    send_hour_tehran INTEGER NOT NULL DEFAULT 9,
+                    updated_at_utc VARCHAR(40) NOT NULL DEFAULT ''
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS coach_members_sync (
+                    sync_uid VARCHAR(64) PRIMARY KEY,
+                    trainer_phone VARCHAR(32) NOT NULL,
+                    first_name VARCHAR(120) NOT NULL DEFAULT '',
+                    last_name VARCHAR(120) NOT NULL DEFAULT '',
+                    phone VARCHAR(32) NOT NULL DEFAULT '',
+                    gender VARCHAR(16) NOT NULL DEFAULT 'male',
+                    birth_date_shamsi VARCHAR(16) NOT NULL DEFAULT '',
+                    membership_type VARCHAR(40) NOT NULL DEFAULT '12_sessions',
+                    membership_start_shamsi VARCHAR(16) NOT NULL DEFAULT '',
+                    membership_expire_shamsi VARCHAR(16) NOT NULL DEFAULT '',
+                    tuition_fee DOUBLE PRECISION DEFAULT NULL,
+                    status VARCHAR(20) NOT NULL DEFAULT 'active',
+                    notes TEXT NOT NULL DEFAULT '',
+                    source VARCHAR(20) NOT NULL DEFAULT 'desktop',
+                    updated_at_utc VARCHAR(40) NOT NULL DEFAULT '',
+                    deleted_at_utc VARCHAR(40) NOT NULL DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_coach_members_sync_trainer ON coach_members_sync (trainer_phone);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_coach_members_sync_phone ON coach_members_sync (phone);")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_coach_members_sync_trainer_upd ON coach_members_sync (trainer_phone, updated_at_utc);")
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS auto_sms_dispatch_log (
+                    id {pk_col},
+                    dedup_key VARCHAR(200) NOT NULL UNIQUE,
+                    trainer_phone VARCHAR(32) NOT NULL,
+                    sync_uid VARCHAR(64) NOT NULL DEFAULT '',
+                    member_name VARCHAR(200) NOT NULL DEFAULT '',
+                    recipient_phone VARCHAR(32) NOT NULL DEFAULT '',
+                    msg_type VARCHAR(32) NOT NULL DEFAULT '',
+                    target_date_shamsi VARCHAR(16) NOT NULL DEFAULT '',
+                    status VARCHAR(32) NOT NULL DEFAULT 'claimed',
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at_utc VARCHAR(40) NOT NULL DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_auto_sms_dispatch_trainer_date ON auto_sms_dispatch_log (trainer_phone, target_date_shamsi, status);")
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS auto_sms_daily_reports (
+                    report_key VARCHAR(200) PRIMARY KEY,
+                    sent_at_utc VARCHAR(40) NOT NULL DEFAULT ''
+                );
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS pending_tuition_events (
+                    event_id VARCHAR(64) PRIMARY KEY,
+                    trainer_phone VARCHAR(32) NOT NULL,
+                    sync_uid VARCHAR(64) NOT NULL,
+                    member_name VARCHAR(200) NOT NULL DEFAULT '',
+                    amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+                    payment_date_shamsi VARCHAR(16) NOT NULL,
+                    new_expire_shamsi VARCHAR(16) NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at_utc VARCHAR(40) NOT NULL,
+                    acked_at_utc VARCHAR(40) NOT NULL DEFAULT ''
+                );
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_pending_tuition_trainer_ack ON pending_tuition_events (trainer_phone, acked_at_utc, created_at_utc);")
             if not self.use_pg:
                 conn.commit()
 
@@ -2613,3 +2705,1336 @@ class DatabaseManager:
             "total_pages": total_pages,
             "items": items,
         }
+
+    # ------------------------------------------------------------------
+    # Atomic SMS Credit Helpers (PostgreSQL / SQLite)
+    # ------------------------------------------------------------------
+    def deduct_sms_credit_atomic(self, phone: str) -> tuple[bool, int]:
+        """Atomically reserves 1 SMS credit if remaining > 0. Returns `(ok, remaining)`."""
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            return False, 0
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        def _run_in_tx(cur) -> tuple[bool, int]:
+            cur.execute(
+                f"""
+                UPDATE sms_accounts
+                SET remaining = remaining - 1,
+                    total_used = total_used + 1,
+                    status = CASE WHEN remaining - 1 <= 0 THEN 'depleted' ELSE status END,
+                    updated_at = {ph}
+                WHERE phone = {ph} AND remaining > 0
+                """,
+                (now_iso, clean_p),
+            )
+            deducted = cur.rowcount == 1
+            cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (clean_p,))
+            row = cur.fetchone()
+            rem = int(row["remaining"] if isinstance(row, dict) else row[0]) if row else 0
+            return deducted, max(0, rem)
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    return _run_in_tx(conn.cursor())
+            cur = conn.cursor()
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                res = _run_in_tx(cur)
+                conn.commit()
+                return res
+            except Exception:
+                conn.rollback()
+                raise
+
+    def refund_sms_credit_atomic(self, phone: str) -> int:
+        """Atomically refunds 1 SMS credit after a gateway failure and returns new remaining."""
+        clean_p = self._normalize_phone_db(phone)
+        if not clean_p:
+            return 0
+        ph = self._ph()
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        def _run_in_tx(cur) -> int:
+            cur.execute(
+                f"""
+                UPDATE sms_accounts
+                SET remaining = remaining + 1,
+                    total_used = CASE WHEN total_used > 0 THEN total_used - 1 ELSE 0 END,
+                    status = 'active',
+                    updated_at = {ph}
+                WHERE phone = {ph}
+                """,
+                (now_iso, clean_p),
+            )
+            cur.execute(f"SELECT remaining FROM sms_accounts WHERE phone = {ph}", (clean_p,))
+            row = cur.fetchone()
+            rem = int(row["remaining"] if isinstance(row, dict) else row[0]) if row else 0
+            return max(0, rem)
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    return _run_in_tx(conn.cursor())
+            cur = conn.cursor()
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                rem = _run_in_tx(cur)
+                conn.commit()
+                return rem
+            except Exception:
+                conn.rollback()
+                raise
+
+    # ------------------------------------------------------------------
+    # Cloud Auto-SMS Settings, Synced Members & Dispatch Logs
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _parse_iso_utc(raw) -> datetime | None:
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            return None
+
+    @classmethod
+    def _normalize_iso_utc(cls, raw, fallback: str = "") -> str:
+        dt = cls._parse_iso_utc(raw)
+        if dt is None:
+            return fallback
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _to_bool_int(raw, default: int = 0) -> int:
+        if raw is None:
+            return default
+        if isinstance(raw, bool):
+            return 1 if raw else 0
+        if isinstance(raw, (int, float)):
+            return 1 if int(raw) != 0 else 0
+        text = str(raw).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return 1
+        if text in ("0", "false", "no", "off", ""):
+            return 0
+        return default
+
+    @staticmethod
+    def _default_auto_sms_settings(trainer_phone: str) -> dict:
+        return {
+            "trainer_phone": trainer_phone,
+            "trainer_name": "",
+            "gym_name": "",
+            "welcome_enabled": False,
+            "birthday_enabled": False,
+            "tuition_enabled": False,
+            "tuition_days_ahead": 1,
+            "send_hour_tehran": 9,
+            "updated_at_utc": "",
+        }
+
+    @classmethod
+    def _hydrate_auto_sms_settings(cls, row, trainer_phone: str) -> dict:
+        if not row:
+            return cls._default_auto_sms_settings(trainer_phone)
+        d = dict(row)
+        raw_days = d.get("tuition_days_ahead")
+        raw_hour = d.get("send_hour_tehran")
+        try:
+            days = max(0, min(3, int(raw_days if raw_days is not None else 1)))
+        except (ValueError, TypeError):
+            days = 1
+        try:
+            hour = max(7, min(21, int(raw_hour if raw_hour is not None else 9)))
+        except (ValueError, TypeError):
+            hour = 9
+        return {
+            "trainer_phone": str(d.get("trainer_phone") or trainer_phone),
+            "trainer_name": str(d.get("trainer_name") or ""),
+            "gym_name": str(d.get("gym_name") or ""),
+            "welcome_enabled": bool(int(d.get("welcome_enabled") or 0)),
+            "birthday_enabled": bool(int(d.get("birthday_enabled") or 0)),
+            "tuition_enabled": bool(int(d.get("tuition_enabled") or 0)),
+            "tuition_days_ahead": days,
+            "send_hour_tehran": hour,
+            "updated_at_utc": str(d.get("updated_at_utc") or ""),
+        }
+
+    @classmethod
+    def _normalize_member_phone(cls, raw) -> str:
+        text = cls._normalize_digits(raw).strip()
+        if not text or text == "-":
+            return "-"
+        digits = cls._normalize_phone_db(text)
+        return digits if digits else "-"
+
+    @staticmethod
+    def _normalize_member_gender(raw) -> str:
+        text = str(raw or "").strip().lower()
+        if text in ("female", "f", "woman", "خانم", "زن"):
+            return "female"
+        return "male"
+
+    @staticmethod
+    def _normalize_member_fee(raw) -> float | None:
+        if raw is None or isinstance(raw, bool):
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        text = DatabaseManager._normalize_digits(raw).replace(",", "").replace("،", "").strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _compute_member_status(raw_status: str, expire_shamsi: str) -> str:
+        st = str(raw_status or "").strip().lower()
+        if st == "archived":
+            return "archived"
+        if expire_shamsi and is_valid_shamsi(expire_shamsi):
+            return "active" if is_membership_active(expire_shamsi) else "expired"
+        return "expired"
+
+    @staticmethod
+    def _hydrate_coach_member(row) -> dict:
+        d = dict(row)
+        fee = d.get("tuition_fee")
+        return {
+            "sync_uid": str(d.get("sync_uid") or ""),
+            "trainer_phone": str(d.get("trainer_phone") or ""),
+            "first_name": str(d.get("first_name") or ""),
+            "last_name": str(d.get("last_name") or ""),
+            "phone": str(d.get("phone") or ""),
+            "gender": str(d.get("gender") or "male"),
+            "birth_date_shamsi": str(d.get("birth_date_shamsi") or ""),
+            "membership_type": str(d.get("membership_type") or "12_sessions"),
+            "membership_start_shamsi": str(d.get("membership_start_shamsi") or ""),
+            "membership_expire_shamsi": str(d.get("membership_expire_shamsi") or ""),
+            "tuition_fee": float(fee) if fee is not None else None,
+            "status": str(d.get("status") or "active"),
+            "notes": str(d.get("notes") or ""),
+            "source": str(d.get("source") or "desktop"),
+            "updated_at_utc": str(d.get("updated_at_utc") or ""),
+            "deleted_at_utc": str(d.get("deleted_at_utc") or ""),
+        }
+
+    def get_coach_auto_sms_settings(self, trainer_phone: str) -> dict:
+        clean_p = self._normalize_phone_db(trainer_phone)
+        if not clean_p:
+            return self._default_auto_sms_settings("")
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT * FROM coach_auto_sms_settings WHERE trainer_phone = {ph}",
+                (clean_p,),
+            )
+            return self._hydrate_auto_sms_settings(cur.fetchone(), clean_p)
+
+    def upsert_coach_auto_sms_settings(self, trainer_phone: str, data: dict, force: bool = False) -> dict:
+        clean_p = self._normalize_phone_db(trainer_phone)
+        if not clean_p:
+            return self._default_auto_sms_settings("")
+        payload = data if isinstance(data, dict) else {}
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> dict:
+            cur.execute(
+                f"SELECT * FROM coach_auto_sms_settings WHERE trainer_phone = {ph}",
+                (clean_p,),
+            )
+            existing_row = cur.fetchone()
+            existing = self._hydrate_auto_sms_settings(existing_row, clean_p)
+
+            incoming_dt = self._parse_iso_utc(payload.get("updated_at_utc"))
+            existing_dt = self._parse_iso_utc(existing.get("updated_at_utc"))
+            should_write = bool(force or existing_row is None)
+            if not should_write:
+                if incoming_dt is not None and existing_dt is not None:
+                    should_write = incoming_dt >= existing_dt
+                elif incoming_dt is not None and existing_dt is None:
+                    should_write = True
+                elif incoming_dt is None and existing_dt is None:
+                    should_write = True
+                else:
+                    should_write = False
+
+            if not should_write:
+                # Preserve non-empty trainer_name/gym_name backfill even when skipping older toggles.
+                in_tname = str(payload.get("trainer_name") or "").strip()[:160]
+                in_gname = str(payload.get("gym_name") or "").strip()[:160]
+                new_tname = existing["trainer_name"] or in_tname
+                new_gname = existing["gym_name"] or in_gname
+                if new_tname != existing["trainer_name"] or new_gname != existing["gym_name"]:
+                    cur.execute(
+                        f"UPDATE coach_auto_sms_settings SET trainer_name = {ph}, gym_name = {ph} WHERE trainer_phone = {ph}",
+                        (new_tname, new_gname, clean_p),
+                    )
+                    existing["trainer_name"] = new_tname
+                    existing["gym_name"] = new_gname
+                return existing
+
+            if force:
+                stamp = utc_now_iso()
+            else:
+                stamp = self._normalize_iso_utc(payload.get("updated_at_utc"), fallback=utc_now_iso())
+
+            in_tname = str(payload.get("trainer_name") or "").strip()[:160]
+            in_gname = str(payload.get("gym_name") or "").strip()[:160]
+            trainer_name = in_tname if in_tname else existing["trainer_name"]
+            gym_name = in_gname if in_gname else existing["gym_name"]
+
+            welcome = (
+                self._to_bool_int(payload.get("welcome_enabled"), int(existing["welcome_enabled"]))
+                if "welcome_enabled" in payload
+                else int(existing["welcome_enabled"])
+            )
+            birthday = (
+                self._to_bool_int(payload.get("birthday_enabled"), int(existing["birthday_enabled"]))
+                if "birthday_enabled" in payload
+                else int(existing["birthday_enabled"])
+            )
+            tuition = (
+                self._to_bool_int(payload.get("tuition_enabled"), int(existing["tuition_enabled"]))
+                if "tuition_enabled" in payload
+                else int(existing["tuition_enabled"])
+            )
+
+            try:
+                raw_days = payload.get("tuition_days_ahead", existing["tuition_days_ahead"])
+                tuition_days = max(0, min(3, int(self._normalize_digits(raw_days))))
+            except (ValueError, TypeError):
+                tuition_days = int(existing["tuition_days_ahead"])
+
+            try:
+                raw_hour = payload.get("send_hour_tehran", existing["send_hour_tehran"])
+                send_hour = max(7, min(21, int(self._normalize_digits(raw_hour))))
+            except (ValueError, TypeError):
+                send_hour = int(existing["send_hour_tehran"])
+
+            cur.execute(
+                f"""
+                INSERT INTO coach_auto_sms_settings (
+                    trainer_phone, trainer_name, gym_name,
+                    welcome_enabled, birthday_enabled, tuition_enabled,
+                    tuition_days_ahead, send_hour_tehran, updated_at_utc
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                ON CONFLICT (trainer_phone) DO UPDATE SET
+                    trainer_name = EXCLUDED.trainer_name,
+                    gym_name = EXCLUDED.gym_name,
+                    welcome_enabled = EXCLUDED.welcome_enabled,
+                    birthday_enabled = EXCLUDED.birthday_enabled,
+                    tuition_enabled = EXCLUDED.tuition_enabled,
+                    tuition_days_ahead = EXCLUDED.tuition_days_ahead,
+                    send_hour_tehran = EXCLUDED.send_hour_tehran,
+                    updated_at_utc = EXCLUDED.updated_at_utc
+                """,
+                (
+                    clean_p,
+                    trainer_name,
+                    gym_name,
+                    welcome,
+                    birthday,
+                    tuition,
+                    tuition_days,
+                    send_hour,
+                    stamp,
+                ),
+            )
+            cur.execute(
+                f"SELECT * FROM coach_auto_sms_settings WHERE trainer_phone = {ph}",
+                (clean_p,),
+            )
+            return self._hydrate_auto_sms_settings(cur.fetchone(), clean_p)
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    return _run_in_tx(conn.cursor())
+            cur = conn.cursor()
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                result = _run_in_tx(cur)
+                conn.commit()
+                return result
+            except Exception:
+                conn.rollback()
+                raise
+
+    def list_coaches_with_auto_sms_enabled(self) -> list[dict]:
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT * FROM coach_auto_sms_settings
+                WHERE birthday_enabled = 1 OR tuition_enabled = 1
+                ORDER BY trainer_phone ASC
+                """
+            )
+            return [self._hydrate_auto_sms_settings(r, str(dict(r).get("trainer_phone") or "")) for r in cur.fetchall()]
+
+    def list_coach_members(self, trainer_phone: str, include_deleted: bool = False, since_utc: str = "") -> list[dict]:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        if not clean_tp:
+            return []
+        ph = self._ph()
+        clauses = [f"trainer_phone = {ph}"]
+        params: list = [clean_tp]
+        if not include_deleted:
+            clauses.append("(deleted_at_utc IS NULL OR deleted_at_utc = '')")
+        since_clean = str(since_utc or "").strip()
+        if since_clean:
+            since_norm = self._normalize_iso_utc(since_clean, fallback=since_clean)
+            clauses.append(f"updated_at_utc > {ph}")
+            params.append(since_norm)
+        where_sql = " AND ".join(clauses)
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT * FROM coach_members_sync WHERE {where_sql} ORDER BY updated_at_utc DESC, sync_uid ASC",
+                tuple(params),
+            )
+            return [self._hydrate_coach_member(r) for r in cur.fetchall()]
+
+    def find_coach_member_by_phone(self, trainer_phone: str, phone: str) -> dict | None:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        clean_mp = self._normalize_member_phone(phone)
+        if not clean_tp or not clean_mp or clean_mp == "-":
+            return None
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM coach_members_sync
+                WHERE trainer_phone = {ph}
+                  AND phone = {ph}
+                  AND (deleted_at_utc IS NULL OR deleted_at_utc = '')
+                ORDER BY updated_at_utc DESC
+                LIMIT 1
+                """,
+                (clean_tp, clean_mp),
+            )
+            row = cur.fetchone()
+            return self._hydrate_coach_member(row) if row else None
+
+    def create_coach_member_from_telegram(self, trainer_phone: str, data: dict) -> dict:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        if not clean_tp:
+            raise ValueError("شماره موبایل مربی نامعتبر است.")
+        payload = data if isinstance(data, dict) else {}
+        sync_uid = uuid.uuid4().hex
+        first_name = str(payload.get("first_name") or "").strip()[:120]
+        last_name = str(payload.get("last_name") or "").strip()[:120]
+        phone_val = self._normalize_member_phone(payload.get("phone"))
+        gender = self._normalize_member_gender(payload.get("gender"))
+        raw_bday = str(payload.get("birth_date_shamsi") or "").strip()
+        birth_date = format_shamsi(raw_bday) if (raw_bday and is_valid_shamsi(raw_bday)) else ""
+        membership_type = str(payload.get("membership_type") or "12_sessions").strip()[:40] or "12_sessions"
+        raw_start = str(payload.get("membership_start_shamsi") or "").strip()
+        start_date = format_shamsi(raw_start) if (raw_start and is_valid_shamsi(raw_start)) else get_today_shamsi()
+        raw_exp = str(payload.get("membership_expire_shamsi") or "").strip()
+        expire_date = format_shamsi(raw_exp) if (raw_exp and is_valid_shamsi(raw_exp)) else ""
+        tuition_fee = self._normalize_member_fee(payload.get("tuition_fee"))
+        status = self._compute_member_status(str(payload.get("status") or ""), expire_date)
+        notes = str(payload.get("notes") or "").strip()
+        now_utc = utc_now_iso()
+
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO coach_members_sync (
+                    sync_uid, trainer_phone, first_name, last_name, phone, gender,
+                    birth_date_shamsi, membership_type, membership_start_shamsi, membership_expire_shamsi,
+                    tuition_fee, status, notes, source, updated_at_utc, deleted_at_utc
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 'telegram', {ph}, '')
+                """,
+                (
+                    sync_uid,
+                    clean_tp,
+                    first_name,
+                    last_name,
+                    phone_val,
+                    gender,
+                    birth_date,
+                    membership_type,
+                    start_date,
+                    expire_date,
+                    tuition_fee,
+                    status,
+                    notes,
+                    now_utc,
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return {
+            "sync_uid": sync_uid,
+            "trainer_phone": clean_tp,
+            "first_name": first_name,
+            "last_name": last_name,
+            "phone": phone_val,
+            "gender": gender,
+            "birth_date_shamsi": birth_date,
+            "membership_type": membership_type,
+            "membership_start_shamsi": start_date,
+            "membership_expire_shamsi": expire_date,
+            "tuition_fee": tuition_fee,
+            "status": status,
+            "notes": notes,
+            "source": "telegram",
+            "updated_at_utc": now_utc,
+            "deleted_at_utc": "",
+        }
+
+    def sync_coach_members(self, trainer_phone: str, incoming_members: list[dict], since_utc: str = "") -> dict:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        if not clean_tp:
+            return {
+                "members": [],
+                "uid_remaps": {},
+                "stats": {"inserted": 0, "updated": 0, "skipped_older": 0},
+            }
+
+        ph = self._ph()
+        uid_remaps: dict[str, str] = {}
+        inserted = 0
+        updated = 0
+        skipped_older = 0
+
+        def _phone_name_key(mp: str, fn: str, ln: str) -> tuple[str, str, str] | None:
+            if not mp or mp == "-":
+                return None
+            return (mp, fn.strip().lower(), ln.strip().lower())
+
+        def _run_in_tx(cur) -> None:
+            nonlocal inserted, updated, skipped_older
+            cur.execute(
+                f"SELECT * FROM coach_members_sync WHERE trainer_phone = {ph}",
+                (clean_tp,),
+            )
+            by_uid: dict[str, dict] = {}
+            by_pn: dict[tuple[str, str, str], dict] = {}
+            for r in cur.fetchall():
+                m = self._hydrate_coach_member(r)
+                by_uid[m["sync_uid"]] = m
+                if not m["deleted_at_utc"]:
+                    pkey = _phone_name_key(self._normalize_member_phone(m["phone"]), m["first_name"], m["last_name"])
+                    if pkey is not None and pkey not in by_pn:
+                        by_pn[pkey] = m
+
+            for raw_item in (incoming_members or []):
+                if not isinstance(raw_item, dict):
+                    continue
+                in_uid = str(raw_item.get("sync_uid") or "").strip()[:64]
+                first_name = str(raw_item.get("first_name") or "").strip()[:120]
+                last_name = str(raw_item.get("last_name") or "").strip()[:120]
+                phone_val = self._normalize_member_phone(raw_item.get("phone"))
+                gender = self._normalize_member_gender(raw_item.get("gender"))
+                raw_bday = str(raw_item.get("birth_date_shamsi") or "").strip()
+                birth_date = format_shamsi(raw_bday) if (raw_bday and is_valid_shamsi(raw_bday)) else ""
+                membership_type = str(raw_item.get("membership_type") or "12_sessions").strip()[:40] or "12_sessions"
+                raw_start = str(raw_item.get("membership_start_shamsi") or "").strip()
+                start_date = format_shamsi(raw_start) if (raw_start and is_valid_shamsi(raw_start)) else ""
+                raw_exp = str(raw_item.get("membership_expire_shamsi") or "").strip()
+                expire_date = format_shamsi(raw_exp) if (raw_exp and is_valid_shamsi(raw_exp)) else ""
+                tuition_fee = self._normalize_member_fee(raw_item.get("tuition_fee"))
+                status = self._compute_member_status(str(raw_item.get("status") or ""), expire_date)
+                notes = str(raw_item.get("notes") or "")
+                in_source = str(raw_item.get("source") or "").strip()[:20]
+                in_del_raw = str(raw_item.get("deleted_at_utc") or "").strip()
+                deleted_at_utc = self._normalize_iso_utc(in_del_raw, fallback=in_del_raw[:40]) if in_del_raw else ""
+
+                in_upd_raw = raw_item.get("updated_at_utc")
+                in_upd_dt = self._parse_iso_utc(in_upd_raw)
+                if deleted_at_utc and in_upd_dt is None:
+                    in_upd_dt = self._parse_iso_utc(deleted_at_utc)
+
+                # Match by sync_uid first, then non-empty phone + normalized full name on non-deleted rows
+                target = by_uid.get(in_uid) if in_uid else None
+                if target is None and not deleted_at_utc:
+                    pkey = _phone_name_key(phone_val, first_name, last_name)
+                    if pkey is not None and pkey in by_pn:
+                        target = by_pn[pkey]
+                        if in_uid and in_uid != target["sync_uid"]:
+                            uid_remaps[in_uid] = target["sync_uid"]
+
+                if target is None:
+                    new_uid = in_uid or uuid.uuid4().hex
+                    upd_iso = (
+                        in_upd_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        if in_upd_dt is not None
+                        else (deleted_at_utc if (deleted_at_utc and self._parse_iso_utc(deleted_at_utc)) else utc_now_iso())
+                    )
+                    src_val = in_source or "desktop"
+                    cur.execute(
+                        f"""
+                        INSERT INTO coach_members_sync (
+                            sync_uid, trainer_phone, first_name, last_name, phone, gender,
+                            birth_date_shamsi, membership_type, membership_start_shamsi, membership_expire_shamsi,
+                            tuition_fee, status, notes, source, updated_at_utc, deleted_at_utc
+                        )
+                        VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph})
+                        """,
+                        (
+                            new_uid,
+                            clean_tp,
+                            first_name,
+                            last_name,
+                            phone_val,
+                            gender,
+                            birth_date,
+                            membership_type,
+                            start_date,
+                            expire_date,
+                            tuition_fee,
+                            status,
+                            notes,
+                            src_val,
+                            upd_iso,
+                            deleted_at_utc,
+                        ),
+                    )
+                    rec = {
+                        "sync_uid": new_uid,
+                        "trainer_phone": clean_tp,
+                        "first_name": first_name,
+                        "last_name": last_name,
+                        "phone": phone_val,
+                        "gender": gender,
+                        "birth_date_shamsi": birth_date,
+                        "membership_type": membership_type,
+                        "membership_start_shamsi": start_date,
+                        "membership_expire_shamsi": expire_date,
+                        "tuition_fee": tuition_fee,
+                        "status": status,
+                        "notes": notes,
+                        "source": src_val,
+                        "updated_at_utc": upd_iso,
+                        "deleted_at_utc": deleted_at_utc,
+                    }
+                    by_uid[new_uid] = rec
+                    if not deleted_at_utc:
+                        pkey = _phone_name_key(phone_val, first_name, last_name)
+                        if pkey is not None:
+                            by_pn[pkey] = rec
+                    inserted += 1
+                    continue
+
+                # Existing row: prevent cross-trainer hijack via matching sync_uid.
+                if target["trainer_phone"] != clean_tp:
+                    skipped_older += 1
+                    continue
+
+                srv_dt = self._parse_iso_utc(target.get("updated_at_utc")) or datetime(1970, 1, 1, tzinfo=timezone.utc)
+                eff_in_dt = in_upd_dt or datetime(1970, 1, 1, tzinfo=timezone.utc)
+                target_uid = target["sync_uid"]
+
+                should_update = False
+                if eff_in_dt > srv_dt:
+                    should_update = True
+                elif eff_in_dt == srv_dt:
+                    if target.get("deleted_at_utc") and not deleted_at_utc:
+                        # Do not resurrect a soft-deleted row on equal timestamp.
+                        should_update = False
+                    else:
+                        should_update = True
+
+                if not should_update:
+                    skipped_older += 1
+                    continue
+
+                # Keep old fields when tombstone-only payload omits member attributes.
+                if deleted_at_utc and not first_name and not last_name:
+                    first_name = target["first_name"]
+                    last_name = target["last_name"]
+                    phone_val = target["phone"]
+                    gender = target["gender"]
+                    birth_date = target["birth_date_shamsi"]
+                    membership_type = target["membership_type"]
+                    start_date = target["membership_start_shamsi"]
+                    expire_date = target["membership_expire_shamsi"]
+                    tuition_fee = target["tuition_fee"]
+                    status = target["status"]
+                    notes = target["notes"]
+
+                upd_iso = eff_in_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                src_val = in_source or target.get("source") or "desktop"
+
+                # Remove stale phone/name index entry if changed or deleted
+                old_pkey = _phone_name_key(self._normalize_member_phone(target["phone"]), target["first_name"], target["last_name"])
+                if old_pkey is not None and by_pn.get(old_pkey, {}).get("sync_uid") == target_uid:
+                    del by_pn[old_pkey]
+
+                cur.execute(
+                    f"""
+                    UPDATE coach_members_sync
+                    SET first_name = {ph},
+                        last_name = {ph},
+                        phone = {ph},
+                        gender = {ph},
+                        birth_date_shamsi = {ph},
+                        membership_type = {ph},
+                        membership_start_shamsi = {ph},
+                        membership_expire_shamsi = {ph},
+                        tuition_fee = {ph},
+                        status = {ph},
+                        notes = {ph},
+                        source = {ph},
+                        updated_at_utc = {ph},
+                        deleted_at_utc = {ph}
+                    WHERE sync_uid = {ph} AND trainer_phone = {ph}
+                    """,
+                    (
+                        first_name,
+                        last_name,
+                        phone_val,
+                        gender,
+                        birth_date,
+                        membership_type,
+                        start_date,
+                        expire_date,
+                        tuition_fee,
+                        status,
+                        notes,
+                        src_val,
+                        upd_iso,
+                        deleted_at_utc,
+                        target_uid,
+                        clean_tp,
+                    ),
+                )
+                new_rec = {
+                    "sync_uid": target_uid,
+                    "trainer_phone": clean_tp,
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "phone": phone_val,
+                    "gender": gender,
+                    "birth_date_shamsi": birth_date,
+                    "membership_type": membership_type,
+                    "membership_start_shamsi": start_date,
+                    "membership_expire_shamsi": expire_date,
+                    "tuition_fee": tuition_fee,
+                    "status": status,
+                    "notes": notes,
+                    "source": src_val,
+                    "updated_at_utc": upd_iso,
+                    "deleted_at_utc": deleted_at_utc,
+                }
+                by_uid[target_uid] = new_rec
+                if not deleted_at_utc:
+                    new_pkey = _phone_name_key(phone_val, first_name, last_name)
+                    if new_pkey is not None:
+                        by_pn[new_pkey] = new_rec
+                updated += 1
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    _run_in_tx(conn.cursor())
+            else:
+                cur = conn.cursor()
+                try:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    _run_in_tx(cur)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+
+        return {
+            "members": self.list_coach_members(clean_tp, include_deleted=True, since_utc=since_utc),
+            "uid_remaps": uid_remaps,
+            "stats": {
+                "inserted": inserted,
+                "updated": updated,
+                "skipped_older": skipped_older,
+            },
+        }
+
+    def try_claim_auto_sms_dispatch(self, dedup_key: str, meta: dict, retry_failed: bool = False) -> bool:
+        clean_key = str(dedup_key or "").strip()[:200]
+        if not clean_key:
+            return False
+        m = meta if isinstance(meta, dict) else {}
+        trainer_phone = self._normalize_phone_db(m.get("trainer_phone") or "")
+        sync_uid = str(m.get("sync_uid") or "").strip()[:64]
+        member_name = str(m.get("member_name") or "").strip()[:200]
+        recipient_phone = str(m.get("recipient_phone") or "").strip()[:32]
+        msg_type = str(m.get("msg_type") or "").strip()[:32]
+        raw_td = str(m.get("target_date_shamsi") or "").strip()
+        target_date = format_shamsi(raw_td)[:16] if raw_td else ""
+        detail = str(m.get("detail") or "")
+        now_utc = utc_now_iso()
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> bool:
+            cur.execute(
+                f"""
+                INSERT INTO auto_sms_dispatch_log (
+                    dedup_key, trainer_phone, sync_uid, member_name, recipient_phone,
+                    msg_type, target_date_shamsi, status, detail, created_at_utc
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, 'claimed', {ph}, {ph})
+                ON CONFLICT (dedup_key) DO NOTHING
+                """,
+                (
+                    clean_key,
+                    trainer_phone,
+                    sync_uid,
+                    member_name,
+                    recipient_phone,
+                    msg_type,
+                    target_date,
+                    detail,
+                    now_utc,
+                ),
+            )
+            if cur.rowcount == 1:
+                return True
+            if retry_failed:
+                cur.execute(
+                    f"""
+                    UPDATE auto_sms_dispatch_log
+                    SET status = 'claimed', detail = '', created_at_utc = {ph}
+                    WHERE dedup_key = {ph} AND status = 'failed_low_credit'
+                    """,
+                    (now_utc, clean_key),
+                )
+                return cur.rowcount == 1
+            return False
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    return _run_in_tx(conn.cursor())
+            cur = conn.cursor()
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                claimed = _run_in_tx(cur)
+                conn.commit()
+                return claimed
+            except sqlite3.IntegrityError:
+                conn.rollback()
+                return False
+            except Exception:
+                conn.rollback()
+                raise
+
+    def update_auto_sms_dispatch_status(self, dedup_key: str, status: str, detail: str = "") -> None:
+        clean_key = str(dedup_key or "").strip()[:200]
+        if not clean_key:
+            return
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                UPDATE auto_sms_dispatch_log
+                SET status = {ph}, detail = {ph}
+                WHERE dedup_key = {ph}
+                """,
+                (str(status or "failed_error")[:32], str(detail or ""), clean_key),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    def list_failed_auto_sms_today(self, trainer_phone: str, today_shamsi: str) -> list[dict]:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        clean_td = format_shamsi(today_shamsi)
+        if not clean_tp or not clean_td:
+            return []
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM auto_sms_dispatch_log
+                WHERE trainer_phone = {ph}
+                  AND target_date_shamsi = {ph}
+                  AND status = 'failed_low_credit'
+                ORDER BY id ASC
+                """,
+                (clean_tp, clean_td),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def has_daily_report_sent(self, report_key: str) -> bool:
+        clean_key = str(report_key or "").strip()[:200]
+        if not clean_key:
+            return False
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"SELECT 1 FROM auto_sms_daily_reports WHERE report_key = {ph}",
+                (clean_key,),
+            )
+            return cur.fetchone() is not None
+
+    def mark_daily_report_sent(self, report_key: str) -> None:
+        clean_key = str(report_key or "").strip()[:200]
+        if not clean_key:
+            return
+        ph = self._ph()
+        now_utc = utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO auto_sms_daily_reports (report_key, sent_at_utc)
+                VALUES ({ph}, {ph})
+                ON CONFLICT (report_key) DO NOTHING
+                """,
+                (clean_key, now_utc),
+            )
+            if not self.use_pg:
+                conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 2: Telegram Member Search, Quick Management & Tuition Events
+    # ------------------------------------------------------------------
+    @classmethod
+    def _normalize_search_text(cls, raw) -> str:
+        text = cls._normalize_digits(raw).lower()
+        text = text.translate(str.maketrans({
+            "ي": "ی",
+            "ى": "ی",
+            "ئ": "ی",
+            "ك": "ک",
+            "آ": "ا",
+            "أ": "ا",
+            "إ": "ا",
+            "ة": "ه",
+            "\u200c": " ",
+            "\u0640": "",
+        }))
+        text = re.sub(r"[\u064b-\u065f\u0670]", "", text)
+        return " ".join(text.split())
+
+    def _next_utc_iso(self, prev_iso: str = "") -> str:
+        now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+        prev_dt = self._parse_iso_utc(prev_iso)
+        if prev_dt is not None and now_dt <= prev_dt:
+            now_dt = prev_dt + timedelta(seconds=1)
+        return now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    @staticmethod
+    def _hydrate_pending_tuition_event(row) -> dict:
+        d = dict(row)
+        return {
+            "event_id": str(d.get("event_id") or ""),
+            "trainer_phone": str(d.get("trainer_phone") or ""),
+            "sync_uid": str(d.get("sync_uid") or ""),
+            "member_name": str(d.get("member_name") or ""),
+            "amount": float(d.get("amount") or 0.0),
+            "payment_date_shamsi": str(d.get("payment_date_shamsi") or ""),
+            "new_expire_shamsi": str(d.get("new_expire_shamsi") or ""),
+            "notes": str(d.get("notes") or ""),
+            "created_at_utc": str(d.get("created_at_utc") or ""),
+            "acked_at_utc": str(d.get("acked_at_utc") or ""),
+        }
+
+    def get_coach_member_by_uid(
+        self,
+        trainer_phone: str,
+        sync_uid: str,
+        include_deleted: bool = False,
+    ) -> dict | None:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        clean_uid = str(sync_uid or "").strip()[:64]
+        if not clean_tp or not clean_uid:
+            return None
+        ph = self._ph()
+        del_clause = "" if include_deleted else " AND (deleted_at_utc IS NULL OR deleted_at_utc = '')"
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT * FROM coach_members_sync
+                WHERE trainer_phone = {ph} AND sync_uid = {ph}{del_clause}
+                LIMIT 1
+                """,
+                (clean_tp, clean_uid),
+            )
+            row = cur.fetchone()
+            return self._hydrate_coach_member(row) if row else None
+
+    def search_coach_members(self, trainer_phone: str, query: str, limit: int = 15) -> list[dict]:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        norm_q = self._normalize_search_text(query)
+        if not clean_tp or not norm_q:
+            return []
+        safe_limit = max(1, int(limit or 15))
+        q_compact = norm_q.replace(" ", "")
+        q_digits = re.sub(r"\D", "", self._normalize_digits(query))
+        q_phone_alt = ""
+        if q_digits.startswith("0098") and len(q_digits) >= 12:
+            q_phone_alt = "0" + q_digits[4:]
+        elif q_digits.startswith("98") and len(q_digits) >= 10:
+            q_phone_alt = "0" + q_digits[2:]
+        has_letters = bool(re.search(r"[^\d\s\-\+\(\)\u200c]", norm_q))
+
+        members = self.list_coach_members(clean_tp, include_deleted=False)
+        scored: list[tuple[int, str, dict]] = []
+        for m in members:
+            first_n = self._normalize_search_text(m.get("first_name") or "")
+            raw_last = str(m.get("last_name") or "").strip()
+            last_n = "" if raw_last == "-" else self._normalize_search_text(raw_last)
+            full_n = " ".join(part for part in (first_n, last_n) if part)
+            full_compact = full_n.replace(" ", "")
+
+            rank: int | None = None
+            if norm_q == full_n or (q_compact and q_compact == full_compact):
+                rank = 0
+            elif full_n.startswith(norm_q) or first_n.startswith(norm_q) or (last_n and last_n.startswith(norm_q)):
+                rank = 1
+            elif norm_q in full_n or norm_q in first_n or (last_n and norm_q in last_n) or (q_compact and q_compact in full_compact):
+                rank = 2
+
+            if q_digits and (not has_letters or len(q_digits) >= 3):
+                raw_phone = str(m.get("phone") or "").strip()
+                if raw_phone and raw_phone != "-":
+                    m_digits = re.sub(r"\D", "", self._normalize_digits(raw_phone))
+                    if q_digits in m_digits or (q_phone_alt and q_phone_alt in m_digits):
+                        phone_rank = 0 if (m_digits == q_digits or (q_phone_alt and m_digits == q_phone_alt)) else 1
+                        rank = phone_rank if rank is None else min(rank, phone_rank)
+
+            if rank is not None:
+                scored.append((rank, full_n, m))
+
+        scored.sort(key=lambda item: (item[0], item[1], item[2].get("sync_uid", "")))
+        return [item[2] for item in scored[:safe_limit]]
+
+    def update_coach_member_from_telegram(
+        self,
+        trainer_phone: str,
+        sync_uid: str,
+        updates: dict,
+    ) -> dict | None:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        clean_uid = str(sync_uid or "").strip()[:64]
+        if not clean_tp or not clean_uid:
+            return None
+        upd = updates if isinstance(updates, dict) else {}
+        ph = self._ph()
+
+        def _run_in_tx(cur) -> dict | None:
+            cur.execute(
+                f"""
+                SELECT * FROM coach_members_sync
+                WHERE trainer_phone = {ph}
+                  AND sync_uid = {ph}
+                  AND (deleted_at_utc IS NULL OR deleted_at_utc = '')
+                LIMIT 1
+                """,
+                (clean_tp, clean_uid),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            existing = self._hydrate_coach_member(row)
+
+            first_name = existing["first_name"]
+            if "first_name" in upd:
+                fn = str(upd.get("first_name") or "").strip()[:120]
+                if not fn:
+                    raise ValueError("نام شاگرد نمی‌تواند خالی باشد.")
+                first_name = fn
+
+            last_name = existing["last_name"]
+            if "last_name" in upd:
+                last_name = str(upd.get("last_name") or "").strip()[:120] or "-"
+
+            phone_val = existing["phone"]
+            if "phone" in upd:
+                raw_p = self._normalize_digits(upd.get("phone")).strip()
+                if raw_p in ("", "-", "—", "–"):
+                    phone_val = "-"
+                else:
+                    compact_p = re.sub(r"[\s\-\u200c()]+", "", raw_p)
+                    norm_p = self._normalize_phone_db(compact_p)
+                    if not (len(norm_p) == 11 and norm_p.startswith("09")):
+                        raise ValueError("شماره موبایل معتبر نیست.")
+                    phone_val = norm_p
+
+            gender = existing["gender"]
+            if "gender" in upd:
+                g_text = str(upd.get("gender") or "").strip().lower()
+                if g_text in ("female", "f", "woman", "خانم", "زن"):
+                    gender = "female"
+                elif g_text in ("male", "m", "man", "آقا", "مرد"):
+                    gender = "male"
+                else:
+                    raise ValueError("جنسیت نامعتبر است.")
+
+            birth_date = existing["birth_date_shamsi"]
+            if "birth_date_shamsi" in upd:
+                raw_b = str(upd.get("birth_date_shamsi") or "").strip()
+                if raw_b in ("", "-"):
+                    birth_date = ""
+                elif is_valid_shamsi(raw_b):
+                    birth_date = format_shamsi(raw_b)
+                else:
+                    raise ValueError("تاریخ تولد شمسی نامعتبر است.")
+
+            membership_type = existing["membership_type"]
+            if "membership_type" in upd:
+                mt = str(upd.get("membership_type") or "").strip()[:40]
+                if mt:
+                    membership_type = mt
+
+            start_date = existing["membership_start_shamsi"]
+            if "membership_start_shamsi" in upd:
+                raw_s = str(upd.get("membership_start_shamsi") or "").strip()
+                if raw_s in ("", "-"):
+                    start_date = ""
+                elif is_valid_shamsi(raw_s):
+                    start_date = format_shamsi(raw_s)
+                else:
+                    raise ValueError("تاریخ شروع شمسی نامعتبر است.")
+
+            expire_date = existing["membership_expire_shamsi"]
+            if "membership_expire_shamsi" in upd:
+                raw_e = str(upd.get("membership_expire_shamsi") or "").strip()
+                if raw_e in ("", "-"):
+                    expire_date = ""
+                elif is_valid_shamsi(raw_e):
+                    expire_date = format_shamsi(raw_e)
+                else:
+                    raise ValueError("تاریخ انقضای شمسی نامعتبر است.")
+
+            tuition_fee = existing["tuition_fee"]
+            if "tuition_fee" in upd:
+                raw_fee = upd.get("tuition_fee")
+                if raw_fee is None or str(raw_fee).strip() == "":
+                    tuition_fee = None
+                else:
+                    parsed_fee = self._normalize_member_fee(raw_fee)
+                    if parsed_fee is None or parsed_fee < 0 or parsed_fee > 500_000_000:
+                        raise ValueError("مبلغ شهریه نامعتبر است.")
+                    tuition_fee = float(parsed_fee)
+
+            notes = existing["notes"]
+            if "notes" in upd:
+                notes = str(upd.get("notes") or "").strip()
+
+            prev_status = str(existing.get("status") or "").strip().lower()
+            if "status" in upd:
+                req_status = str(upd.get("status") or "").strip().lower()
+                if req_status not in ("archived", "active", "expired", ""):
+                    raise ValueError("وضعیت عضویت نامعتبر است.")
+                if req_status == "archived":
+                    status = "archived"
+                else:
+                    status = self._compute_member_status(req_status, expire_date)
+                    if (prev_status == "archived" or req_status == "active") and not str(start_date or "").strip():
+                        start_date = get_today_shamsi()
+            else:
+                if prev_status == "archived":
+                    status = "archived"
+                else:
+                    status = self._compute_member_status(prev_status, expire_date)
+
+            now_utc = self._next_utc_iso(existing.get("updated_at_utc") or "")
+            cur.execute(
+                f"""
+                UPDATE coach_members_sync
+                SET first_name = {ph},
+                    last_name = {ph},
+                    phone = {ph},
+                    gender = {ph},
+                    birth_date_shamsi = {ph},
+                    membership_type = {ph},
+                    membership_start_shamsi = {ph},
+                    membership_expire_shamsi = {ph},
+                    tuition_fee = {ph},
+                    status = {ph},
+                    notes = {ph},
+                    updated_at_utc = {ph}
+                WHERE trainer_phone = {ph}
+                  AND sync_uid = {ph}
+                  AND (deleted_at_utc IS NULL OR deleted_at_utc = '')
+                """,
+                (
+                    first_name,
+                    last_name,
+                    phone_val,
+                    gender,
+                    birth_date,
+                    membership_type,
+                    start_date,
+                    expire_date,
+                    tuition_fee,
+                    status,
+                    notes,
+                    now_utc,
+                    clean_tp,
+                    clean_uid,
+                ),
+            )
+            cur.execute(
+                f"SELECT * FROM coach_members_sync WHERE trainer_phone = {ph} AND sync_uid = {ph} LIMIT 1",
+                (clean_tp, clean_uid),
+            )
+            updated_row = cur.fetchone()
+            return self._hydrate_coach_member(updated_row) if updated_row else None
+
+        with self._connect() as conn:
+            if self.use_pg:
+                with conn.transaction():
+                    return _run_in_tx(conn.cursor())
+            cur = conn.cursor()
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                updated = _run_in_tx(cur)
+                conn.commit()
+                return updated
+            except Exception:
+                conn.rollback()
+                raise
+
+    def create_pending_tuition_event(
+        self,
+        trainer_phone: str,
+        sync_uid: str,
+        *,
+        member_name: str,
+        amount: float,
+        payment_date_shamsi: str,
+        new_expire_shamsi: str,
+        notes: str = "",
+    ) -> dict:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        clean_uid = str(sync_uid or "").strip()[:64]
+        if not clean_tp or not clean_uid:
+            raise ValueError("شناسه مربی یا شاگرد نامعتبر است.")
+        try:
+            amount_val = float(amount)
+        except (ValueError, TypeError) as exc:
+            raise ValueError("مبلغ شهریه نامعتبر است.") from exc
+        if amount_val <= 0:
+            raise ValueError("مبلغ شهریه باید بیشتر از صفر باشد.")
+        if not is_valid_shamsi(payment_date_shamsi):
+            raise ValueError("تاریخ پرداخت شمسی نامعتبر است.")
+        if not is_valid_shamsi(new_expire_shamsi):
+            raise ValueError("تاریخ انقضای جدید شمسی نامعتبر است.")
+
+        event_id = uuid.uuid4().hex
+        clean_name = str(member_name or "").strip()[:200]
+        clean_pay_date = format_shamsi(payment_date_shamsi)
+        clean_exp_date = format_shamsi(new_expire_shamsi)
+        clean_notes = str(notes or "").strip()
+        created_at = utc_now_iso()
+        ph = self._ph()
+
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO pending_tuition_events (
+                    event_id, trainer_phone, sync_uid, member_name, amount,
+                    payment_date_shamsi, new_expire_shamsi, notes, created_at_utc, acked_at_utc
+                )
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, {ph}, '')
+                """,
+                (
+                    event_id,
+                    clean_tp,
+                    clean_uid,
+                    clean_name,
+                    amount_val,
+                    clean_pay_date,
+                    clean_exp_date,
+                    clean_notes,
+                    created_at,
+                ),
+            )
+            if not self.use_pg:
+                conn.commit()
+        return {
+            "event_id": event_id,
+            "trainer_phone": clean_tp,
+            "sync_uid": clean_uid,
+            "member_name": clean_name,
+            "amount": amount_val,
+            "payment_date_shamsi": clean_pay_date,
+            "new_expire_shamsi": clean_exp_date,
+            "notes": clean_notes,
+            "created_at_utc": created_at,
+            "acked_at_utc": "",
+        }
+
+    def list_pending_tuition_events(self, trainer_phone: str) -> list[dict]:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        if not clean_tp:
+            return []
+        ph = self._ph()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                SELECT event_id, trainer_phone, sync_uid, member_name, amount,
+                       payment_date_shamsi, new_expire_shamsi, notes, created_at_utc, acked_at_utc
+                FROM pending_tuition_events
+                WHERE trainer_phone = {ph}
+                  AND (acked_at_utc IS NULL OR acked_at_utc = '')
+                ORDER BY created_at_utc ASC, event_id ASC
+                """,
+                (clean_tp,),
+            )
+            return [self._hydrate_pending_tuition_event(r) for r in cur.fetchall()]
+
+    def ack_tuition_events(self, trainer_phone: str, event_ids: list[str]) -> int:
+        clean_tp = self._normalize_phone_db(trainer_phone)
+        if not clean_tp or not event_ids:
+            return 0
+        seen: set[str] = set()
+        clean_ids: list[str] = []
+        for raw_id in event_ids:
+            eid = str(raw_id or "").strip()[:64]
+            if eid and eid not in seen:
+                seen.add(eid)
+                clean_ids.append(eid)
+        if not clean_ids:
+            return 0
+        ph = self._ph()
+        now_utc = utc_now_iso()
+        in_clause = ", ".join([ph] * len(clean_ids))
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                UPDATE pending_tuition_events
+                SET acked_at_utc = {ph}
+                WHERE trainer_phone = {ph}
+                  AND event_id IN ({in_clause})
+                  AND (acked_at_utc IS NULL OR acked_at_utc = '')
+                """,
+                tuple([now_utc, clean_tp] + clean_ids),
+            )
+            affected = max(0, int(cur.rowcount or 0))
+            if not self.use_pg:
+                conn.commit()
+            return affected

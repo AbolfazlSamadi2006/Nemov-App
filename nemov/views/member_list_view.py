@@ -73,21 +73,36 @@ class MemberListView(QWidget):
         layout.setContentsMargins(18, 12, 18, 12)
         layout.setSpacing(15)
 
-        # Header Title & Add Button
+        # Header Title & Actions
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
         self.lbl_title = QLabel("👥 مدیریت اعضای باشگاه")
         self.lbl_title.setObjectName("h1")
 
-        btn_add = QPushButton("➕ ثبت ورزشکار جدید")
-        btn_add.clicked.connect(self.open_add_dialog)
+        self._member_sync_worker = None
+        self.btn_sync_server = QPushButton("همگام‌سازی با سرور")
+        self.btn_sync_server.setObjectName("btn_sync_server")
+        self.btn_sync_server.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sync_server.setToolTip("همگام‌سازی دوطرفه اعضای باشگاه و تنظیمات پیامک خودکار با سرور و ربات تلگرام")
+        self.btn_sync_server.clicked.connect(self.sync_with_server)
+        self._apply_sync_server_btn_style()
+
+        self.btn_add_member = QPushButton("➕ ثبت ورزشکار جدید")
+        self.btn_add_member.setObjectName("primary_button")
+        self.btn_add_member.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_member.clicked.connect(self.open_add_dialog)
 
         header.addWidget(self.lbl_title)
         header.addStretch()
-        header.addWidget(btn_add)
+        header.addWidget(self.btn_sync_server)
+        header.addWidget(self.btn_add_member)
         layout.addLayout(header)
 
         # Search & Filter Controls Bar
         controls = QHBoxLayout()
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(8)
         
         self._cached_total_members_count = None
         self._search_debounce_timer = QTimer(self)
@@ -126,13 +141,14 @@ class MemberListView(QWidget):
         self.btn_bulk_delete.clicked.connect(self.bulk_delete_members)
 
         controls.addWidget(QLabel("جستجو:"))
-        controls.addWidget(self.txt_search)
+        controls.addWidget(self.txt_search, 1)
         controls.addWidget(QLabel("وضعیت:"))
         controls.addWidget(self.combo_status)
         controls.addWidget(self.chk_select_all)
         controls.addWidget(self.btn_bulk_archive)
         controls.addWidget(self.btn_bulk_delete)
         layout.addLayout(controls)
+        self._sync_action_buttons_geometry()
 
         # Members Table
         self.table = QTableWidget()
@@ -216,15 +232,26 @@ class MemberListView(QWidget):
             self.table.setColumnWidth(5, c5)
             self.table.setColumnWidth(6, c6)
             self.table.setColumnWidth(7, col7_w)
+        elif vw >= 956:
+            # Compact tier for 1024px viewports (vw ≈ 986px): zero horizontal scroll, zero clipped headers/values/buttons
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            self.table.setColumnWidth(0, 58)
+            self.table.setColumnWidth(2, 90)
+            self.table.setColumnWidth(3, 108)
+            self.table.setColumnWidth(4, 108)
+            self.table.setColumnWidth(5, 98)
+            self.table.setColumnWidth(6, 152)
+            self.table.setColumnWidth(7, 236)
         else:
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            self.table.setColumnWidth(0, 58)
             self.table.setColumnWidth(1, min_col1_w)
-            self.table.setColumnWidth(2, col2_w)
-            self.table.setColumnWidth(3, col3_w)
-            self.table.setColumnWidth(4, col4_w)
-            self.table.setColumnWidth(5, col5_w)
-            self.table.setColumnWidth(6, col6_w)
-            self.table.setColumnWidth(7, col7_w)
+            self.table.setColumnWidth(2, 90)
+            self.table.setColumnWidth(3, 108)
+            self.table.setColumnWidth(4, 108)
+            self.table.setColumnWidth(5, 98)
+            self.table.setColumnWidth(6, 152)
+            self.table.setColumnWidth(7, 236)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -552,7 +579,7 @@ class MemberListView(QWidget):
                     font-weight: bold;
                     border: 1px solid {bg};
                     border-radius: 6px;
-                    padding: 6px 14px;
+                    padding: 4px 10px;
                 }}
                 QPushButton:hover {{
                     background-color: {hover_bg};
@@ -797,7 +824,7 @@ class MemberListView(QWidget):
                 font-weight: bold;
                 border: 1px solid #DC2626;
                 border-radius: 6px;
-                padding: 6px 14px;
+                padding: 4px 10px;
             }}
             QPushButton:hover {{
                 background-color: #B91C1C;
@@ -810,6 +837,135 @@ class MemberListView(QWidget):
             }}
         """)
 
+    def _sync_action_buttons_geometry(self) -> None:
+        """Aligns the 2x2 action buttons (top pair & bottom bulk pair) to identical width and 34px height."""
+        buttons = [
+            getattr(self, "btn_sync_server", None),
+            getattr(self, "btn_add_member", None),
+            getattr(self, "btn_bulk_archive", None),
+            getattr(self, "btn_bulk_delete", None),
+        ]
+        buttons = [b for b in buttons if b is not None]
+        if not buttons:
+            return
+        candidates = [
+            "همگام‌سازی با سرور",
+            "در حال همگام‌سازی...",
+            "➕ ثبت ورزشکار جدید",
+            "📦 آرشیو انتخاب‌شده‌ها (۹۹)",
+            "♻️ خروج از آرشیو (۹۹)",
+            "🗑️ حذف انتخاب‌شده‌ها (۹۹)",
+        ]
+        max_text_w = 0
+        for b in buttons:
+            fm = b.fontMetrics()
+            for txt in candidates:
+                max_text_w = max(max_text_w, fm.horizontalAdvance(txt))
+        btn_w = max(172, max_text_w + 26)
+        for b in buttons:
+            b.setFixedSize(btn_w, 34)
+
+    def _apply_sync_server_btn_style(self, palette=None) -> None:
+        if not hasattr(self, "btn_sync_server") or self.btn_sync_server is None:
+            return
+        if palette is None:
+            try:
+                from nemov.utils.theme_manager import ThemeManager
+                palette = ThemeManager.get_current_palette()
+            except Exception:
+                palette = None
+        is_dark = bool(getattr(palette, "is_dark", True)) if palette is not None else True
+        if is_dark:
+            bg, fg, bd, hov_bg = "#1E293B", "#38BDF8", "#334155", "#334155"
+            dis_bg, dis_fg = "#4B5563", "#9CA3AF"
+        else:
+            bg, fg, bd, hov_bg = "#EFF6FF", "#0369A1", "#BAE6FD", "#DBEAFE"
+            dis_bg, dis_fg = "#CBD5E1", "#64748B"
+        self.btn_sync_server.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {bg};
+                color: {fg};
+                font-weight: bold;
+                border: 1px solid {bd};
+                border-radius: 6px;
+                padding: 4px 10px;
+            }}
+            QPushButton:hover {{
+                background-color: {hov_bg};
+                border-color: {bd};
+            }}
+            QPushButton:disabled {{
+                background-color: {dis_bg};
+                border-color: {dis_bg};
+                color: {dis_fg};
+            }}
+        """)
+
+    def sync_with_server(self) -> None:
+        """Runs non-blocking bidirectional member & auto-SMS settings sync with cloud server."""
+        worker = getattr(self, "_member_sync_worker", None)
+        if worker is not None and worker.isRunning():
+            return
+        self.btn_sync_server.setEnabled(False)
+        self.btn_sync_server.setText("در حال همگام‌سازی...")
+        try:
+            from nemov.services.member_cloud_sync_service import MemberCloudSyncWorker
+            self._member_sync_worker = MemberCloudSyncWorker(mode="all", parent=self)
+            self._member_sync_worker.finished_signal.connect(self._on_member_sync_finished)
+            self._member_sync_worker.start()
+        except Exception as e:
+            self.btn_sync_server.setEnabled(True)
+            self.btn_sync_server.setText("همگام‌سازی با سرور")
+            QMessageBox.information(self, "همگام‌سازی با سرور", f"همگام‌سازی در حال حاضر انجام نشد:\n{e}")
+
+    def _on_member_sync_finished(self, res: dict) -> None:
+        try:
+            self.btn_sync_server.setEnabled(True)
+            self.btn_sync_server.setText("همگام‌سازی با سرور")
+            self.load_members()
+            self._refresh_related_views()
+        except RuntimeError:
+            return
+
+        if not isinstance(res, dict):
+            QMessageBox.information(self, "همگام‌سازی با سرور", "همگام‌سازی در حال حاضر انجام نشد.")
+            return
+
+        if res.get("success"):
+            pulled_new = int(res.get("pulled_new") or 0)
+            pulled_updated = int(res.get("pulled_updated") or 0)
+            pulled_deleted = int(res.get("pulled_deleted") or 0)
+            if pulled_new > 0:
+                fa_new = str(pulled_new).translate(_FA_DIGITS_TRANS)
+                parts = [f"{fa_new} ورزشکار جدید از ربات تلگرام به لیست اضافه شد."]
+                if pulled_updated > 0:
+                    fa_upd = str(pulled_updated).translate(_FA_DIGITS_TRANS)
+                    parts.append(f"{fa_upd} پرونده به‌روزرسانی شد.")
+                if pulled_deleted > 0:
+                    fa_del = str(pulled_deleted).translate(_FA_DIGITS_TRANS)
+                    parts.append(f"{fa_del} پرونده حذف‌شده همگام‌سازی شد.")
+                msg = "همگام‌سازی با موفقیت انجام شد.\n" + "\n".join(parts)
+            elif pulled_updated > 0 or pulled_deleted > 0:
+                fa_upd = str(pulled_updated).translate(_FA_DIGITS_TRANS)
+                fa_del = str(pulled_deleted).translate(_FA_DIGITS_TRANS)
+                msg = (
+                    "همگام‌سازی با موفقیت انجام شد.\n"
+                    f"به‌روزرسانی‌شده: {fa_upd} مورد\n"
+                    f"حذف‌شده: {fa_del} مورد"
+                )
+            else:
+                msg = "همگام‌سازی با موفقیت انجام شد.\nاطلاعات اعضای باشگاه و تنظیمات پیامک خودکار با سرور به‌روز است."
+            QMessageBox.information(self, "همگام‌سازی با سرور", msg)
+        elif res.get("offline"):
+            QMessageBox.information(
+                self,
+                "حالت آفلاین",
+                "اتصال به سرور برقرار نشد.\nلطفاً اتصال اینترنت خود را بررسی کنید و دوباره تلاش نمایید.",
+            )
+        else:
+            detail = str(res.get("detail") or "همگام‌سازی در حال حاضر انجام نشد.").strip()
+            QMessageBox.information(self, "همگام‌سازی با سرور", detail)
+
     def _apply_theme_style(self) -> None:
         try:
             from nemov.utils.theme_manager import ThemeManager
@@ -817,8 +973,10 @@ class MemberListView(QWidget):
         except Exception:
             return
         self._apply_member_cells_theme(palette)
+        self._apply_sync_server_btn_style(palette)
         self._apply_bulk_archive_btn_style(getattr(self, "_bulk_archive_mode", "archive"), palette)
         self._apply_bulk_delete_btn_style(palette)
+        self._sync_action_buttons_geometry()
 
     def _on_theme_changed(self, theme_key: str):
         try:
