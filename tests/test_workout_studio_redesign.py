@@ -1010,11 +1010,12 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
             ("ساق", "calves", False),
             ("پشت", "corrective", True),
         ]
-        # Seed additional exercises so total == 1,005 (setUp seeds 10 exercises)
+        # Seed additional exercises so total >= 1,005 (syncs cleanly whether legacy or v2 catalog is loaded)
         s = db_conn.get_session()
         try:
             current_cnt = s.query(Exercise).count()
             to_add = max(0, 1005 - current_cnt)
+            expected_total = current_cnt + to_add
             bulk = []
             for i in range(to_add):
                 pm, _mk, is_corr = muscles[i % len(muscles)]
@@ -1025,12 +1026,14 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
                     equipment="دمبل" if i % 2 == 0 else "هالتر",
                     is_corrective=is_corr,
                 ))
-            s.add_all(bulk)
-            s.commit()
+            if bulk:
+                s.add_all(bulk)
+                s.commit()
             total_db_ex = s.query(Exercise).count()
         finally:
             s.close()
-        self.assertEqual(total_db_ex, 1005)
+        self.assertGreaterEqual(total_db_ex, 1005)
+        self.assertEqual(total_db_ex, expected_total)
 
         t0 = time.perf_counter()
         we = WorkoutEditorView()
@@ -1051,9 +1054,9 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         show2_ms = (time.perf_counter() - t2) * 1000.0
 
         rail = we.library_rail
-        self.assertEqual(rail.visible_exercise_count(), 1005)
+        self.assertEqual(rail.visible_exercise_count(), expected_total)
         vis = rail.get_visible_exercises()
-        self.assertEqual(len(vis), 1005)
+        self.assertEqual(len(vis), expected_total)
 
         q_times = []
         for ex in vis[:3]:
@@ -1073,8 +1076,24 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         rail.toggle_muscle_filter("corrective")
         self.app.processEvents()
 
+        if to_add >= 995:
+            search_query = "Benchmark Exercise 995"
+        else:
+            search_query = next(
+                (e.get("name_en") or e.get("name_fa"))
+                for e in vis
+                if (e.get("name_en") or e.get("name_fa"))
+                and sum(
+                    1
+                    for x in vis
+                    if (e.get("name_en") or e.get("name_fa")).lower()
+                    in f"{x.get('name_fa', '')} {x.get('name_en', '')}".lower()
+                )
+                == 1
+            )
+
         ts = time.perf_counter()
-        rail.txt_search.setText("Benchmark Exercise 995")
+        rail.txt_search.setText(search_query)
         self.app.processEvents()
         search_ms = (time.perf_counter() - ts) * 1000.0
         self.assertEqual(rail.visible_exercise_count(), 1)
@@ -1136,7 +1155,7 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         self.app.processEvents()
         we.show()
         self.app.processEvents()
-        self.assertEqual(rail.visible_exercise_count(), 1006)
+        self.assertEqual(rail.visible_exercise_count(), expected_total + 1)
         self.assertTrue(any(e["name_fa"] == "حرکت تازه کشف‌شده" for e in rail.get_visible_exercises()))
 
     def test_14_row_card_english_equipment_bidi_right_alignment(self):

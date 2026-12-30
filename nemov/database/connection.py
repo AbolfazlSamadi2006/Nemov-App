@@ -198,6 +198,8 @@ def check_and_migrate_db():
                 conn.execute(text("ALTER TABLE health_records ADD COLUMN medication_restriction_details TEXT;"))
             if "medical_conditions_json" not in hr_columns:
                 conn.execute(text("ALTER TABLE health_records ADD COLUMN medical_conditions_json TEXT;"))
+            if "members" in inspector.get_table_names():
+                conn.execute(text("DELETE FROM health_records WHERE member_id NOT IN (SELECT id FROM members);"))
             conn.commit()
 
     # Automatically seed initial tuition records from existing members if empty
@@ -245,6 +247,13 @@ def check_and_migrate_db():
                 "WHERE video_cloud_url LIKE '%storage.gymassistantapp.ir%';"
             ))
             conn.commit()
+
+    # Sync curated Nemov v2 exercise catalog (idempotent via system_settings flag)
+    try:
+        from nemov.database.exercise_catalog_sync import sync_exercise_catalog_v2
+        sync_exercise_catalog_v2(engine, SessionLocal)
+    except Exception:
+        pass
 
     # Idempotently create unified local SMS log table (used for history & duplicate detection)
     from nemov.models.database_models import SmsLog, DeletedMemberSync, Member

@@ -3,8 +3,8 @@ from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QDialog, QMessageBox, QTextEdit, QFileDialog, QCheckBox, QFrame, QScrollArea,
     QStyledItemDelegate, QStyleOptionViewItem, QToolTip, QAbstractItemView
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QRect, QModelIndex, QEvent
-from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent, QPen
+from PyQt6.QtCore import Qt, pyqtSignal, QThread, QTimer, QRect, QRectF, QModelIndex, QEvent
+from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent, QPen, QTextOption
 import config
 from nemov.services.workout_service import WorkoutService
 from nemov.views.components.media_viewer_dialog import MediaViewerDialog
@@ -13,6 +13,44 @@ import os
 from nemov.views.components.muscle_selector_widget import MuscleSelectorWidget, MUSCLE_DEFINITIONS
 from nemov.utils.theme_manager import ThemeManager
 from nemov.utils.workout_helpers import EQUIPMENT_LABEL_BY_KEY, EQUIPMENT_OPTIONS
+
+CONTRA_KEY_TO_FA = {
+    "wrist_injury": "آسیب مچ دست",
+    "elbow_injury": "آسیب آرنج",
+    "shoulder_injury": "آسیب سرشانه",
+    "knee_injury": "آسیب زانو",
+    "back_injury": "آسیب کمر",
+    "neck_injury": "آسیب گردن",
+    "ankle_injury": "آسیب مچ پا",
+    "hip_injury": "آسیب لگن",
+}
+CONTRA_FA_TO_KEY = {v: k for k, v in CONTRA_KEY_TO_FA.items()}
+CONTRA_FA_TO_KEY.update({
+    "آسیب شانه": "shoulder_injury",
+    "مچ دست": "wrist_injury",
+    "آرنج": "elbow_injury",
+    "سرشانه": "shoulder_injury",
+    "شانه": "shoulder_injury",
+    "زانو": "knee_injury",
+    "کمر": "back_injury",
+    "گردن": "neck_injury",
+    "مچ پا": "ankle_injury",
+    "لگن": "hip_injury",
+})
+
+
+def _format_contra_fa(raw_contra: str | None) -> str:
+    if not raw_contra or raw_contra.strip() in ("-", "none"):
+        return ""
+    parts = [p.strip() for p in raw_contra.replace("،", ",").split(",") if p.strip() and p.strip().lower() not in ("none", "-")]
+    return "، ".join(CONTRA_KEY_TO_FA.get(p, p) for p in parts)
+
+
+def _parse_contra_keys(display_text: str | None) -> str:
+    if not display_text or display_text.strip() in ("-", "none"):
+        return ""
+    parts = [p.strip() for p in display_text.replace("،", ",").split(",") if p.strip() and p.strip().lower() not in ("none", "-")]
+    return ", ".join(CONTRA_FA_TO_KEY.get(p, p) for p in parts)
 
 
 class OperationsDelegate(QStyledItemDelegate):
@@ -192,18 +230,22 @@ class TwoLineDescriptionDelegate(QStyledItemDelegate):
         line1 = " ".join(l1_words)
         line2 = " ".join(l2_words)
 
+        rtl_opt = QTextOption(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+        rtl_opt.setTextDirection(Qt.LayoutDirection.RightToLeft)
+        rtl_opt.setWrapMode(QTextOption.WrapMode.NoWrap)
+
         if line2:
             line2_elided = fm.elidedText(line2, Qt.TextElideMode.ElideRight, rect.width())
             total_h = line_height * 2
             start_y = rect.top() + max(0, (rect.height() - total_h) // 2)
-            r1 = QRect(rect.left(), start_y, rect.width(), line_height)
-            r2 = QRect(rect.left(), start_y + line_height, rect.width(), line_height)
-            painter.drawText(r1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, line1)
-            painter.drawText(r2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, line2_elided)
+            r1 = QRectF(rect.left(), start_y, rect.width(), line_height)
+            r2 = QRectF(rect.left(), start_y + line_height, rect.width(), line_height)
+            painter.drawText(r1, line1, rtl_opt)
+            painter.drawText(r2, line2_elided, rtl_opt)
         else:
             line1_elided = fm.elidedText(line1, Qt.TextElideMode.ElideRight, rect.width())
-            r1 = QRect(rect.left(), rect.top(), rect.width(), rect.height())
-            painter.drawText(r1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, line1_elided)
+            r1 = QRectF(rect.left(), rect.top(), rect.width(), rect.height())
+            painter.drawText(r1, line1_elided, rtl_opt)
 
         painter.restore()
 
@@ -291,7 +333,7 @@ class ExerciseFormDialog(QDialog):
         self.txt_name.setPlaceholderText("نام حرکت به فارسی")
 
         self.combo_muscle = QComboBox()
-        self.combo_muscle.addItem("انتخاب عضله هدف...", "")
+        self.combo_muscle.addItem("انتخاب عضله هدف", "")
         # 15 Detailed Muscles
         for m_key, m_info in MUSCLE_DEFINITIONS.items():
             self.combo_muscle.addItem(f"{m_info['name_fa']}", m_key)
@@ -313,7 +355,7 @@ class ExerciseFormDialog(QDialog):
             self.combo_equip.addItem(eq_label, eq_key)
 
         self.txt_contra = QLineEdit()
-        self.txt_contra.setPlaceholderText("مثلاً: knee_injury, back_injury")
+        self.txt_contra.setPlaceholderText("مثلاً: آسیب زانو، آسیب کمر")
 
         # Video URL Input
         self.txt_video_url = QLineEdit()
@@ -657,7 +699,7 @@ class ExerciseFormDialog(QDialog):
             "is_corrective": self.chk_corrective.isChecked(),
             "thumbnail_path": self.thumbnail_path,
             "video_cloud_url": getattr(self, "video_cloud_url", None),
-            "contraindications": self.txt_contra.text().strip(),
+            "contraindications": _parse_contra_keys(self.txt_contra.text().strip()),
             "description": self.txt_desc.toPlainText().strip()
         }
 
@@ -679,7 +721,7 @@ class ExerciseFormDialog(QDialog):
         idx_e = self.combo_equip.findData(ex.equipment)
         if idx_e >= 0: self.combo_equip.setCurrentIndex(idx_e)
 
-        self.txt_contra.setText(ex.contraindications or "")
+        self.txt_contra.setText(_format_contra_fa(ex.contraindications))
         raw_video_url = ex.video_url or ""
         if "workers.dev" in raw_video_url:
             import re
@@ -1080,7 +1122,7 @@ class WorkoutLibraryView(QWidget):
         )
         self.lbl_anat_desc.setWordWrap(True)
 
-        self.lbl_filter_stats = QLabel("در حال بارگذاری...")
+        self.lbl_filter_stats = QLabel("در حال بارگذاری")
 
         self.btn_show_all = QPushButton("نمایش همه عضلات")
         self.btn_show_all.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1380,23 +1422,7 @@ class WorkoutLibraryView(QWidget):
             it_equip.setToolTip(eq_txt)
 
             raw_contra = ex.contraindications or "-"
-            contra_map = {
-                "wrist_injury": "آسیب مچ دست",
-                "elbow_injury": "آسیب آرنج",
-                "shoulder_injury": "آسیب سرشانه",
-                "knee_injury": "آسیب زانو",
-                "back_injury": "آسیب کمر",
-                "neck_injury": "آسیب گردن",
-                "ankle_injury": "آسیب مچ پا",
-                "hip_injury": "آسیب لگن",
-                "none": "-",
-                "-": "-"
-            }
-            if raw_contra and raw_contra != "-":
-                parts = [p.strip() for p in raw_contra.replace("،", ",").split(",") if p.strip()]
-                contra_txt = "، ".join(contra_map.get(p, p) for p in parts)
-            else:
-                contra_txt = "-"
+            contra_txt = _format_contra_fa(raw_contra) or "-"
 
             it_contra = self.table.item(row, 5)
             if not it_contra:
@@ -1715,11 +1741,11 @@ class WorkoutLibraryView(QWidget):
 
         fa_global = self._to_persian_num(total_global)
         self.btn_cloud_sync.setEnabled(False)
-        self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی... ({fa_global} جدید)")
+        self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی ({fa_global} جدید)")
 
         if self._active_sync_is_selective and hasattr(self, "btn_bulk_sync"):
             self.btn_bulk_sync.setEnabled(False)
-            self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(batch_total)})...")
+            self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(batch_total)})")
             self.btn_bulk_sync.show()
 
         self.cloud_sync_progress.emit(batch_total, batch_total)
@@ -1737,14 +1763,14 @@ class WorkoutLibraryView(QWidget):
 
         if remaining_global > 0:
             fa_glob = self._to_persian_num(remaining_global)
-            self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی... ({fa_glob} باقی‌مانده)")
+            self.btn_cloud_sync.setText(f"☁️ در حال همگام‌سازی ({fa_glob} باقی‌مانده)")
         else:
             self.btn_cloud_sync.setText("☁️ تمام رسانه‌ها همگام شدند")
         self._update_pending_filter_label(remaining_global)
 
         if self._active_sync_is_selective and hasattr(self, "btn_bulk_sync"):
             if remaining_batch > 0:
-                self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(remaining_batch)})...")
+                self.btn_bulk_sync.setText(f"☁️ در حال همگام‌سازی ({self._to_persian_num(remaining_batch)})")
             else:
                 self.btn_bulk_sync.setText("✅ همگام‌سازی انتخابی تکمیل شد")
 

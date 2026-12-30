@@ -49,6 +49,7 @@ from PyQt6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QTextOption,
     QWheelEvent,
 )
 from PyQt6.QtWidgets import (
@@ -2227,6 +2228,10 @@ class _ExerciseCardDelegate(QStyledItemDelegate):
         self._fm_meta = QFontMetrics(self._font_meta)
         self._fm_badge = QFontMetrics(self._font_badge)
 
+        self._rtl_text_opt = QTextOption(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+        self._rtl_text_opt.setTextDirection(Qt.LayoutDirection.RightToLeft)
+        self._rtl_text_opt.setWrapMode(QTextOption.WrapMode.NoWrap)
+
     def sizeHint(self, _option, _index: QModelIndex) -> QSize:
         return QSize(0, self.ROW_HEIGHT)
 
@@ -2331,7 +2336,7 @@ class _ExerciseCardDelegate(QStyledItemDelegate):
         painter.setPen(_qcolor(str(tok["text"])))
         name_elided = self._fm_name.elidedText(name_fa, Qt.TextElideMode.ElideRight, int(text_w))
         line1_r = QRectF(text_left, cr.top() + 8.0, text_w, 18.0)
-        painter.drawText(line1_r, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter), name_elided)
+        painter.drawText(line1_r, name_elided, self._rtl_text_opt)
 
         # Line 2: "{muscle_label} • {equipment}" flush right + emerald "اصلاحی" pill beside it
         m_lbl = _muscle_label_from_key(ex_data.get("muscle_key") or "chest")
@@ -2359,7 +2364,7 @@ class _ExerciseCardDelegate(QStyledItemDelegate):
         meta_elided = self._fm_meta.elidedText(meta, Qt.TextElideMode.ElideRight, int(avail_meta_w))
         meta_drawn_w = min(avail_meta_w, float(self._fm_meta.horizontalAdvance(meta_elided)))
         meta_r = QRectF(text_right - meta_drawn_w, line2_y, meta_drawn_w + 1.0, line2_h)
-        painter.drawText(meta_r, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter), meta_elided)
+        painter.drawText(meta_r, meta_elided, self._rtl_text_opt)
 
         if is_corr:
             bx = text_right - meta_drawn_w - badge_gap - badge_w

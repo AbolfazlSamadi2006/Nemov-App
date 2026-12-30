@@ -301,6 +301,7 @@ class MemberService:
                         synced=False,
                     ))
 
+                session.query(HealthRecord).filter(HealthRecord.member_id == member.id).delete(synchronize_session=False)
                 session.delete(member)
                 session.flush()
 
@@ -334,9 +335,12 @@ class MemberService:
             session.close()
 
     @staticmethod
-    def get_health_record(member_id: int) -> HealthRecord:
+    def get_health_record(member_id: int) -> HealthRecord | None:
         session = get_session()
         try:
+            member_exists = session.query(Member.id).filter(Member.id == member_id).first()
+            if not member_exists:
+                return None
             rec = session.query(HealthRecord).filter(HealthRecord.member_id == member_id).first()
             if not rec:
                 rec = HealthRecord(member_id=member_id)
@@ -350,6 +354,9 @@ class MemberService:
     def update_health_record(member_id: int, data: dict):
         session = get_session()
         try:
+            member_exists = session.query(Member.id).filter(Member.id == member_id).first()
+            if not member_exists:
+                raise ValueError(f"عضو با شناسه {member_id} یافت نشد.")
             rec = session.query(HealthRecord).filter(HealthRecord.member_id == member_id).first()
             if not rec:
                 rec = HealthRecord(member_id=member_id)
