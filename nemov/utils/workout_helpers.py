@@ -41,8 +41,20 @@ GOAL_OPTIONS: tuple[tuple[str, str], ...] = (
     ("general_fitness", "آمادگی عمومی"),
 )
 
-# Exact 9 items in 3×3 grid order (NO "all" button).
-# Every filename matches resources/images/anatomy/ on disk.
+EQUIPMENT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("barbell", "هالتر"),
+    ("dumbbell", "دمبل"),
+    ("machine", "دستگاه"),
+    ("cable", "سیم‌کش"),
+    ("bodyweight", "وزن بدن"),
+    ("plate", "صفحه وزنه"),
+    ("band", "کش مقاومتی"),
+    ("kettlebell", "کتل‌بل"),
+)
+EQUIPMENT_LABEL_BY_KEY: dict[str, str] = dict(EQUIPMENT_OPTIONS)
+
+# Exact 12 items in 4×3 grid order (NO "all" button).
+# Body-muscle filenames match resources/images/anatomy/ on disk.
 MUSCLE_FILTERS: tuple[dict[str, Any], ...] = (
     {
         "key": "chest",
@@ -88,7 +100,7 @@ MUSCLE_FILTERS: tuple[dict[str, Any], ...] = (
         "thumb_base": "front_grey_body.webp",
         "thumb_overlay": "front_deltoid_lateral.webp",
         "color": "#F97316",
-        "legacy_muscles": ("shoulders", "shoulder", "neck", "شانه", "سرشانه", "دلتوئید", "گردن"),
+        "legacy_muscles": ("shoulders", "shoulder", "شانه", "سرشانه", "دلتوئید"),
     },
     {
         "key": "biceps",
@@ -171,6 +183,36 @@ MUSCLE_FILTERS: tuple[dict[str, Any], ...] = (
         "thumb_overlay": "back_gastrocnemius.webp",
         "color": "#14B8A6",
         "legacy_muscles": ("calves", "calf", "ساق", "ساق پا"),
+    },
+    {
+        "key": "neck",
+        "label": "گردن",
+        "view": "front",
+        "layers": ("front_neck.webp",),
+        "thumb_base": "front_grey_body.webp",
+        "thumb_overlay": "front_neck.webp",
+        "color": "#EC4899",
+        "legacy_muscles": ("neck", "گردن", "عضلات گردن"),
+    },
+    {
+        "key": "cardio",
+        "label": "هوازی",
+        "view": "none",
+        "layers": (),
+        "thumb_base": "",
+        "thumb_overlay": "",
+        "color": "#F43F5E",
+        "legacy_muscles": ("cardio", "هوازی", "کاردیو", "قلبی عروقی"),
+    },
+    {
+        "key": "stretch",
+        "label": "کششی",
+        "view": "none",
+        "layers": (),
+        "thumb_base": "",
+        "thumb_overlay": "",
+        "color": "#38BDF8",
+        "legacy_muscles": ("stretch", "stretching", "mobility", "کششی", "کشش", "موبیلیتی", "انعطاف"),
     },
     {
         "key": "corrective",
@@ -379,14 +421,18 @@ def map_exercise_to_muscle_key(primary_muscle: str | None, is_corrective: bool =
     # Substring fallback ordered from most specific to broadest
     keyword_rules: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("corrective", ("اصلاحی", "corrective")),
+        ("cardio", ("هوازی", "کاردیو", "قلبی عروقی", "cardio")),
+        ("stretch", ("کششی", "موبیلیتی", "انعطاف", "stretch", "mobility")),
+        ("neck", ("گردن", "neck")),
         ("triceps", ("پشت بازو", "پشتبازو", "tricep", "سه سر")),
         ("biceps", ("جلو بازو", "جلوبازو", "bicep", "ساعد", "forearm", "arm", "بازو")),
         ("calves", ("ساق", "calv", "calf")),
         ("legs", ("پا", "چهارسر", "همسترینگ", "باسن", "سرینی", "ران", "leg", "glute", "quad", "hamstring")),
         ("core", ("شکم", "میان تنه", "مرکز بدن", "پهلو", "abs", "core", "oblique")),
-        ("shoulder", ("سرشانه", "شانه", "دلتوئید", "گردن", "shoulder", "delt", "neck")),
+        ("shoulder", ("سرشانه", "شانه", "دلتوئید", "shoulder", "delt")),
         ("back", ("پشت", "زیربغل", "زیر بغل", "کمر", "فیله", "کول", "back", "lat", "trap")),
         ("chest", ("سینه", "chest", "pec")),
+        ("stretch", ("کشش",)),
     )
     for key, tokens in keyword_rules:
         for tok in tokens:

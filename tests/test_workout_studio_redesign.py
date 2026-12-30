@@ -539,7 +539,7 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
             self.assertEqual(cmb.currentIndex(), before, f"Wheel changed index on {cmb.objectName() or type(cmb).__name__}")
 
     # ------------------------------------------------------------------
-    # 5. 3x3 Muscle Filter Grid, bLumbar bg strip, Emerald recolor, Custom Ex
+    # 5. 4x3 Muscle Filter Grid, bLumbar bg strip, Emerald recolor, Custom Ex
     # ------------------------------------------------------------------
     def test_05_muscle_grid_bg_strip_emerald_recolor_and_custom_exercise(self):
         from nemov.utils.workout_helpers import MUSCLE_FILTERS
@@ -552,8 +552,8 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
         we = self._make_editor()
         rail = we.library_rail
 
-        # Exact 9 buttons, NO 'all' button
-        self.assertEqual(len(rail.filter_buttons), 9)
+        # Exact 12 buttons (4x3 grid), NO 'all' button
+        self.assertEqual(len(rail.filter_buttons), 12)
         self.assertNotIn("all", rail.filter_buttons)
         self.assertEqual(list(rail.filter_buttons.keys()), [m["key"] for m in MUSCLE_FILTERS])
 
@@ -574,7 +574,7 @@ class TestWorkoutStudioRedesign(unittest.TestCase):
             self.assertEqual(stripped.getpixel((stripped.width - 1, 0))[3], 0)
             self.assertEqual(stripped.getpixel((0, stripped.height - 1))[3], 0)
             self.assertEqual(stripped.getpixel((stripped.width - 1, stripped.height - 1))[3], 0)
-        # All 9 thumbnails non-null
+        # All 12 thumbnails non-null
         for mf in MUSCLE_FILTERS:
             pm = load_muscle_thumb_pixmap(mf["key"], size=18, circular=True)
             self.assertFalse(pm.isNull(), f"Null thumbnail for {mf['key']}")

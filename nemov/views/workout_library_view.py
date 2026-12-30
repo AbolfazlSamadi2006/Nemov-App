@@ -12,6 +12,7 @@ from nemov.views.components.undo_delete_banner import UndoDeleteBanner
 import os
 from nemov.views.components.muscle_selector_widget import MuscleSelectorWidget, MUSCLE_DEFINITIONS
 from nemov.utils.theme_manager import ThemeManager
+from nemov.utils.workout_helpers import EQUIPMENT_LABEL_BY_KEY, EQUIPMENT_OPTIONS
 
 
 class OperationsDelegate(QStyledItemDelegate):
@@ -302,15 +303,14 @@ class ExerciseFormDialog(QDialog):
         self.combo_muscle.addItem("سرشانه (کلی)", "shoulders")
         self.combo_muscle.addItem("بازو (کلی)", "arms")
         self.combo_muscle.addItem("شکم و مرکز بدن (کلی)", "abs")
+        self.combo_muscle.addItem("هوازی", "cardio")
+        self.combo_muscle.addItem("کششی و موبیلیتی", "stretch")
 
         self.combo_muscle.currentIndexChanged.connect(self._on_combo_muscle_changed)
 
         self.combo_equip = QComboBox()
-        self.combo_equip.addItem("هالتر", "barbell")
-        self.combo_equip.addItem("دمبل", "dumbbell")
-        self.combo_equip.addItem("دستگاه", "machine")
-        self.combo_equip.addItem("سیم‌کش", "cable")
-        self.combo_equip.addItem("وزن بدن", "bodyweight")
+        for eq_key, eq_label in EQUIPMENT_OPTIONS:
+            self.combo_equip.addItem(eq_label, eq_key)
 
         self.txt_contra = QLineEdit()
         self.txt_contra.setPlaceholderText("مثلاً: knee_injury, back_injury")
@@ -425,7 +425,7 @@ class ExerciseFormDialog(QDialog):
 
     def _on_combo_muscle_changed(self, idx: int):
         m_key = self.combo_muscle.currentData()
-        if m_key:
+        if m_key and m_key not in ("cardio", "stretch"):
             self.muscle_selector.set_selected_muscle(m_key)
         else:
             self.muscle_selector.clear_selection()
@@ -1032,6 +1032,8 @@ class WorkoutLibraryView(QWidget):
         self.combo_muscle.addItem("سرشانه (کلی)", "shoulders")
         self.combo_muscle.addItem("بازو (کلی)", "arms")
         self.combo_muscle.addItem("شکم و مرکز بدن (کلی)", "abs")
+        self.combo_muscle.addItem("هوازی", "cardio")
+        self.combo_muscle.addItem("کششی و موبیلیتی", "stretch")
         self.combo_muscle.currentIndexChanged.connect(self._on_filter_muscle_combo_changed)
 
         self.combo_sort_filter = QComboBox()
@@ -1178,7 +1180,7 @@ class WorkoutLibraryView(QWidget):
     def _on_filter_muscle_combo_changed(self):
         m_key = self.combo_muscle.currentData()
         if hasattr(self, "anat_selector"):
-            if m_key and m_key not in ["all", "corrective", ""]:
+            if m_key and m_key not in ["all", "corrective", "cardio", "stretch", ""]:
                 self.anat_selector.blockSignals(True)
                 self.anat_selector.set_selected_muscle(m_key)
                 self.anat_selector.blockSignals(False)
@@ -1295,12 +1297,10 @@ class WorkoutLibraryView(QWidget):
         muscle_map = {
             "chest": "سینه", "legs": "پا و سرینی", "back": "پشت و زیربغل",
             "shoulders": "سرشانه", "arms": "بازو", "abs": "شکم",
+            "cardio": "هوازی", "stretch": "کششی و موبیلیتی",
             **{k: v["name_fa"] for k, v in MUSCLE_DEFINITIONS.items()}
         }
-        equip_map = {
-            "barbell": "هالتر", "dumbbell": "دمبل", "machine": "دستگاه",
-            "cable": "سیم‌کش", "bodyweight": "وزن بدن"
-        }
+        equip_map = EQUIPMENT_LABEL_BY_KEY
 
         self.chk_select_all.blockSignals(True)
         self.chk_select_all.setChecked(False)

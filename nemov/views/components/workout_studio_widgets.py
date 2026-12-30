@@ -75,6 +75,8 @@ from PyQt6.QtWidgets import (
 
 from nemov.utils.theme_manager import ThemeManager
 from nemov.utils.workout_helpers import (
+    EQUIPMENT_LABEL_BY_KEY,
+    MUSCLE_FILTER_BY_KEY,
     MUSCLE_FILTERS,
     SET_TYPES,
     calc_day_metrics,
@@ -833,10 +835,60 @@ def _load_anatomy_layer(filename: str, tone: str = "normal", clip_side: str = "b
         return QPixmap()
 
 
+def _draw_cardio_badge(p: QPainter, s: float) -> None:
+    """Crisp @2x circular dark-rose badge with antialiased ECG heartbeat pulse."""
+    rect = QRectF(0.75, 0.75, s - 1.5, s - 1.5)
+    p.setBrush(QColor("#2A1219"))
+    p.setPen(QPen(QColor("#F43F5E"), 1.15))
+    p.drawEllipse(rect)
+
+    ecg = QPainterPath()
+    ecg.moveTo(s * 0.17, s * 0.54)
+    ecg.lineTo(s * 0.32, s * 0.54)
+    ecg.lineTo(s * 0.40, s * 0.31)
+    ecg.lineTo(s * 0.50, s * 0.72)
+    ecg.lineTo(s * 0.59, s * 0.42)
+    ecg.lineTo(s * 0.67, s * 0.54)
+    ecg.lineTo(s * 0.83, s * 0.54)
+    pen = QPen(QColor("#FB7185"), 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(pen)
+    p.drawPath(ecg)
+
+
+def _draw_stretch_badge(p: QPainter, s: float) -> None:
+    """Crisp @2x circular dark-sky badge with antialiased dynamic flexibility arc-reach glyph."""
+    rect = QRectF(0.75, 0.75, s - 1.5, s - 1.5)
+    p.setBrush(QColor("#0F2230"))
+    p.setPen(QPen(QColor("#38BDF8"), 1.15))
+    p.drawEllipse(rect)
+
+    arc = QPainterPath()
+    arc.moveTo(s * 0.24, s * 0.70)
+    arc.quadTo(s * 0.30, s * 0.30, s * 0.72, s * 0.30)
+    pen = QPen(QColor("#7DD3FC"), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(pen)
+    p.drawPath(arc)
+
+    # Diagonal arrow head pointing up-right to convey reach / mobility
+    head = QPainterPath()
+    head.moveTo(s * 0.59, s * 0.21)
+    head.lineTo(s * 0.74, s * 0.30)
+    head.lineTo(s * 0.62, s * 0.42)
+    p.drawPath(head)
+
+    # Subtle secondary opposing stretch curve dot (anchor point)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#38BDF8"))
+    p.drawEllipse(QPointF(s * 0.64, s * 0.66), s * 0.085, s * 0.085)
+
+
 def load_muscle_thumb_pixmap(muscle_key: str, size: int = 20, circular: bool = True) -> QPixmap:
     """
     Loads a crisp @2x DPR circular muscle thumbnail pixmap from resources/images/anatomy/.
-    For the 8 muscles, composites grey base + colored overlay zoomed to the muscle bbox.
+    For body muscles (including 'neck'), composites grey base + colored overlay zoomed to the muscle bbox.
+    For 'cardio' and 'stretch', renders crisp vector @2x DPR badge icons.
     For 'corrective' (bLumbar-Thoracic.png), strips the white background in memory first.
     """
     cache_key = (muscle_key, int(size), bool(circular))
@@ -848,8 +900,22 @@ def load_muscle_thumb_pixmap(muscle_key: str, size: int = 20, circular: bool = T
     if not entry:
         return QPixmap()
 
-    anat_dir = _resolve_anatomy_dir()
     px_sz = int(size) * 2
+    if muscle_key in ("cardio", "stretch"):
+        badge = QPixmap(px_sz, px_sz)
+        badge.setDevicePixelRatio(2.0)
+        badge.fill(Qt.GlobalColor.transparent)
+        p = QPainter(badge)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if muscle_key == "cardio":
+            _draw_cardio_badge(p, float(size))
+        else:
+            _draw_stretch_badge(p, float(size))
+        p.end()
+        _THUMB_CACHE[cache_key] = badge
+        return badge
+
+    anat_dir = _resolve_anatomy_dir()
     out_canvas = Image.new("RGBA", (px_sz, px_sz), (0, 0, 0, 0))
 
     try:
@@ -1707,18 +1773,28 @@ class _MannequinFlipCanvas(QWidget):
             slot["normal"] += int(d.get("normal", 0))
             slot["corrective"] += int(d.get("corrective", 0))
 
-        # Calculate max sets for smooth visual opacity scaling
+        # Calculate max sets across mannequin-rendered muscles only (exclude non-body cardio/stretch)
         max_sets = 1
-        for d in resolved_stats.values():
-            tot = d["normal"] + d["corrective"]
-            if tot > max_sets:
-                max_sets = tot
+        for entry in MUSCLE_FILTERS:
+            if entry["key"] == "corrective":
+                continue
+            if entry.get("view") not in ("front", "back") or not (entry.get("layers") or ()):
+                continue
+            d = resolved_stats.get(entry["key"])
+            if d:
+                tot = d["normal"] + d["corrective"]
+                if tot > max_sets:
+                    max_sets = tot
 
         active_here = 0
         active_other = 0
         for entry in MUSCLE_FILTERS:
             m_key = entry["key"]
             if m_key == "corrective":
+                continue
+            entry_view = entry.get("view")
+            entry_layers = entry.get("layers") or ()
+            if entry_view not in ("front", "back") or not entry_layers:
                 continue
             st = resolved_stats.get(m_key)
             if not st:
@@ -1978,7 +2054,10 @@ class WorkoutAnatomyMiniWidget(QFrame):
             lbl.setFixedWidth(56)
             lbl.setStyleSheet(f"color: {tok['text_soft']}; font-size: 10px; font-weight: bold; background: transparent; border: none;")
 
-            track = _VolumeBarWidget(n_s, c_s, max_tot, row_w)
+            bar_color = None
+            if m_key in ("neck", "cardio", "stretch") and m_key in MUSCLE_FILTER_BY_KEY:
+                bar_color = str(MUSCLE_FILTER_BY_KEY[m_key].get("color") or "") or None
+            track = _VolumeBarWidget(n_s, c_s, max_tot, row_w, bar_color=bar_color)
             track.setFixedHeight(7)
 
             num = QLabel(f"{to_fa_digits(tot)} ست", row_w)
@@ -1993,13 +2072,14 @@ class WorkoutAnatomyMiniWidget(QFrame):
 
 
 class _VolumeBarWidget(QWidget):
-    """Crisp rounded volume bar: red (normal), emerald (corrective), or split gradient (mixed)."""
+    """Crisp rounded volume bar: red (normal), emerald (corrective), category accent, or split gradient (mixed)."""
 
-    def __init__(self, normal_sets: int, corrective_sets: int, max_sets: int, parent=None):
+    def __init__(self, normal_sets: int, corrective_sets: int, max_sets: int, parent=None, bar_color: Optional[str] = None):
         super().__init__(parent)
         self._n = max(0, int(normal_sets))
         self._c = max(0, int(corrective_sets))
         self._max = max(1, int(max_sets))
+        self._bar_color = bar_color
 
     def paintEvent(self, _event):
         tok = get_studio_tokens()
@@ -2018,18 +2098,19 @@ class _VolumeBarWidget(QWidget):
         fill_w = max(h, w * (tot / self._max))
         # RTL: fill from right edge inward
         x0 = w - fill_w
+        normal_col = QColor(self._bar_color) if self._bar_color else QColor("#EF4444")
         if self._c > 0 and self._n == 0:
             p.setBrush(QColor(str(tok["emerald"])))
             p.drawRoundedRect(QRectF(x0, 0.0, fill_w, h), r, r)
         elif self._n > 0 and self._c == 0:
-            p.setBrush(QColor("#EF4444"))
+            p.setBrush(normal_col)
             p.drawRoundedRect(QRectF(x0, 0.0, fill_w, h), r, r)
         else:
             from PyQt6.QtGui import QLinearGradient
             grad = QLinearGradient(QPointF(w, 0.0), QPointF(x0, 0.0))
             split = max(0.15, min(0.85, self._n / tot))
-            grad.setColorAt(0.0, QColor("#EF4444"))
-            grad.setColorAt(max(0.0, split - 0.05), QColor("#EF4444"))
+            grad.setColorAt(0.0, normal_col)
+            grad.setColorAt(max(0.0, split - 0.05), normal_col)
             grad.setColorAt(min(1.0, split + 0.05), QColor(str(tok["emerald"])))
             grad.setColorAt(1.0, QColor(str(tok["emerald"])))
             p.setBrush(grad)
@@ -2038,7 +2119,7 @@ class _VolumeBarWidget(QWidget):
 
 
 # =========================================================================
-# 5. QuickExerciseLibraryRail (Search + 3x3 Filter + Ordered Queue + Batch Bar)
+# 5. QuickExerciseLibraryRail (Search + 4x3 Filter + Ordered Queue + Batch Bar)
 # =========================================================================
 
 class _ExerciseLibraryModel(QAbstractListModel):
@@ -2255,12 +2336,13 @@ class _ExerciseCardDelegate(QStyledItemDelegate):
         # Line 2: "{muscle_label} • {equipment}" flush right + emerald "اصلاحی" pill beside it
         m_lbl = _muscle_label_from_key(ex_data.get("muscle_key") or "chest")
         equip = str(ex_data.get("equipment") or "").strip()
+        equip_lbl = EQUIPMENT_LABEL_BY_KEY.get(equip.lower(), equip) if equip else ""
         equip_tok = (
-            f"\u2066{equip}\u2069"
-            if equip and any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in equip)
-            else equip
+            f"\u2066{equip_lbl}\u2069"
+            if equip_lbl and any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in equip_lbl)
+            else equip_lbl
         )
-        meta = f"\u2067{m_lbl} • {equip_tok}\u2069" if equip and equip != "سایر" else m_lbl
+        meta = f"\u2067{m_lbl} • {equip_tok}\u2069" if equip_lbl and equip_lbl != "سایر" else m_lbl
         is_corr = bool(ex_data.get("is_corrective"))
         line2_y = cr.top() + 28.0
         line2_h = 16.0
@@ -2613,7 +2695,7 @@ class _RailModeSwitcher(QFrame):
 class QuickExerciseLibraryRail(QWidget):
     """
     Collapsible right side rail (~296px) using Model 1 animated dual-tab switcher:
-    - Tab 'lib': full-height Quick Exercise Library (search + 3x3 muscle grid + ordered queue + batch bar + custom add).
+    - Tab 'lib': full-height Quick Exercise Library (search + 4x3 muscle grid + ordered queue + batch bar + custom add).
     - Tab 'anat': full-height WorkoutAnatomyMiniWidget (180° animated flip Front/Back + red/emerald overlays + volume bars).
     """
 
@@ -2679,7 +2761,7 @@ class QuickExerciseLibraryRail(QWidget):
         self.txt_search.textChanged.connect(self._on_search_text_changed)
         ll.addWidget(self.txt_search)
 
-        # Exact 3x3 muscle filter grid (NO 'همه' button!)
+        # Exact 4x3 muscle filter grid (NO 'همه' button!)
         self._grid_wrap = QWidget(self.lib_card)
         self._grid_wrap.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         grid = QGridLayout(self._grid_wrap)
@@ -2689,7 +2771,7 @@ class QuickExerciseLibraryRail(QWidget):
             m_key = entry["key"]
             btn = QPushButton(entry["label"], self._grid_wrap)
             btn.setObjectName(f"mf_btn_{m_key}")
-            btn.setFixedHeight(30)
+            btn.setFixedHeight(28)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             pm = load_muscle_thumb_pixmap(m_key, size=18, circular=True)
             if not pm.isNull():

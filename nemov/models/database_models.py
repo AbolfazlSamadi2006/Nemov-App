@@ -227,7 +227,7 @@ class Exercise(Base):
     name_en = Column(String(100), nullable=True)
     primary_muscle = Column(String(50), nullable=False, index=True)  # 'chest', 'back', 'legs', 'shoulders', 'arms', 'abs'
     secondary_muscles = Column(String(100), nullable=True)
-    equipment = Column(String(50), nullable=True)  # 'barbell', 'dumbbell', 'machine', 'bodyweight', 'cable'
+    equipment = Column(String(50), nullable=True)  # 'barbell', 'dumbbell', 'machine', 'bodyweight', 'cable', 'plate', 'band', 'kettlebell'
     media_path = Column(String(255), nullable=True)
     media_type = Column(String(20), default="image")  # 'image', 'video', 'url'
     video_url = Column(String(500), nullable=True)  # URL to online video tutorial

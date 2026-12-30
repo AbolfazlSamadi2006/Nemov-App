@@ -58,7 +58,6 @@ class WorkoutService:
                             "shoulders": ["سرشانه", "نشر", "دلتا"],
                             "chest": ["سینه", "پرس سینه", "بالا سینه", "زیر سینه", "قفسه سینه", "شنا"],
                             "abs": ["شکم", "کرانچ", "پلانک", "شکم خلبانی"],
-                            "neck": ["گردن"]
                         }
                         kws = name_keywords.get(muscle_group, [])
                         from sqlalchemy import or_
