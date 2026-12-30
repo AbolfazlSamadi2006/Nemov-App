@@ -1,5 +1,5 @@
 {
-  "catalog_version": "2026.12.31-nemov-v2",
+  "catalog_version": "2026.12.31-nemov-v2.1",
   "total_exercises": 1128,
   "main_count": 971,
   "corrective_count": 157,
@@ -147,8 +147,8 @@
     {
       "name_fa": "شنا سوئدی با ساعد ضربدری",
       "name_en": "Crossed-Forearm Triceps Push-Up",
-      "primary_muscle": "chest",
-      "secondary_muscles": "پشت بازو، سرشانه قدامی، ساعد",
+      "primary_muscle": "triceps",
+      "secondary_muscles": "سینه، سرشانه قدامی، ساعد",
       "equipment": "bodyweight",
       "media_type": "video",
       "video_url": "https://storage.nemovapp.ir/video/exercise_nemov_0011.mp4",
@@ -1391,7 +1391,7 @@
       "filename": "exercise_nemov_0099.mp4"
     },
     {
-      "name_fa": "بارفیکس با دسته دوبل (V-Bar)",
+      "name_fa": "بارفیکس با دسته دوبل (V)",
       "name_en": "V-Handle Neutral-Grip Pull-Up",
       "primary_muscle": "back",
       "secondary_muscles": "دوسر بازو، ساعد، گرد بزرگ",
@@ -3688,7 +3688,7 @@
     },
     {
       "name_fa": "نشر از جلو مورب تک‌دست دمبل دست موازی",
-      "name_en": "Standing Cross-Body Alternating Dumbbell Front Raise",
+      "name_en": "Standing Cross-Body Single-Arm Dumbbell Front Raise",
       "primary_muscle": "shoulders",
       "secondary_muscles": "جلو بازو، بالای سینه",
       "equipment": "dumbbell",
@@ -4541,7 +4541,7 @@
       "filename": "exercise_nemov_0324.mp4"
     },
     {
-      "name_fa": "پرس سرشانه دو سیم‌کش نشسته روی زانو",
+      "name_fa": "پرس سرشانه دو سیم‌کش زانوزده",
       "name_en": "Tall-Kneeling Dual-Cable Overhead Press",
       "primary_muscle": "shoulders",
       "secondary_muscles": "سه‌سر بازو، میان‌تنه",
@@ -7790,7 +7790,7 @@
     },
     {
       "name_fa": "جک‌نایف تک‌پا خوابیده بدون وسیله",
-      "name_en": "Alternating Single-Leg V-Up",
+      "name_en": "Single-Leg V-Up",
       "primary_muscle": "abs",
       "secondary_muscles": "خم‌کننده‌های لگن و مورب شکمی",
       "equipment": "bodyweight",
@@ -8097,7 +8097,7 @@
       "filename": "exercise_nemov_0578.mp4"
     },
     {
-      "name_fa": "دراز و نشست وزنه دار دست صاف روی نیمکت شیب دار",
+      "name_fa": "دراز و نشست وزنه‌دار دست صاف روی نیمکت شیب منفی",
       "name_en": "Decline Bench Weighted Straight-Arm Sit-Up",
       "primary_muscle": "abs",
       "secondary_muscles": "چهارسر ران، خم‌کننده‌های ران، سرشانه قدامی، سه‌سر بازو",
@@ -8517,7 +8517,7 @@
       "filename": "exercise_nemov_0608.mp4"
     },
     {
-      "name_fa": "پلانک با بالا آوردن تناوبی دست و پای مخالف با دمبل",
+      "name_fa": "پلانک با بالا آوردن دست و پای مخالف با دمبل",
       "name_en": "Dumbbell Plank Opposite Arm and Leg Raise",
       "primary_muscle": "abs",
       "secondary_muscles": "سرینی بزرگ، همسترینگ، دلتوئید قدامی، راست‌کننده‌های ستون فقرات",
@@ -9133,7 +9133,7 @@
       "filename": "exercise_nemov_0652.mp4"
     },
     {
-      "name_fa": "کرانچ سیم‌کش روی نیمکت شیبدار",
+      "name_fa": "کرانچ سیم‌کش روی نیمکت شیب منفی",
       "name_en": "Cable Decline Bench Crunch",
       "primary_muscle": "abs",
       "secondary_muscles": "مورب شکمی و خم‌کننده‌های لگن",
@@ -9315,7 +9315,7 @@
       "filename": "exercise_nemov_0665.mp4"
     },
     {
-      "name_fa": "کرانچ ضربدری آرنج به زانوی مخالف (تک‌پا)",
+      "name_fa": "کرانچ ضربدری آرنج به زانوی مخالف (تناوبی)",
       "name_en": "Alternating Cross-Body Elbow-to-Knee Crunch",
       "primary_muscle": "abs",
       "secondary_muscles": "مورب شکمی، خم‌کننده‌های لگن و چهارسر ران",
@@ -9413,7 +9413,7 @@
       "filename": "exercise_nemov_0672.mp4"
     },
     {
-      "name_fa": "کرانچ مورب تک‌پا روی زانو (شکل چهار)",
+      "name_fa": "کرانچ مورب خوابیده پا روی زانو (شکل چهار)",
       "name_en": "Figure-Four Oblique Crunch",
       "primary_muscle": "abs",
       "secondary_muscles": "مورب شکمی",

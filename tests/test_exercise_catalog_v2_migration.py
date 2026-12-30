@@ -20,7 +20,7 @@ CATALOG_PATH = ROOT_DIR / "resources" / "data" / "exercises_catalog_v2.json"
 CORRECTIVE_PATH = ROOT_DIR / "resources" / "data" / "corrective_exercises.json"
 TITLES_PATH = ROOT_DIR / "nemov_cloud_server" / "runflare_app" / "assets" / "exercise_titles.json"
 
-EXPECTED_VERSION = "2026.12.31-nemov-v2"
+EXPECTED_VERSION = "2026.12.31-nemov-v2.1"
 EXPECTED_MUSCLES = {
     "chest",
     "back",
