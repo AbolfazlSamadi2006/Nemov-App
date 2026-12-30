@@ -56,11 +56,20 @@ class _FakeS3Client:
             "ContentType": item.get("ContentType", "application/octet-stream"),
         }
 
-    def put_object(self, Bucket: str, Key: str, Body: bytes, ContentType: str = "", ACL: str = "") -> dict:
+    def put_object(
+        self,
+        Bucket: str,
+        Key: str,
+        Body: bytes,
+        ContentType: str = "",
+        ACL: str = "",
+        CacheControl: str = "",
+    ) -> dict:
         self.objects[(Bucket, Key)] = {
             "Body": Body,
             "ContentType": ContentType,
             "ACL": ACL,
+            "CacheControl": CacheControl,
         }
         return {"ETag": "fake"}
 
