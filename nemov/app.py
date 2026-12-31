@@ -26,6 +26,11 @@ class NemovApplication:
         self.app.setApplicationName(config.APP_NAME)
         self.app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         try:
+            from nemov.utils.smooth_scroll import install_smooth_scroll
+            self._smooth_scroll_manager = install_smooth_scroll(self.app)
+        except Exception:
+            pass
+        try:
             from nemov.utils.ui_scaling import HorizontalWheelNormalizer
             self._hwheel_normalizer = HorizontalWheelNormalizer(self.app)
             self.app.installEventFilter(self._hwheel_normalizer)
