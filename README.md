@@ -16,7 +16,7 @@
 <br/><br/>
 
 <a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.9/Nemov_Setup_v3.4.9.exe">
-  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
+  <img src="resources/github_assets/download_btn_v3_4_9.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
 </a>
 
 <br/><br/>
@@ -150,7 +150,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 <div align="center">
 
 <a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.9/Nemov_Setup_v3.4.9.exe">
-  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
+  <img src="resources/github_assets/download_btn_v3_4_9.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
 </a>
 
 <br/><br/>
