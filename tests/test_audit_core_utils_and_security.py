@@ -130,7 +130,8 @@ class TestAuditCoreUtilsAndSecurity(unittest.TestCase):
         self.assertEqual(add_days_shamsi("1403/12/29", 2), "1404/01/01")
         self.assertEqual(add_days_shamsi("bad", 5), "")
         self.assertEqual(add_months_shamsi("1403/06/31", 1), "1403/07/30")
-        self.assertEqual(add_months_shamsi("1403/11/30", 1), "1403/12/29")
+        self.assertEqual(add_months_shamsi("1403/11/30", 1), "1403/12/30")
+        self.assertEqual(add_months_shamsi("1404/11/30", 1), "1404/12/29")
         self.assertEqual(add_months_shamsi("1403/12/30", 12), "1404/12/29")
         self.assertEqual(add_months_shamsi("", 3), "")
 

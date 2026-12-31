@@ -687,7 +687,6 @@ class Sidebar(QFrame):
             if w:
                 w.hide()
                 w.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-                w.setParent(None)
                 w.deleteLater()
 
         draft_count = 0

@@ -281,6 +281,11 @@ class TestCloudDatabasePhase1(unittest.TestCase):
         self.assertIsNone(self.db.find_coach_member_by_phone("09998887766", "09123334455"))
 
     def test_sync_coach_members_lww_dedup_remap_soft_delete_and_cross_trainer(self):
+        now_utc = datetime.now(timezone.utc)
+        base_iso = (now_utc - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        newer_iso = (now_utc + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        older_iso = (now_utc - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
         # Create via Telegram first (gets server uid)
         tg_m = self.db.create_coach_member_from_telegram(
             self.tp,
@@ -291,7 +296,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                 "gender": "female",
                 "membership_start_shamsi": "1405/10/01",
                 "membership_expire_shamsi": "1405/11/01",
-                "updated_at_utc": "2026-12-30T10:00:00Z",
+                "updated_at_utc": base_iso,
             },
         )
         srv_uid = tg_m["sync_uid"]
@@ -309,7 +314,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                     "membership_start_shamsi": "1405/10/01",
                     "membership_expire_shamsi": "1405/12/01",
                     "notes": "به‌روز شده از دسکتاپ",
-                    "updated_at_utc": "2026-12-30T11:00:00Z",
+                    "updated_at_utc": newer_iso,
                 },
                 # Two distinct athletes with "-" phone must NOT dedup into one!
                 {
@@ -318,7 +323,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                     "last_name": "بی‌شماره",
                     "phone": "-",
                     "membership_expire_shamsi": "1405/11/01",
-                    "updated_at_utc": "2026-12-30T10:00:00Z",
+                    "updated_at_utc": base_iso,
                 },
                 {
                     "sync_uid": "dash_2",
@@ -326,7 +331,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                     "last_name": "بی‌شماره",
                     "phone": "-",
                     "membership_expire_shamsi": "1405/11/01",
-                    "updated_at_utc": "2026-12-30T10:00:00Z",
+                    "updated_at_utc": base_iso,
                 },
             ],
         )
@@ -347,7 +352,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                 "last_name": "مهدوی",
                 "phone": "09125551111",
                 "notes": "قدیمی",
-                "updated_at_utc": "2026-12-30T09:00:00Z",
+                "updated_at_utc": older_iso,
             }],
         )
         self.assertEqual(older["stats"]["skipped_older"], 1)
@@ -357,18 +362,19 @@ class TestCloudDatabasePhase1(unittest.TestCase):
         )
 
         # Soft delete + equal timestamp must NOT resurrect
+        del_iso = (now_utc + timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
         del_res = self.db.sync_coach_members(
             self.tp,
             [{
                 "sync_uid": srv_uid,
-                "deleted_at_utc": "2026-12-30T12:00:00Z",
-                "updated_at_utc": "2026-12-30T12:00:00Z",
+                "deleted_at_utc": del_iso,
+                "updated_at_utc": del_iso,
             }],
         )
         self.assertEqual(del_res["stats"]["updated"], 1)
         self.assertEqual(
             {m["sync_uid"]: m for m in del_res["members"]}[srv_uid]["deleted_at_utc"],
-            "2026-12-30T12:00:00Z",
+            del_iso,
         )
         no_resurrect = self.db.sync_coach_members(
             self.tp,
@@ -378,7 +384,7 @@ class TestCloudDatabasePhase1(unittest.TestCase):
                 "last_name": "مهدوی",
                 "phone": "09125551111",
                 "deleted_at_utc": "",
-                "updated_at_utc": "2026-12-30T12:00:00Z",
+                "updated_at_utc": del_iso,
             }],
         )
         self.assertEqual(no_resurrect["stats"]["skipped_older"], 1)

@@ -135,7 +135,8 @@ class TestAutoUpdateLoginNotification(unittest.TestCase):
             self.assertTrue(UpdateService.has_update_available())
             self.assertTrue(mw.update_banner.isVisible())
             self.assertIn("v9.9.9", mw.update_banner.lbl_message.text())
-            self.assertTrue(mw.sidebar.unified_notif_card.isVisible())
+            self.assertTrue(mw.sidebar.btn_notif_bell.isVisible())
+            self.assertGreaterEqual(mw.sidebar.btn_notif_bell.unread_count, 1)
 
     def test_04_banner_click_and_open_btn_navigate_to_developer_and_close_dismisses(self):
         with (

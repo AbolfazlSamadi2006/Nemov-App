@@ -408,7 +408,8 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
             self.assertEqual(sb.width(), Sidebar.COLLAPSED_WIDTH)
             self.assertTrue(sb.collapsed_header_widget.isVisible())
             self.assertFalse(sb.expanded_header_widget.isVisible())
-            self.assertTrue(sb.btn_collapsed_notif.isVisible())
+            self.assertTrue(sb.btn_collapsed_notif_bell.isVisible())
+            self.assertGreaterEqual(sb.btn_collapsed_notif_bell.unread_count, 1)
             self.assertEqual(sb.buttons["dashboard"].toolTip(), "داشبورد")
             self.assertEqual(sb.btn_logout.text(), "🚪")
             self.assertEqual(sb.btn_dev.text(), "👨‍💻")
@@ -418,13 +419,14 @@ class TestResponsiveMultiResolutionQA(unittest.TestCase):
             self._pump()
             sb.grab().save(str(qa_dir / "sidebar_collapsed_light_qa.png"))
 
-            # Clicking compact notif pill smoothly expands sidebar back
+            # Expanding sidebar back restores header notification bell & unread count
             ThemeManager.apply_theme("crimson_fury", self.app)
-            sb.btn_collapsed_notif.click()
+            sb.set_collapsed(False, animate=True, user_initiated=True)
             self._pump_ms(320)
             self.assertFalse(sb.is_collapsed())
             self.assertEqual(sb.width(), Sidebar.EXPANDED_WIDTH)
-            self.assertTrue(sb.unified_notif_card.isVisible())
+            self.assertTrue(sb.btn_notif_bell.isVisible())
+            self.assertGreaterEqual(sb.btn_notif_bell.unread_count, 1)
             sb.close()
 
     def test_08_main_window_auto_collapse_and_manual_override_qa(self):
