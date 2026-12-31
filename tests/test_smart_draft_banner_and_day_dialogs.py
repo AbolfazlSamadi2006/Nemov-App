@@ -374,11 +374,9 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(mock_red.call_count, 0)
 
-            # Populate Day 1 only (first meal table of day 1) and add Day 3 empty
-            first_day1_table = ne.meal_tables[0][1]
-            ne.add_food_row(first_day1_table)
-            fcmb0 = first_day1_table.cellWidget(0, 0)
-            fcmb0.setCurrentIndex(fcmb0.findData(1))
+            # Populate Day 1 only (lunch slot) and add Day 3 empty
+            ne._days_data[0]["meals"]["lunch"]["items"].append(ne._item_from_food(self.mock_foods[0], amount=1.0))
+            ne._refresh_views()
             ne.combo_days.setCurrentIndex(ne.combo_days.findData("4_days"))
             self.app.processEvents()
             self.assertEqual(mock_inc.call_count, 0)
@@ -392,10 +390,8 @@ class TestSmartDraftBannerAndDayDialogs(unittest.TestCase):
             ne.combo_days.setCurrentIndex(ne.combo_days.findData("3_days"))
             self.app.processEvents()
             self.assertGreaterEqual(len(ne.meal_tables), 18)
-            day3_table0 = ne.meal_tables[12][1]
-            ne.add_food_row(day3_table0)
-            fcmb3 = day3_table0.cellWidget(0, 0)
-            fcmb3.setCurrentIndex(fcmb3.findData(2))
+            ne._days_data[2]["meals"]["breakfast"]["items"].append(ne._item_from_food(self.mock_foods[1], amount=1.0))
+            ne._refresh_views()
 
             mock_red.return_value = SimpleNamespace(exec=lambda: QDialog.DialogCode.Rejected)
             ne.combo_days.setCurrentIndex(ne.combo_days.findData("2_days"))

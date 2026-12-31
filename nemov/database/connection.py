@@ -173,6 +173,20 @@ def check_and_migrate_db():
                 conn.execute(text("ALTER TABLE meal_items ADD COLUMN custom_food_name VARCHAR(100);"))
             conn.commit()
 
+    if "meal_plans" in inspector.get_table_names():
+        mp_columns = [c["name"] for c in inspector.get_columns("meal_plans")]
+        with engine.connect() as conn:
+            if "notes" not in mp_columns:
+                conn.execute(text("ALTER TABLE meal_plans ADD COLUMN notes TEXT;"))
+            conn.commit()
+
+    if "nutrition_plans" in inspector.get_table_names():
+        np_columns = [c["name"] for c in inspector.get_columns("nutrition_plans")]
+        with engine.connect() as conn:
+            if "water_target_liters" not in np_columns:
+                conn.execute(text("ALTER TABLE nutrition_plans ADD COLUMN water_target_liters FLOAT;"))
+            conn.commit()
+
     if "members" in inspector.get_table_names():
         m_columns = [c["name"] for c in inspector.get_columns("members")]
         with engine.connect() as conn:

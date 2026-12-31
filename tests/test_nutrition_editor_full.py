@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QApplication, QDialog, QTabWidget, QWidget
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialog
 from PyQt6.QtCore import Qt
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,7 +21,8 @@ class TestNutritionEditorFull(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def _pump(self):
-        self.app.processEvents()
+        for _ in range(4):
+            self.app.processEvents()
 
     def _make_sample_env(self):
         member = SimpleNamespace(
@@ -30,16 +31,16 @@ class TestNutritionEditorFull(unittest.TestCase):
             gender="male", activity_level="moderately_active"
         )
         foods = [
-            SimpleNamespace(id=10, name_fa="تخم مرغ", unit="عدد", calories=70, protein_g=6, carbs_g=0.5, fat_g=5),
-            SimpleNamespace(id=11, name_fa="سینه مرغ", unit="۱۰۰ گرم", calories=165, protein_g=31, carbs_g=0, fat_g=3.6),
-            SimpleNamespace(id=12, name_fa="برنج پخته", unit="کفگیر", calories=130, protein_g=2.5, carbs_g=28, fat_g=0.3),
+            SimpleNamespace(id=10, name_fa="تخم مرغ", category="meat", unit="عدد", calories=70, protein_g=6, carbs_g=0.5, fat_g=5),
+            SimpleNamespace(id=11, name_fa="سینه مرغ", category="meat", unit="۱۰۰ گرم", calories=165, protein_g=31, carbs_g=0, fat_g=3.6),
+            SimpleNamespace(id=12, name_fa="برنج پخته", category="rice", unit="کفگیر", calories=130, protein_g=2.5, carbs_g=28, fat_g=0.3),
         ]
         return member, foods
 
     # ------------------------------------------------------------------
-    # 1. Fixed Action Toolbar independence across ALL days_mode options
+    # 1. Redesigned Studio workspace controls across ALL days_mode options
     # ------------------------------------------------------------------
-    def test_01_fixed_action_toolbar_independent_across_all_days_modes(self):
+    def test_01_studio_controls_and_rail_independent_across_all_days_modes(self):
         from nemov.views.nutrition_editor_view import NutritionEditorView
 
         member, foods = self._make_sample_env()
@@ -52,40 +53,24 @@ class TestNutritionEditorFull(unittest.TestCase):
             view.show()
             self._pump()
 
-            # Initial mode (7_days): standalone toolbar must be visible, outside tabs/cornerWidget
-            self.assertIsNone(view.tabs.cornerWidget(Qt.Corner.TopRightCorner))
-            for i in range(view.tabs.count()):
-                day_tab = view.tabs.widget(i)
-                self.assertIsInstance(day_tab, QTabWidget)
-                self.assertIsNone(day_tab.cornerWidget(Qt.Corner.TopRightCorner))
+            # Header Row 2 undo/redo rocker and studio header controls visible across all modes
+            self.assertEqual(view.undo_redo_rocker.height(), 26)
+            self.assertIs(view.undo_redo_rocker.parent(), view.header_card)
+            self.assertTrue(view.undo_redo_rocker.isVisible())
+            self.assertTrue(view.btn_toggle_rail.isVisible())
+            self.assertTrue(view.view_switcher.isVisible())
+            self.assertEqual(len(view.meal_pill_bar._pills), 6)
+            self.assertEqual(len(view.footer_card.findChildren(QComboBox)), 0)
 
-            bar_geom_7d = view.table_actions_bar.geometry()
-            self.assertLessEqual(bar_geom_7d.x(), 20)  # Anchored at far LEFT edge (سمت چپ بالای جدول)
-            # In RTL bar: btn_add_food is leftmost, btn_undo is rightmost among the 3
-            self.assertLess(view.btn_add_food.geometry().x(), view.btn_redo.geometry().x())
-            self.assertLess(view.btn_redo.geometry().x(), view.btn_undo.geometry().x())
-
-            self.assertEqual(view.btn_add_food.height(), 32)
-            self.assertEqual(view.btn_undo.height(), 32)
-            self.assertEqual(view.btn_redo.height(), 32)
-            self.assertTrue(view.btn_add_food.isVisible())
-            self.assertTrue(view.btn_undo.isVisible())
-            self.assertTrue(view.btn_redo.isVisible())
-
-            # Test adding food to active day + active meal (Wednesday -> Lunch) in 7_days
+            # Adding food to active day + active meal (Wednesday -> Lunch) in 7_days
             view.tabs.setCurrentIndex(4)  # چهارشنبه
-            wed_tab = view.tabs.widget(4)
-            wed_tab.setCurrentIndex(2)    # ناهار
-            view.btn_add_food.click()
+            view._on_meal_activated("lunch")
+            view._on_rail_add_single({"id": 11, "name_fa": "سینه مرغ", "category": "meat", "unit": "۱۰۰ گرم", "calories": 165, "protein_g": 31, "carbs_g": 0, "fat_g": 3.6})
+            self._pump()
             lunch_tbl = view.meal_tables[4 * 6 + 2][1]
             self.assertEqual(lunch_tbl.rowCount(), 1)
 
-            # Save 7_days QA screenshot
-            qa_dir = Path(r"C:\Users\user\.gemini\antigravity\brain\4b6897a3-c508-4ec6-8c8a-20cd600f30a6\scratch")
-            qa_dir.mkdir(parents=True, exist_ok=True)
-            view.grab().save(str(qa_dir / "nutrition_7days_fixed_toolbar_qa.png"))
-
-            # Switch to all_days ("کلیه روزها (ثابت)") keeping content -> buttons MUST stay at top-left above table!
+            # Switch to all_days ("کلیه روزها (ثابت)") keeping content
             with patch("nemov.views.nutrition_editor_view.DaySelectionReductionDialog") as m_red:
                 m_red.return_value.exec.return_value = QDialog.DialogCode.Accepted
                 m_red.return_value.start_fresh = False
@@ -94,69 +79,44 @@ class TestNutritionEditorFull(unittest.TestCase):
                 view.combo_days.setCurrentIndex(idx_all)
                 self._pump()
 
-            self.assertIsNone(view.tabs.cornerWidget(Qt.Corner.TopRightCorner))
-            self.assertEqual(view.btn_add_food.height(), 32)
-            self.assertEqual(view.btn_undo.height(), 32)
-            self.assertEqual(view.btn_redo.height(), 32)
-            self.assertTrue(view.btn_add_food.isVisible())
-            self.assertTrue(view.btn_undo.isVisible())
-            self.assertTrue(view.btn_redo.isVisible())
+            self.assertEqual(view.tabs.count(), 1)
+            self.assertTrue(view.btn_toggle_rail.isVisible())
+            self.assertTrue(view.txt_title.isVisible())
+            self.assertTrue(view.combo_member_top.isVisible())
+            self.assertTrue(view.combo_templates.isVisible())
 
-            # Still anchored at same far-left X & width, aligned cleanly to top-left above the table!
-            bar_geom_all = view.table_actions_bar.geometry()
-            self.assertEqual(bar_geom_all.x(), bar_geom_7d.x())
-            self.assertEqual(bar_geom_all.width(), bar_geom_7d.width())
-            self.assertLessEqual(bar_geom_all.y(), 10)
-            # No overlap between toolbar on the left and meal tabs on the right
-            last_meal_rect = view.tabs.tabBar().tabRect(view.tabs.tabBar().count() - 1)
-            meal_tabs_left_in_wrapper = view.tabs.tabBar().mapTo(view.tabs_wrapper, last_meal_rect.topLeft()).x()
-            self.assertLess(bar_geom_all.right(), meal_tabs_left_in_wrapper)
-
-            # In all_days mode, clicking btn_add_food adds to active meal tab (e.g. میان‌وعده صبح tab 1)
-            view.tabs.setCurrentIndex(1)
+            # In all_days mode, adding food targets active meal slot (morning_snack)
+            view._on_meal_activated("morning_snack")
             snack_tbl = view.meal_tables[1][1]
             before_rows = snack_tbl.rowCount()
-            view.btn_add_food.click()
+            view.on_add_food_clicked()
+            self._pump()
             self.assertEqual(snack_tbl.rowCount(), before_rows + 1)
 
-            # Trigger calorie warning in all_days & verify Row 1 in overview box is NOT clipped or scrolled away!
-            snack_tbl.cellWidget(snack_tbl.rowCount() - 1, 0).setCurrentIndex(0)  # 70 kcal < BMR warning
-            self._pump()
-            self.assertTrue(view.lbl_cal_warn.isVisible())
-            self.assertEqual(view.form_details_curtain.verticalScrollBar().value(), 0)
-            vp_rect = view.form_details_curtain.viewport().rect()
-            for top_widget in (view.txt_title, view.combo_member_top, view.combo_templates):
-                self.assertTrue(top_widget.isVisible())
-                self.assertGreaterEqual(top_widget.geometry().y(), 0)
-                self.assertLessEqual(top_widget.geometry().bottom(), vp_rect.height())
-
-            view.grab().save(str(qa_dir / "nutrition_alldays_fixed_toolbar_and_header_qa.png"))
-
-            # Undo & Redo buttons remain enabled and functional across mode switch
+            # Undo & Redo remain enabled and functional across mode switch
             self.assertTrue(view.btn_undo.isEnabled())
             view.btn_undo.click()
             self._pump()
+            self.assertEqual(snack_tbl.rowCount(), before_rows)
 
-            # Also verify remaining modes (training_rest, 2..6 days)
+            # Verify remaining modes (training_rest, 2..6 days)
             for mode_key in ("training_rest", "2_days", "3_days", "4_days", "5_days", "6_days"):
                 view._prev_days_mode = view.combo_days.currentData()
                 view.setup_meal_tabs_with_data(mode_key, None)
                 self._pump()
-                self.assertEqual(view.btn_add_food.height(), 32)
-                self.assertEqual(view.btn_undo.height(), 32)
-                self.assertEqual(view.btn_redo.height(), 32)
-                self.assertTrue(view.btn_add_food.isVisible())
-                self.assertTrue(view.btn_undo.isVisible())
-                self.assertTrue(view.btn_redo.isVisible())
-                tbl = view.get_current_active_meal_table()
-                self.assertIsNotNone(tbl)
+                self.assertEqual(view.undo_redo_rocker.height(), 26)
+                self.assertTrue(view.undo_redo_rocker.isVisible())
+                self.assertEqual(len(view.meal_pill_bar._pills), 6)
 
             view.close()
+            view.deleteLater()
+            self._pump()
 
     # ------------------------------------------------------------------
-    # 2. Overview Box ("مشخصات کلی"): goal factors, macros, TDEE buttons & collapse
+    # 2. Macro Rings Card: goal factors, macros, TDEE buttons & collapse
     # ------------------------------------------------------------------
-    def test_02_overview_box_macros_tdee_goal_and_collapse_accordion(self):
+    def test_02_macro_rings_card_tdee_goal_and_collapse(self):
+        from nemov.utils.nutrition_helpers import NUTRITION_GOAL_BY_KEY
         from nemov.views.nutrition_editor_view import NutritionEditorView
 
         member, foods = self._make_sample_env()
@@ -177,13 +137,14 @@ class TestNutritionEditorFull(unittest.TestCase):
             self.assertEqual(view.txt_target_c.text(), str(int(round(75.0 * 5.0))))
             self.assertEqual(view.txt_target_f.text(), str(int(round(75.0 * 1.0))))
 
-            # Switching Goal to weight_loss updates factors cleanly
+            # Switching Goal to weight_loss updates factors from NUTRITION_GOAL_OPTIONS contract
+            wl = NUTRITION_GOAL_BY_KEY["weight_loss"]
             idx_wl = view.combo_goal.findData("weight_loss")
             view.combo_goal.setCurrentIndex(idx_wl)
-            self.assertEqual(view.txt_factor_p.text(), "2.2")
-            self.assertEqual(view.txt_factor_c.text(), "2.5")
-            self.assertEqual(view.txt_factor_f.text(), "0.8")
-            self.assertEqual(view.txt_target_c.text(), str(int(round(75.0 * 2.5))))
+            self.assertEqual(view.txt_factor_p.text(), f"{wl['protein_factor']:.1f}")
+            self.assertEqual(view.txt_factor_c.text(), f"{wl['carbs_factor']:.1f}")
+            self.assertEqual(view.txt_factor_f.text(), f"{wl['fat_factor']:.1f}")
+            self.assertEqual(view.txt_target_c.text(), str(int(round(75.0 * wl["carbs_factor"]))))
 
             # Manual TDEE buttons +300, +500, -300, -500 and floor clamp at 0
             view.btn_tdee_p300.click()
@@ -195,7 +156,7 @@ class TestNutritionEditorFull(unittest.TestCase):
             view.btn_tdee_m500.click()
             self.assertEqual(view._current_member_tdee, 0)
 
-            # Sync TDEE with macro energy button ("اعمال به TDEE")
+            # Sync TDEE with macro energy button ("اعمال از ماکرو")
             expected_macro_kcal = int(view.txt_target_p.text()) * 4 + int(view.txt_target_c.text()) * 4 + int(view.txt_target_f.text()) * 9
             view.btn_sync_tdee.click()
             self.assertEqual(view._current_member_tdee, expected_macro_kcal)
@@ -205,21 +166,35 @@ class TestNutritionEditorFull(unittest.TestCase):
             view._on_target_macro_edited("protein")
             self.assertEqual(view.txt_factor_p.text(), "2.0")
 
-            # Collapse and expand form accordion updates button & summary label cleanly
-            view.toggle_form_collapse()
-            self.assertTrue(view.form_details_curtain.is_collapsed())
-            self.assertIn("باز کردن", view.btn_toggle_form.text())
-            self.assertIn("ابوالفضل صمدی", view.lbl_form_sub.text())
-            view.toggle_form_collapse()
-            self.assertFalse(view.form_details_curtain.is_collapsed())
-            self.assertIn("جمع کردن", view.btn_toggle_form.text())
+            # Collapse and expand macro rings card & side rail summary pill
+            view.rings_card.set_collapsed(True)
+            self._pump()
+            self.assertTrue(view.rings_card.is_collapsed())
+            self.assertIn("نمایش", view.rings_card.btn_toggle_collapse.text())
+            view.rings_card.set_collapsed(False)
+            self._pump()
+            self.assertFalse(view.rings_card.is_collapsed())
+            self.assertIn("جمع کردن", view.rings_card.btn_toggle_collapse.text())
+
+            view.set_side_rail_visible(False, animate=False)
+            self._pump()
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
+            view.set_side_rail_visible(True, animate=False)
+            view.food_rail.set_rail_mode("rings", animate=False, emit_signal=True)
+            self._pump()
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
+            view.food_rail.set_rail_mode("food", animate=False, emit_signal=True)
+            self._pump()
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
 
             view.close()
+            view.deleteLater()
+            self._pump()
 
     # ------------------------------------------------------------------
-    # 3. Table calculations, Persian/Arabic numbers, invalid amounts & get_plan_data
+    # 3. Meal calculations, Persian/Arabic numbers, custom food & get_plan_data
     # ------------------------------------------------------------------
-    def test_03_meal_table_amounts_calories_custom_food_and_get_plan_data(self):
+    def test_03_meal_amounts_calories_custom_food_and_get_plan_data(self):
         from nemov.views.nutrition_editor_view import NutritionEditorView
 
         member, foods = self._make_sample_env()
@@ -231,32 +206,38 @@ class TestNutritionEditorFull(unittest.TestCase):
             view.txt_title.setText("برنامه تستی کامل")
             view.set_selected_member(1)
 
-            # Switch to all_days and add 2 rows in Breakfast
+            # Switch to all_days and populate Breakfast with chicken (2.5x) + custom food (invalid amount)
             view.setup_meal_tabs_with_data("all_days", None)
             view._prev_days_mode = "all_days"
             view.combo_days.blockSignals(True)
             view.combo_days.setCurrentIndex(view.combo_days.findData("all_days"))
             view.combo_days.blockSignals(False)
 
-            tbl = view.get_current_active_meal_table()
-            view.btn_add_food.click()
-            view.btn_add_food.click()
+            view._days_data[0]["meals"]["breakfast"]["items"] = [
+                view._item_from_food(foods[1], amount=1.0, notes="قبل تمرین"),
+                {
+                    "food_id": None,
+                    "custom_food_name": "معجون خانگی ویژه",
+                    "food_text": "معجون خانگی ویژه",
+                    "amount": 1.0,
+                    "unit": "واحد",
+                    "notes": "",
+                },
+            ]
+            view._refresh_views()
+            tbl = view.meal_tables[0][1]
             self.assertEqual(tbl.rowCount(), 2)
 
-            # Row 0: Select سینه مرغ (165 kcal) with Persian decimal "۲.۵" -> 412.5 -> 412 or 413 kcal
-            tbl.cellWidget(0, 0).setCurrentIndex(1)
+            # Persian decimal "۲.۵" via compatibility proxy
             tbl.cellWidget(0, 1).setText("۲.۵")
-            tbl.cellWidget(0, 3).setText("قبل تمرین")
-
-            # Row 1: Free-text custom food name & invalid text amount -> safe 0 kcal, custom_food_name set
-            tbl.cellWidget(1, 0).setCurrentIndex(-1)
-            tbl.cellWidget(1, 0).setEditText("معجون خانگی ویژه")
             tbl.cellWidget(1, 1).setText("abc")
             view.update_dynamic_calories()
 
+            view._on_meal_activated("breakfast")
+            self._pump()
             expected_kcal = int(round(165 * 2.5))
-            self.assertIn(f"{expected_kcal:,}", tbl.cellWidget(0, 2).text())
-            self.assertIn("0", tbl.cellWidget(1, 2).text())
+            self.assertIn(f"{expected_kcal:,}", view._active_row_cards[0]._lbl_kcal.text())
+            self.assertIn("0", view._active_row_cards[1]._lbl_kcal.text())
 
             plan_info, meals_data = view.get_plan_data()
             self.assertEqual(plan_info["title"], "برنامه تستی کامل")
@@ -273,6 +254,8 @@ class TestNutritionEditorFull(unittest.TestCase):
             self.assertEqual(breakfast_items[1]["amount"], 1.0)
 
             view.close()
+            view.deleteLater()
+            self._pump()
 
 
 if __name__ == "__main__":

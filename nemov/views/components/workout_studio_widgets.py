@@ -2692,7 +2692,7 @@ class _RailModeSwitcher(QFrame):
         p.drawRoundedRect(thumb, 7.0, 7.0)
 
         anat_badge = f"\u2067{to_fa_digits(self._anat_count)} عضله\u2069" if self._anat_count > 0 else "۰"
-        self._draw_tab_content(p, r_lib, "کتابخانه حرکات", to_fa_digits(self._lib_count), self._thumb_pos < 0.5, tok)
+        self._draw_tab_content(p, r_lib, "بانک حرکات", to_fa_digits(self._lib_count), self._thumb_pos < 0.5, tok)
         self._draw_tab_content(p, r_anat, "آناتومی روز", anat_badge, self._thumb_pos >= 0.5, tok)
         p.end()
 
@@ -2748,15 +2748,13 @@ class QuickExerciseLibraryRail(QWidget):
         ll.setContentsMargins(10, 10, 10, 10)
         ll.setSpacing(7)
 
-        hdr = QHBoxLayout()
-        hdr.setSpacing(6)
-        self._lbl_lib_title = QLabel("کتابخانه سریع حرکات", self.lib_card)
+        # Redundant sub-header removed (title & count are already shown in top tab switcher)
+        self._lbl_lib_title = QLabel("بانک حرکات", self.lib_card)
         self._lbl_lib_title.setObjectName("lib_title")
+        self._lbl_lib_title.hide()
         self._lbl_lib_count = QLabel("۰ حرکت", self.lib_card)
         self._lbl_lib_count.setObjectName("lib_count")
-        hdr.addWidget(self._lbl_lib_title, 1)
-        hdr.addWidget(self._lbl_lib_count)
-        ll.addLayout(hdr)
+        self._lbl_lib_count.hide()
 
         self.txt_search = QLineEdit(self.lib_card)
         self.txt_search.setObjectName("lib_search_input")
@@ -3314,20 +3312,24 @@ class _DayTabPill(QFrame):
 
     def _apply_style(self) -> None:
         tok = get_studio_tokens()
-        self.lbl_grip.setPixmap(_draw_grip_pixmap(str(tok["accent"] if self._active else tok["muted"])))
+        is_dark_low_accent = bool(tok.get("is_dark")) and QColor(str(tok["accent"])).lightness() < 110
+        active_fg = str(tok["rose"]) if is_dark_low_accent else str(tok["accent"])
+        active_bg = str(tok["crimson_bg"]) if is_dark_low_accent else str(tok["accent_bg"])
+        active_bd = str(tok["crimson_bd"]) if is_dark_low_accent else str(tok["accent_bd"])
+        self.lbl_grip.setPixmap(_draw_grip_pixmap(active_fg if self._active else str(tok["muted"])))
         if self._drag_over:
             self.setStyleSheet(f"""
                 QFrame#day_tab_pill {{
-                    background-color: {tok["accent_bg"]};
-                    border: 2px solid {tok["accent"]};
+                    background-color: {active_bg};
+                    border: 2px solid {active_fg};
                     border-radius: 9px;
                 }}
             """)
         elif self._active:
             self.setStyleSheet(f"""
                 QFrame#day_tab_pill {{
-                    background-color: {tok["accent_bg"]};
-                    border: 1px solid {tok["accent_bd"]};
+                    background-color: {active_bg};
+                    border: 1px solid {active_bd};
                     border-radius: 9px;
                 }}
             """)
@@ -3343,7 +3345,7 @@ class _DayTabPill(QFrame):
                 }}
             """)
         self.lbl_name.setStyleSheet(f"""
-            color: {tok["accent"] if self._active else tok["text_soft"]};
+            color: {active_fg if self._active else tok["text_soft"]};
             font-size: 11px; font-weight: bold; background: transparent; border: none;
         """)
         self.btn_del.setStyleSheet(f"""

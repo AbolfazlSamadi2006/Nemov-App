@@ -795,12 +795,48 @@ class PDFGenerator:
             ],
             third_row
         ]
-        info_table = Table(info_data, colWidths=[260, 260])
-        info_table.setStyle(TableStyle([
+        info_styles = [
             ('BACKGROUND', (0,0), (-1,-1), colors.HexColor("#F5F5F5")),
             ('BOX', (0,0), (-1,-1), 1, colors.HexColor("#DDDDDD")),
             ('PADDING', (0,0), (-1,-1), 6),
-        ]))
+        ]
+
+        raw_water = getattr(nutrition_plan, "water_target_liters", None)
+        water_liters = 0.0
+        try:
+            water_liters = float(raw_water) if raw_water is not None else 0.0
+        except (ValueError, TypeError):
+            water_liters = 0.0
+        if water_liters > 0:
+            water_str = str(int(round(water_liters))) if abs(water_liters - round(water_liters)) < 1e-6 else f"{water_liters:.1f}".rstrip("0").rstrip(".")
+            w_row_idx = len(info_data)
+            info_data.append([
+                Paragraph(reshape_text(f"هدف آب روزانه: {water_str} لیتر"), subtitle_style),
+                ""
+            ])
+            info_styles.extend([
+                ('SPAN', (0, w_row_idx), (1, w_row_idx)),
+                ('LINEABOVE', (0, w_row_idx), (1, w_row_idx), 0.5, colors.HexColor("#E2E8F0")),
+                ('BACKGROUND', (0, w_row_idx), (1, w_row_idx), colors.HexColor("#F0F9FF")),
+            ])
+
+        plan_notes_raw = (getattr(nutrition_plan, "notes", None) or "").strip()
+        if plan_notes_raw:
+            n_row_idx = len(info_data)
+            plan_notes_body = reshape_multiline_text(plan_notes_raw, max_width=490, font_name=FONT_NAME, font_size=9)
+            plan_notes_label = f"<font name='{TITLE_FONT_NAME}' color='{title_hex}' size='9'><b>{reshape_title_text('یادداشت کلی رژیم:')}</b></font>"
+            info_data.append([
+                Paragraph(f"{plan_notes_label}<br/><font color='#334155' size='9'>{plan_notes_body}</font>", subtitle_style),
+                ""
+            ])
+            info_styles.extend([
+                ('SPAN', (0, n_row_idx), (1, n_row_idx)),
+                ('LINEABOVE', (0, n_row_idx), (1, n_row_idx), 0.5, colors.HexColor("#E2E8F0")),
+                ('BACKGROUND', (0, n_row_idx), (1, n_row_idx), colors.HexColor("#FFFBEB")),
+            ])
+
+        info_table = Table(info_data, colWidths=[260, 260])
+        info_table.setStyle(TableStyle(info_styles))
         elements.append(info_table)
         elements.append(Spacer(1, 15))
 
@@ -812,9 +848,18 @@ class PDFGenerator:
             "dinner": "شام",
             "evening_snack": "قبل از خواب"
         }
+        meal_note_style = ParagraphStyle(
+            'MealNoteStyle',
+            parent=cell_style,
+            fontSize=8.5,
+            leading=13,
+            alignment=2
+        )
+        meal_note_title_html = f"<font name='{TITLE_FONT_NAME}' color='#B45309' size='8.5'><b>{reshape_title_text('یادداشت مربی برای این وعده:')}</b></font>"
 
         for meal in nutrition_plan.meals:
-            if not meal.items:
+            meal_note_raw = (getattr(meal, "notes", None) or "").strip()
+            if not meal.items and not meal_note_raw:
                 continue
             clean_m = clean_for_pdf(meal.meal_name)
             fa_meal_name = meal_names_map.get(clean_m, clean_m)
@@ -830,6 +875,30 @@ class PDFGenerator:
             )
             elements.append(meal_header)
             elements.append(Spacer(1, 5))
+
+            if meal_note_raw:
+                meal_note_body = reshape_multiline_text(meal_note_raw, max_width=495, font_name=FONT_NAME, font_size=8.5)
+                meal_note_para = Paragraph(
+                    f"{meal_note_title_html}<br/><font color='#78350F' size='8.5'>{meal_note_body}</font>",
+                    meal_note_style
+                )
+                meal_note_table = Table([[meal_note_para]], colWidths=[520])
+                meal_note_table.setStyle(TableStyle([
+                    ('BACKGROUND', (0,0), (0,0), colors.HexColor("#FFFBEB")),
+                    ('BOX', (0,0), (0,0), 0.6, colors.HexColor("#FDE68A")),
+                    ('LINEAFTER', (0,0), (0,0), 3, colors.HexColor("#F59E0B")),
+                    ('TOPPADDING', (0,0), (0,0), 5),
+                    ('BOTTOMPADDING', (0,0), (0,0), 5),
+                    ('LEFTPADDING', (0,0), (0,0), 8),
+                    ('RIGHTPADDING', (0,0), (0,0), 10),
+                    ('ALIGN', (0,0), (0,0), 'RIGHT'),
+                ]))
+                elements.append(meal_note_table)
+                elements.append(Spacer(1, 5))
+
+            if not meal.items:
+                elements.append(Spacer(1, 10))
+                continue
 
             table_data = [[
                 Paragraph(reshape_title_text("توضیحات مربی"), cell_header_style),
@@ -847,12 +916,15 @@ class PDFGenerator:
                     amt_disp = str(raw_amt)
                 unit_disp = (item.unit or (item.food.unit if item.food else "") or "").strip()
                 if unit_disp and unit_disp[0].isdigit():
-                    qty_str = f"{amt_disp} واحد ({unit_disp})"
+                    if "(" in unit_disp or ")" in unit_disp:
+                        qty_html = f"{reshape_text(f'{amt_disp} واحد')}<br/>{reshape_text(unit_disp)}"
+                    else:
+                        qty_html = reshape_text(f"{amt_disp} واحد ({unit_disp})")
                 else:
-                    qty_str = f"{amt_disp} {unit_disp}".strip()
+                    qty_html = reshape_text(f"{amt_disp} {unit_disp}".strip())
                 table_data.append([
                     Paragraph(reshape_text(item.notes or "-"), cell_style),
-                    Paragraph(reshape_text(qty_str), cell_style),
+                    Paragraph(qty_html, cell_style),
                     Paragraph(reshape_text(food_name), cell_style),
                     Paragraph(reshape_text(str(idx)), cell_style),
                 ])

@@ -182,13 +182,13 @@ class TestMemberSelectionAndAssignFlow(unittest.TestCase):
             self.assertEqual(n_view.combo_member.currentData(), 1)
             self.assertEqual(n_view.combo_member_top.currentData(), 1)
 
-            # Manual typing in combo_member_top without touching bottom box resolves on assign
+            # Manual typing in unified combo_member_top resolves on assign
             n_view.txt_title.setText("رژیم کات")
-            _, n_table = n_view.meal_tables[0]
-            n_view.add_food_row(n_table, [food_item])
-            n_table.cellWidget(0, 0).setCurrentIndex(0)
+            n_view._on_rail_add_single({
+                "id": 2, "name_fa": "تخم مرغ", "category": "meat", "unit": "عدد",
+                "calories": 70, "protein_g": 6, "carbs_g": 0.5, "fat_g": 5,
+            })
 
-            n_view.combo_member.set_empty()
             n_view.combo_member_top.set_empty()
             n_view.combo_member_top.setEditText("ابوالفضل صمدي")
 

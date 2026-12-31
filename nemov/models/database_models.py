@@ -329,6 +329,7 @@ class NutritionPlan(Base):
     target_protein = Column(Float, nullable=False, default=150.0)
     target_carbs = Column(Float, nullable=False, default=200.0)
     target_fat = Column(Float, nullable=False, default=60.0)
+    water_target_liters = Column(Float, nullable=True)
     notes = Column(Text, nullable=True)
     created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=_utc_now_naive)
@@ -343,6 +344,7 @@ class MealPlan(Base):
     plan_id = Column(Integer, ForeignKey("nutrition_plans.id"), nullable=False)
     meal_name = Column(String(50), nullable=False)  # 'breakfast', 'morning_snack', 'lunch', 'afternoon_snack', 'dinner', 'evening_snack'
     order_index = Column(Integer, default=1)
+    notes = Column(Text, nullable=True)
 
     plan = relationship("NutritionPlan", back_populates="meals")
     items = relationship("MealItem", back_populates="meal", cascade="all, delete-orphan")

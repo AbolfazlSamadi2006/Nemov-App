@@ -143,41 +143,50 @@ class TestFullThemeConsistencyQA(unittest.TestCase):
             self._pump()
 
             # Switch live from Dark -> Light
+            from nemov.views.components.nutrition_studio_widgets import get_studio_tokens
             ThemeManager.apply_theme("olympic_white", self.app)
             self._pump()
-            pal = ThemeManager.get_current_palette()
+            light_tok = get_studio_tokens(ThemeManager.get_current_palette())
 
-            self.assertIn(pal.btn_sec_bg, view.btn_toggle_form.styleSheet())
-            self.assertNotIn("#1F2937", view.btn_toggle_form.styleSheet())
-            self.assertIn(pal.input_bg, view.txt_member_tdee.styleSheet())
-            self.assertIn(pal.input_bg, view.txt_total_calories.styleSheet())
-            self.assertIn(pal.bg_card, view.card_protein.styleSheet())
-            self.assertNotIn("#111827", view.card_protein.styleSheet())
+            self.assertIn(light_tok["surface"], view.header_card.styleSheet())
+            self.assertNotIn("#1F2937", view.header_card.styleSheet())
+            self.assertIn(light_tok["input_bg"], view.txt_member_tdee.styleSheet())
+            self.assertIn(light_tok["surface"], view.rings_card.styleSheet())
+            self.assertNotIn("#111827", view.rings_card.styleSheet())
+            self.assertEqual(
+                view.food_rail.category_strip._overlay._bg_color.name().lower(),
+                str(light_tok["surface"]).lower(),
+            )
 
-            e_bg, _, _, _ = ThemeManager.get_tone_colors("emerald", pal)
-            r_bg, _, _, _ = ThemeManager.get_tone_colors("rose", pal)
-            for plus_btn in (view.btn_tdee_p300, view.btn_tdee_p500):
-                self.assertIn(e_bg, plus_btn.styleSheet())
-            for minus_btn in (view.btn_tdee_m300, view.btn_tdee_m500):
-                self.assertIn(r_bg, minus_btn.styleSheet())
+            self.assertIn(str(light_tok["emerald_bg"]), view.btn_tdee_p300.styleSheet())
+            self.assertIn(str(light_tok["emerald_bg"]), view.btn_tdee_p500.styleSheet())
+            self.assertIn(str(light_tok["rose_bg"]), view.btn_tdee_m300.styleSheet())
+            self.assertIn(str(light_tok["rose_bg"]), view.btn_tdee_m500.styleSheet())
 
-            # Collapse summary label must use dark text in Light theme
-            view.toggle_form_collapse()
+            # Collapse side rail reveals themed summary pill cleanly
+            view.set_side_rail_visible(False, animate=False)
             self._pump()
-            self.assertIn(pal.text_primary, view.lbl_form_sub.styleSheet())
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
+            self.assertIn(str(light_tok["text"]), view._lbl_cmp_kcal.styleSheet())
 
-            # Row calorie label adapts too
+            # Manual TDEE update refreshes metrics cleanly
             view.txt_member_tdee.setText("2400")
             view._on_manual_tdee_edited("2400")
             self._pump()
-            self.assertNotIn("#374151", view.lbl_calorie_comparison.styleSheet())
+            self.assertNotIn("#374151", view._lbl_cmp_kcal.styleSheet())
 
-            # Switch back to Dark -> dark colors restored cleanly
+            # Switch back to Dark -> dark colors & fade overlay restored cleanly
             ThemeManager.apply_theme("crimson_fury", self.app)
             self._pump()
-            dark_pal = ThemeManager.get_current_palette()
-            self.assertIn(dark_pal.bg_card, view.card_protein.styleSheet())
+            dark_tok = get_studio_tokens(ThemeManager.get_current_palette())
+            self.assertIn(dark_tok["surface"], view.rings_card.styleSheet())
+            self.assertEqual(
+                view.food_rail.category_strip._overlay._bg_color.name().lower(),
+                str(dark_tok["surface"]).lower(),
+            )
             view.close()
+            view.deleteLater()
+            self._pump()
 
     def test_04_workout_library_muscle_selector_and_food_library_light_dark(self):
         from nemov.utils.theme_manager import ThemeManager

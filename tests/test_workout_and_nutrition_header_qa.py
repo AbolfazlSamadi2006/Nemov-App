@@ -152,22 +152,20 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             view.set_selected_member(1)
             self._pump()
 
-            # 1) Removed subtitle text when expanded & collapse button anchored on form_box top border (y == 0)
-            self.assertFalse(view.lbl_form_sub.isVisible())
-            self.assertEqual(view.lbl_form_sub.text(), "")
-            self.assertIs(view.btn_toggle_form.parentWidget(), view.form_box)
-            self.assertEqual(view.btn_toggle_form.y(), 0)
-            self.assertLessEqual(view.btn_toggle_form.x(), 24)
-            # First row moves cleanly near the top of form_box with no blank row above it
-            title_top_in_box = view.txt_title.mapTo(view.form_box, QPoint(0, 0)).y()
-            self.assertLessEqual(title_top_in_box, 38)
-            # No vertical overlap between border button (y=0..24) and row-1 widgets below
-            btn_rect = QRect(view.btn_toggle_form.pos(), view.btn_toggle_form.size())
-            tpl_rect = QRect(view.combo_templates.mapTo(view.form_box, QPoint(0, 0)), view.combo_templates.size())
-            self.assertFalse(btn_rect.intersects(tpl_rect), f"btn_toggle_form {btn_rect} overlapped row1 {tpl_rect}")
+            # 1) Unified smart header (no subtitle / duplicate footer dropdown)
+            self.assertTrue(view.header_card.isVisible())
+            self.assertIs(view.combo_member, view.combo_member_top)
+            self.assertTrue(view.txt_title.isVisible())
+            self.assertTrue(view.combo_member_top.isVisible())
+            self.assertTrue(view.combo_templates.isVisible())
 
-            # 2) Compact Goal combobox (~156px) and enlarged TDEE field fitting full "2,740 کیلوکالری"
-            self.assertLessEqual(view.combo_goal.width(), 168)
+            # 2) Hidden combo_goal replaced by 4 visible Goal Pills + enlarged TDEE field inside rings card tab 1
+            view.rings_card.set_active_tab(1)
+            self._pump()
+            self.assertFalse(view.combo_goal.isVisible())
+            self.assertEqual(len(view.goal_buttons), 4)
+            for g_btn in view.goal_buttons.values():
+                self.assertTrue(g_btn.isVisible())
             self.assertGreaterEqual(view.txt_member_tdee.width(), 132)
             tdee_text = view.txt_member_tdee.text()
             self.assertIn("کیلوکالری", tdee_text)
@@ -178,29 +176,26 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             qa_dir.mkdir(parents=True, exist_ok=True)
             view.grab().save(str(qa_dir / "nutrition_header_tdee_dark_qa.png"))
 
-            # Still shows compact summary on collapse, keeps button anchored on border without clipping, and hides again on expand
-            view.toggle_form_collapse()
+            # Collapsing side rail AND switching tabs keeps header macro pills visible (Option 2)
+            view.set_side_rail_visible(False, animate=False)
             self._pump()
-            self.assertTrue(view.lbl_form_sub.isVisible())
-            self.assertIn("ابوالفضل صمدی", view.lbl_form_sub.text())
-            self.assertEqual(view.btn_toggle_form.y(), 0)
-            fm_btn = QFontMetrics(view.btn_toggle_form.font())
-            self.assertLess(fm_btn.horizontalAdvance(view.btn_toggle_form.text()) + 12, view.btn_toggle_form.width())
-            sub_rect = QRect(view.lbl_form_sub.mapTo(view.form_box, QPoint(0, 0)), view.lbl_form_sub.size())
-            collapsed_btn_rect = QRect(view.btn_toggle_form.pos(), view.btn_toggle_form.size())
-            self.assertFalse(collapsed_btn_rect.intersects(sub_rect), "btn_toggle_form overlapped summary label when collapsed")
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
             view.grab().save(str(qa_dir / "nutrition_header_collapsed_qa.png"))
 
-            view.toggle_form_collapse()
+            view.set_side_rail_visible(True, animate=False)
+            view.food_rail.set_rail_mode("rings", animate=False, emit_signal=True)
             self._pump()
-            self.assertFalse(view.lbl_form_sub.isVisible())
-            self.assertEqual(view.lbl_form_sub.text(), "")
-            self.assertEqual(view.btn_toggle_form.y(), 0)
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
+            view.food_rail.set_rail_mode("food", animate=False, emit_signal=True)
+            self._pump()
+            self.assertTrue(view.collapsed_macro_pill.isVisible())
 
             ThemeManager.apply_theme("olympic_white", self.app)
             self._pump()
             view.grab().save(str(qa_dir / "nutrition_header_light_qa.png"))
             view.close()
+            view.deleteLater()
+            self._pump()
 
         # Verify distinct base vs input background contrast across ALL 17 dark & light themes
         for key, pal in PALETTES.items():
@@ -241,30 +236,28 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             w_view.rows_scroll.grab().save(str(qa_dir / "workout_table_buttons_qa.png"))
             w_view.close()
 
-        # 2) Nutrition table: Delete ("🗑️ حذف") inside food rows
-        foods = [SimpleNamespace(id=1, name_fa="تخم مرغ", unit="عدد", calories=70, protein=6, carbs=1, fat=5)]
+        # 2) Nutrition Studio food row card: vector delete button fits cleanly inside row
+        foods = [SimpleNamespace(id=1, name_fa="تخم مرغ", category="meat", unit="عدد", calories=70, protein_g=6, carbs_g=1, fat_g=5)]
         with patch("nemov.views.nutrition_editor_view.MemberService.get_all_members", return_value=[]), \
              patch("nemov.views.nutrition_editor_view.NutritionService.get_all_plans", return_value=[]), \
              patch("nemov.views.nutrition_editor_view.NutritionService.get_all_foods", return_value=foods):
             n_view = NutritionEditorView()
             n_view.resize(1280, 760)
             n_view.show()
-            nt = n_view.meal_tables[0][1]
-            n_view.add_food_row(nt, foods)
+            n_view._on_rail_add_single({"id": 1, "name_fa": "تخم مرغ", "category": "meat", "unit": "عدد", "calories": 70, "protein_g": 6, "carbs_g": 1, "fat_g": 5})
             self._pump()
 
-            row_h = nt.rowHeight(0)
-            n_del = nt.cellWidget(0, 4)
-            self.assertIn("حذف", n_del.text())
-            self.assertIn("🗑", n_del.text())
-            self.assertGreaterEqual(n_del.geometry().y(), 4)
-            self.assertLessEqual(n_del.geometry().bottom(), row_h - 4)
-            self.assertLessEqual(n_del.width(), nt.columnWidth(4) - 10)
-            fm_nd = QFontMetrics(n_del.font())
-            self.assertLess(fm_nd.horizontalAdvance("حذف") + 24, n_del.width())
+            self.assertEqual(len(n_view._active_row_cards), 1)
+            rc = n_view._active_row_cards[0]
+            self.assertFalse(rc.btn_remove.icon().isNull())
+            self.assertGreaterEqual(rc.btn_remove.geometry().y(), 4)
+            self.assertLessEqual(rc.btn_remove.geometry().bottom(), rc.height() - 4)
+            self.assertLessEqual(rc.btn_remove.mapTo(rc, QPoint(rc.btn_remove.width() - 1, 0)).x(), rc.width())
 
-            nt.grab().save(str(qa_dir / "nutrition_table_buttons_qa.png"))
+            n_view._rows_box.grab().save(str(qa_dir / "nutrition_table_buttons_qa.png"))
             n_view.close()
+            n_view.deleteLater()
+            self._pump()
 
     def test_04_library_tables_select_and_row_columns_qa(self):
         from PyQt6.QtWidgets import QCheckBox

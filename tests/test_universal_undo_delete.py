@@ -378,16 +378,19 @@ class TestUniversalUndoDelete(unittest.TestCase):
             n_view.txt_target_c.setText("310")
             n_view.txt_target_f.setText("75")
             _, n_table = n_view.meal_tables[0]
-            n_view.add_food_row(n_table, [food_item])
+            n_view._on_meal_activated("breakfast")
+            n_view._on_rail_add_single({
+                "id": 2, "name_fa": "سینه مرغ", "category": "meat", "unit": "۱۰۰ گرم",
+                "calories": 165, "protein_g": 31, "carbs_g": 0, "fat_g": 3.6,
+            })
             n_table.cellWidget(0, 1).setText("2.5")
             self.assertEqual(n_table.rowCount(), 1)
-            n_btn_rm = n_table.cellWidget(0, 4)
 
             # Instant delete without confirmation dialog or DB save
             with patch("nemov.views.nutrition_editor_view.QMessageBox.question") as m_q, \
                  patch("nemov.views.nutrition_editor_view.NutritionService.create_nutrition_plan") as m_cn, \
                  patch("nemov.views.nutrition_editor_view.NutritionService.assign_nutrition_plan") as m_an:
-                n_view.remove_food_row(n_table, n_btn_rm)
+                n_view._on_meal_item_removed("breakfast", 0)
                 m_q.assert_not_called()
                 m_cn.assert_not_called()
                 m_an.assert_not_called()

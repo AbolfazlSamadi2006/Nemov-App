@@ -5,6 +5,17 @@ from nemov.models.database_models import (
 )
 from nemov.utils.jalali_date import get_today_shamsi
 
+
+def _coerce_optional_float(value):
+    """Converts a numeric or Persian-digit string to a non-negative float, or None if blank/None."""
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    from nemov.utils.nutrition_helpers import parse_nutrition_amount
+    return parse_nutrition_amount(value, default=0.0)
+
+
 class NutritionService:
     @staticmethod
     def get_all_foods(category: str = None, search_query: str = None, include_unlisted: bool = False):
@@ -114,6 +125,7 @@ class NutritionService:
                 target_protein=float(plan_data.get("target_protein", 150.0)),
                 target_carbs=float(plan_data.get("target_carbs", 200.0)),
                 target_fat=float(plan_data.get("target_fat", 60.0)),
+                water_target_liters=_coerce_optional_float(plan_data.get("water_target_liters")),
                 notes=plan_data.get("notes"),
                 created_by_user_id=plan_data.get("created_by_user_id")
             )
@@ -121,10 +133,12 @@ class NutritionService:
             session.flush()
 
             for idx, m_info in enumerate(meals_data, start=1):
+                raw_meal_notes = m_info.get("notes")
                 meal = MealPlan(
                     plan_id=plan.id,
                     meal_name=m_info.get("meal_name"),
-                    order_index=idx
+                    order_index=idx,
+                    notes=None if raw_meal_notes is None else str(raw_meal_notes),
                 )
                 session.add(meal)
                 session.flush()
@@ -291,7 +305,11 @@ class NutritionService:
                 raise ValueError("برنامه غذایی یافت نشد.")
 
             for key, val in plan_data.items():
-                if hasattr(plan, key) and val is not None:
+                if not hasattr(plan, key):
+                    continue
+                if key == "water_target_liters":
+                    setattr(plan, key, _coerce_optional_float(val))
+                elif val is not None:
                     setattr(plan, key, val)
 
             # Clear existing meals & items cleanly
@@ -302,10 +320,12 @@ class NutritionService:
             session.flush()
 
             for idx, m_info in enumerate(meals_data, start=1):
+                raw_meal_notes = m_info.get("notes")
                 meal = MealPlan(
                     plan_id=plan.id,
                     meal_name=m_info.get("meal_name"),
-                    order_index=idx
+                    order_index=idx,
+                    notes=None if raw_meal_notes is None else str(raw_meal_notes),
                 )
                 session.add(meal)
                 session.flush()

@@ -72,14 +72,19 @@ def test_nutrition_editor_full_journey(qtbot, main_window, isolated_nemov_env):
     ne.txt_title.setText("رژیم غذایی تست QA")
     ne._snapshot_change()
 
-    # TDEE quick buttons remain visible & adjust calories cleanly
+    # Switch side rail to Tab 2 ("rings") so TDEE quick buttons are visible & clickable
+    ne.food_rail.set_rail_mode("rings", animate=False, emit_signal=True)
+    ne.rings_card.set_active_tab(1)
     ne.txt_member_tdee.setText("2200")
     ne._on_manual_tdee_edited("2200")
+    ne.rings_card.set_active_tab(0)
+    qtbot.wait(10)
     for btn in (ne.btn_tdee_p300, ne.btn_tdee_m300, ne.btn_tdee_p500, ne.btn_tdee_m500):
         assert btn.isVisible()
         qtbot.mouseClick(btn, Qt.MouseButton.LeftButton)
         qtbot.wait(5)
     assert int("".join(c for c in ne.txt_member_tdee.text() if c.isdigit())) == 2200
+    ne.food_rail.set_rail_mode("food", animate=False, emit_signal=True)
 
     # Empty pattern switch happens without modal prompt
     idx_2d = ne.combo_days.findData("2_days")
@@ -87,23 +92,30 @@ def test_nutrition_editor_full_journey(qtbot, main_window, isolated_nemov_env):
     ne.combo_days.setCurrentIndex(idx_2d)
     qtbot.wait(15)
 
-    # Add food row and pick seeded food item
-    ne.on_add_food_clicked()
-    tbl = ne.get_current_active_meal_table()
-    assert tbl is not None and tbl.rowCount() == 1
-    combo_food = tbl.cellWidget(0, 0)
+    # Add seeded food item to active meal slot via Quick Food Library Rail
     foods_list = NutritionService.get_all_foods()
-    idx_food = combo_food.findData(foods_list[0].id)
-    assert idx_food >= 0
-    combo_food.setCurrentIndex(idx_food)
+    assert len(foods_list) >= 1
+    ne._on_meal_activated("lunch")
+    ne._on_rail_add_single({
+        "id": foods_list[0].id,
+        "name_fa": foods_list[0].name_fa,
+        "category": foods_list[0].category or "other",
+        "unit": foods_list[0].unit or "100 گرم",
+        "calories": float(foods_list[0].calories or 0.0),
+        "protein_g": float(foods_list[0].protein_g or 0.0),
+        "carbs_g": float(foods_list[0].carbs_g or 0.0),
+        "fat_g": float(foods_list[0].fat_g or 0.0),
+    })
     qtbot.wait(15)
+    assert len(ne._days_data[0]["meals"]["lunch"]["items"]) == 1
 
     # Undo & redo rocker actions
     ne.undo()
     qtbot.wait(10)
+    assert len(ne._days_data[0]["meals"]["lunch"]["items"]) == 0
     ne.redo()
     qtbot.wait(10)
-    assert tbl.rowCount() >= 1
+    assert len(ne._days_data[0]["meals"]["lunch"]["items"]) == 1
 
     # Save plan to DB
     ne.save_plan(auto_reset=False)

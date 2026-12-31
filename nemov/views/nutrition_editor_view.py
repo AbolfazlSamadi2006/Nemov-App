@@ -1,51 +1,420 @@
+# -*- coding: utf-8 -*-
+"""
+nemov/views/nutrition_editor_view.py
+Redesigned Nemov Nutrition Studio (Model 3 Final + Weekly Kanban).
+
+Features:
+- Compact Top Bar with UndoRedoRockerWidget, Reset, New Plan, Templates, Food Bank.
+- Unified Smart Header (title, single unified athlete picker, templates, goal, days mode,
+  adaptive HealthSeverityHeaderWidget + collapsible 3-column drawer, and collapsed-rail
+  macro summary pill visible only when the right rail is collapsed).
+- Workspace strip with AnimatedRailToggleButton (right of Day 1), DraggableDayTabBar,
+  and SlidingViewSwitcher (Single-Day / Weekly Kanban).
+- Collapsible QuickFoodLibraryRail (340px) housing CollapsibleMacroRingsCard + virtualized
+  Food Bank with category strip, health badges, ordered multi-select batch add, and custom food.
+- Single-Day view with 6 consecutive MealAccordionCards (active meal highlighted, expandable
+  meal-level coach note boxes closed by default, silent preservation of legacy item.notes).
+- Weekly Kanban view with cross-day meal drag-and-drop (Move / Ctrl=Copy), day reorder,
+  horizontal calorie & P/C/F stacked bars, and weekly average summary bar.
+- Footer with WaterAndGeneralNotesDialog trigger pill, Save Template, and Assign Plan
+  (zero duplicate athlete dropdown in footer).
+- Full API continuity for MainWindow, DraftService, templates, undo/redo, and legacy callers.
+"""
+from __future__ import annotations
+
+import copy
+import traceback
+from typing import Any, Dict, List, Optional, Tuple
+
+from PyQt6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
+from PyQt6.QtGui import QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton, QTabWidget, QTableWidget, QHeaderView, QMessageBox, QGroupBox, QDialog, QFrame, QMenu
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLayout,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer
-from PyQt6.QtGui import QKeySequence, QShortcut
-from nemov.services.nutrition_service import NutritionService
+
+from nemov.services.draft_service import DebouncedDraftBinder
 from nemov.services.member_service import MemberService
-from nemov.views.components.searchable_combo_box import SearchableComboBox
-from nemov.views.components.field_validator import (
-    MicroWarningLabel, validate_daily_calories, validate_protein
+from nemov.services.nutrition_service import NutritionService
+from nemov.utils.nutrition_helpers import (
+    DAYS_MODE_OPTIONS,
+    MEAL_SLOT_BY_KEY,
+    MEAL_SLOTS,
+    NUTRITION_GOAL_BY_KEY,
+    NUTRITION_GOAL_OPTIONS,
+    collect_nutrition_validation_errors,
+    find_gap_filler_candidates,
+    format_meal_db_name,
+    get_day_names_for_mode,
+    parse_meal_db_name,
+    parse_nutrition_amount,
+    to_fa_digits,
 )
-from nemov.views.components.day_management_dialogs import DaySelectionReductionDialog, DayIncreaseChoiceDialog
-from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
-from nemov.views.components.animated_accordion import AnimatedAccordionCurtain
-from nemov.views.components.draft_banner import DraftBanner
-from nemov.views.components.undo_redo_rocker import UndoRedoRockerWidget, ThemedAddButton
 from nemov.utils.theme_manager import ThemeManager
+from nemov.utils.workout_helpers import classify_member_health_alerts
+from nemov.views.components.day_management_dialogs import (
+    DayIncreaseChoiceDialog,
+    DaySelectionReductionDialog,
+)
+from nemov.views.components.draft_banner import DraftBanner
+from nemov.views.components.nutrition_studio_widgets import (
+    AnimatedRailToggleButton,
+    DraggableDayTabBar,
+    HealthSeverityHeaderWidget,
+    MealPillTabBar,
+    NoWheelComboBox,
+    NoWheelEventFilter,
+    NutritionFoodRowCard,
+    NutritionTableHeader,
+    NutritionWeeklyKanbanWidget,
+    QuickFoodLibraryRail,
+    SlidingViewSwitcher,
+    SmartValidationCallout,
+    WaterAndGeneralNotesDialog,
+    _draw_droplet,
+    _food_to_dict,
+    _ltr,
+    _macro_colors,
+    _sum_items_macros,
+    get_studio_tokens,
+)
+from nemov.views.components.searchable_combo_box import SearchableComboBox
+from nemov.views.components.undo_delete_banner import UndoDeleteBanner
+from nemov.views.components.undo_redo_rocker import UndoRedoRockerWidget
+from nemov.views.components.unregistered_items_dialog import UnregisteredItemsDialog
+from nemov.views.components.workout_studio_widgets import (
+    _clear_layout_immediate,
+    _draw_check_mark,
+    _draw_chevron_up,
+    _draw_note,
+    _draw_plus,
+    _make_vector_icon,
+    _slim_scrollbar_qss,
+)
+
+_RAIL_WIDTH = 340
+_FA_AR_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+_MEAL_KEYS: Tuple[str, ...] = tuple(s["key"] for s in MEAL_SLOTS)
+_GOAL_PILL_OPTIONS: Tuple[Tuple[str, str], ...] = (
+    ("muscle_gain", "عضله‌سازی"),
+    ("weight_loss", "چربی‌سوزی"),
+    ("weight_gain", "افزایش وزن"),
+    ("maintenance", "تثبیت وزن"),
+)
+
+
+def _fmt_int_plain(value: float) -> str:
+    try:
+        return f"{int(round(float(value))):,}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+def _fmt_water(value: float) -> str:
+    v = float(value)
+    if abs(v - round(v)) < 0.05:
+        return str(int(round(v)))
+    return f"{v:.1f}"
+
+
+def _extract_digits_int(text: str) -> int:
+    raw = str(text or "").translate(_FA_AR_DIGITS)
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    try:
+        return int(digits) if digits else 0
+    except ValueError:
+        return 0
+
+
+def _empty_day_dict(day_name: str) -> Dict[str, Any]:
+    return {
+        "name": str(day_name or ""),
+        "meals": {mk: {"items": [], "notes": ""} for mk in _MEAL_KEYS},
+    }
+
+
+def _day_item_count(day_data: dict) -> int:
+    if not isinstance(day_data, dict):
+        return 0
+    meals = day_data.get("meals") or {}
+    total = 0
+    if isinstance(meals, dict):
+        for entry in meals.values():
+            items = entry.get("items") if isinstance(entry, dict) else entry
+            if isinstance(items, (list, tuple)):
+                total += len(items)
+    elif isinstance(meals, list):
+        for entry in meals:
+            items = entry.get("items") if isinstance(entry, dict) else []
+            if isinstance(items, (list, tuple)):
+                total += len(items)
+    return total
+
+
+def _day_has_content(day_data: dict) -> bool:
+    if not isinstance(day_data, dict):
+        return False
+    meals = day_data.get("meals") or {}
+    if isinstance(meals, dict):
+        for entry in meals.values():
+            if isinstance(entry, dict):
+                if entry.get("items") or str(entry.get("notes") or "").strip():
+                    return True
+            elif entry:
+                return True
+    return False
+
+
+# =========================================================================
+# LIGHTWEIGHT COMPATIBILITY ADAPTERS (For external callers & tests)
+# =========================================================================
+
+class _MealItemFieldProxy:
+    """Minimal widget-like proxy reading/writing a field on a meal item dict."""
+
+    def __init__(self, editor: "NutritionEditorView", day_idx: int, meal_key: str, row_idx: int, field: str):
+        self._editor = editor
+        self._day_idx = day_idx
+        self._meal_key = meal_key
+        self._row_idx = row_idx
+        self._field = field
+
+    def _item(self) -> Optional[dict]:
+        if 0 <= self._day_idx < len(self._editor._days_data):
+            entry = (self._editor._days_data[self._day_idx].get("meals") or {}).get(self._meal_key)
+            if isinstance(entry, dict):
+                items = entry.get("items") or []
+                if 0 <= self._row_idx < len(items):
+                    return items[self._row_idx]
+        return None
+
+    def currentData(self):
+        it = self._item()
+        return it.get("food_id") if it else None
+
+    def currentText(self) -> str:
+        it = self._item()
+        if not it:
+            return ""
+        return str(it.get("food_text") or it.get("custom_food_name") or "")
+
+    def text(self) -> str:
+        it = self._item()
+        if not it:
+            return ""
+        if self._field == "amount":
+            return str(it.get("amount", 1.0))
+        return str(it.get(self._field, "") or "")
+
+    def setText(self, val: str) -> None:
+        it = self._item()
+        if it is None:
+            return
+        if self._field == "amount":
+            it["amount"] = parse_nutrition_amount(val, default=0.0)
+        else:
+            it[self._field] = str(val or "")
+        self._editor._snapshot_change()
+        self._editor._refresh_views()
+
+
+class _MealTableAdapter:
+    """QTableWidget-like compatibility facade over a single meal's canonical item list."""
+
+    def __init__(self, editor: "NutritionEditorView", day_idx: int, meal_key: str):
+        self._editor = editor
+        self.day_idx = int(day_idx)
+        self.meal_key = str(meal_key)
+
+    def _entry(self) -> Optional[dict]:
+        if 0 <= self.day_idx < len(self._editor._days_data):
+            return self._editor._days_data[self.day_idx].setdefault("meals", {}).setdefault(
+                self.meal_key, {"items": [], "notes": ""}
+            )
+        return None
+
+    def rowCount(self) -> int:
+        entry = self._entry()
+        return len(entry.get("items") or []) if entry else 0
+
+    def setRowCount(self, count: int) -> None:
+        entry = self._entry()
+        if entry is not None and count == 0:
+            entry["items"] = []
+            self._editor._refresh_views()
+
+    def insertRow(self, idx: int) -> None:
+        entry = self._entry()
+        if entry is not None:
+            items = entry.setdefault("items", [])
+            items.insert(max(0, min(len(items), idx)), self._editor._blank_item_dict())
+
+    def removeRow(self, idx: int) -> None:
+        entry = self._entry()
+        if entry is not None:
+            items = entry.get("items") or []
+            if 0 <= idx < len(items):
+                items.pop(idx)
+                self._editor._snapshot_change()
+                self._editor._refresh_views()
+
+    def cellWidget(self, row: int, col: int):
+        if row < 0 or row >= self.rowCount():
+            return None
+        field = {0: "food", 1: "amount", 2: "calories", 3: "notes"}.get(col)
+        if not field:
+            return None
+        return _MealItemFieldProxy(self._editor, self.day_idx, self.meal_key, row, field)
+
+
+class _NutritionTabsAdapter:
+    """Lightweight QTabWidget-like compatibility adapter for self.tabs."""
+
+    def __init__(self, editor: "NutritionEditorView"):
+        self._editor = editor
+
+    def count(self) -> int:
+        return len(self._editor._days_data)
+
+    def currentIndex(self) -> int:
+        return self._editor._active_day_idx
+
+    def setCurrentIndex(self, idx: int) -> None:
+        self._editor._select_day(idx, switch_to_day_view=False)
+
+    def tabText(self, idx: int) -> str:
+        if 0 <= idx < len(self._editor._days_data):
+            return str(self._editor._days_data[idx].get("name") or "")
+        return ""
+
+    def setTabText(self, idx: int, text: str) -> None:
+        if 0 <= idx < len(self._editor._days_data):
+            self._editor._days_data[idx]["name"] = str(text or "").replace("📅", "").strip()
+            self._editor._rebuild_day_tabs()
+
+
+class _EnterConfirmFilter(QObject):
+    """Confirms fixed SmartValidationCallout when user presses Enter inside an input."""
+
+    def __init__(self, editor: "NutritionEditorView"):
+        super().__init__(editor)
+        self._editor = editor
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            callout = getattr(self._editor, "validation_callout", None)
+            if callout is not None and callout.isVisible() and callout.is_fixed_state:
+                self._editor._confirm_current_validation_fix()
+                return True
+        return super().eventFilter(obj, event)
+
+
+# =========================================================================
+# MAIN NUTRITION EDITOR VIEW (Model 3 Final + Weekly Kanban)
+# =========================================================================
 
 class NutritionEditorView(QWidget):
     manage_templates_requested = pyqtSignal()
     open_food_bank_requested = pyqtSignal()
     back_requested = pyqtSignal()
 
+    GOAL_MACRO_FACTORS: Dict[str, Dict[str, float]] = {
+        g["key"]: {
+            "protein": float(g["protein_factor"]),
+            "carbs": float(g["carbs_factor"]),
+            "fat": float(g["fat_factor"]),
+        }
+        for g in NUTRITION_GOAL_OPTIONS
+    }
+
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("nutrition_studio_root")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.meal_tables = []
-        self.editing_plan_id = None
-        self._undo_stack = []
-        self._redo_stack = []
-        self._undo_buttons = []
-        self._redo_buttons = []
-        self._is_undoing_redoing = False
-        self._days_cache = {}
-        self._prev_days_mode = "7_days"
-        self._current_member_weight_kg = 0.0
+
+        self.editing_plan_id: Optional[int] = None
+        self._prev_days_mode: str = "7_days"
+        self._days_data: List[Dict[str, Any]] = [
+            _empty_day_dict(name) for name in get_day_names_for_mode(self._prev_days_mode)
+        ]
+        self._days_cache: Dict[str, list] = {}
+        self._active_day_idx: int = 0
+        self._active_meal_key: str = "breakfast"
+        self._view_mode: str = "day"  # "day" | "board"
+        self._rail_visible: bool = True
+
+        self._water_target_liters: Optional[float] = None
+        self._general_notes: str = ""
+        self._current_member_tdee: int = 0
+        self._current_member_weight_kg: float = 0.0
+        self._last_synced_member_id: Optional[int] = None
+
+        self._foods_cache: List[dict] = []
+        self._foods_by_id: Dict[int, dict] = {}
+        self._foods_cache_by_id: Dict[int, Any] = {}
+        self._health_summary: Dict[str, Any] = {
+            "total": 0, "critical": [], "joint": [], "other": [], "all": [], "caution_tokens": set()
+        }
+
+        self._undo_stack: List[dict] = []
+        self._redo_stack: List[dict] = []
+        self._undo_buttons: List[Any] = []
+        self._redo_buttons: List[Any] = []
+        self._is_undoing_redoing: bool = False
+        self._loading_plan: bool = False
+        self._syncing_cards: bool = False
+
+        self.meal_cards: Dict[str, Any] = {}
+        self.goal_buttons: Dict[str, QPushButton] = {}
+        self._active_row_cards: List[NutritionFoodRowCard] = []
+        self._meal_note_open_by_key: Dict[str, bool] = {}
+        self.meal_tables: List[Tuple[str, _MealTableAdapter]] = []
+        self._meal_expanded_state: Dict[str, bool] = {mk: (mk == "breakfast") for mk in _MEAL_KEYS}
+
+        # Smart Validation state
+        self._val_errors: List[dict] = []
+        self._val_idx: int = 0
+        self._val_mode: str = "assign"
+        self._val_active_target: Optional[QWidget] = None
+
+        self._wheel_filter = NoWheelEventFilter(self)
+        self._enter_filter = _EnterConfirmFilter(self)
+
         self.init_ui()
-        self._apply_theme_style()
-        try:
-            ThemeManager.theme_changed.connect(self._on_theme_changed)
-        except Exception:
-            pass
+        self.tabs = _NutritionTabsAdapter(self)
+        self._reload_foods_cache()
+        self._rebuild_meal_adapters()
+        self._refresh_views()
+        self.apply_theme()
+
         self._last_state = self._capture_state()
         self._baseline_state = self._comparable_draft_state(self._capture_draft_payload())
         self._empty_comparable_state = dict(self._baseline_state)
         self._update_undo_redo_ui()
 
-        from nemov.services.draft_service import DebouncedDraftBinder
         self._draft_binder = DebouncedDraftBinder(
             parent=self,
             section="nutrition_editor",
@@ -56,622 +425,1186 @@ class NutritionEditorView(QWidget):
             debounce_ms=3000,
         )
         self._draft_binder.banner_state_changed.connect(self._sync_draft_banner)
-        if hasattr(self, "draft_banner"):
-            self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
+        self.draft_banner.dismiss_clicked.connect(self._draft_binder.dismiss_banner)
 
-        # Keyboard shortcuts
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo)
         QShortcut(QKeySequence("Ctrl+Y"), self, self.redo)
         QShortcut(QKeySequence("Ctrl+Shift+Z"), self, self.redo)
 
-    def _on_theme_changed(self, _theme_key: str):
-        self._apply_theme_style()
+        try:
+            ThemeManager.theme_changed.connect(self._on_theme_changed)
+        except Exception:
+            pass
 
-    def _apply_theme_style(self):
-        pal = ThemeManager.get_current_palette()
-        if hasattr(self, "lbl_form_sub"):
-            is_collapsed = hasattr(self, "form_details_curtain") and self.form_details_curtain.is_collapsed()
-            col = pal.text_primary if is_collapsed else pal.text_secondary
-            wt = "bold" if is_collapsed else "normal"
-            self.lbl_form_sub.setStyleSheet(f"font-size: 11px; font-weight: {wt}; color: {col};")
-        if hasattr(self, "btn_toggle_form"):
-            self.btn_toggle_form.setStyleSheet(f"""
-                QPushButton {{
-                    background-color: {pal.btn_sec_bg};
-                    color: {pal.btn_sec_text};
-                    font-size: 11px;
-                    font-weight: bold;
-                    border-radius: 6px;
-                    padding: 0 10px;
-                    border: 1px solid {pal.btn_sec_border};
-                }}
-                QPushButton:hover {{
-                    background-color: {pal.btn_sec_hover};
-                    color: {pal.text_primary};
-                }}
-            """)
-        if hasattr(self, "txt_member_tdee"):
-            tdee_fg = "#FBBF24" if pal.is_dark else "#B45309"
-            self.txt_member_tdee.setStyleSheet(
-                f"font-weight: bold; color: {tdee_fg}; background-color: {pal.input_bg}; "
-                f"border: 1px solid {pal.input_border}; border-radius: 4px; padding: 2px 6px;"
-            )
-        p_bg, p_fg, p_bd, p_hv = ThemeManager.get_tone_colors("emerald", pal)
-        btn_style_plus = f"""
-            QPushButton {{
-                background-color: {p_bg};
-                color: {p_fg};
-                border: 1px solid {p_bd};
-                border-radius: 4px;
-                font-weight: bold;
-                font-size: 11px;
-                padding: 0px;
-            }}
-            QPushButton:hover {{
-                background-color: {p_hv};
-                color: #FFFFFF;
-            }}
-            QPushButton:pressed {{
-                background-color: {p_bd};
-                color: #FFFFFF;
-            }}
-        """
-        m_bg, m_fg, m_bd, m_hv = ThemeManager.get_tone_colors("rose", pal)
-        btn_style_minus = f"""
-            QPushButton {{
-                background-color: {m_bg};
-                color: {m_fg};
-                border: 1px solid {m_bd};
-                border-radius: 4px;
-                font-weight: bold;
-                font-size: 11px;
-                padding: 0px;
-            }}
-            QPushButton:hover {{
-                background-color: {m_hv};
-                color: #FFFFFF;
-            }}
-            QPushButton:pressed {{
-                background-color: {m_bd};
-                color: #FFFFFF;
-            }}
-        """
-        for b in (getattr(self, "btn_tdee_p300", None), getattr(self, "btn_tdee_p500", None)):
-            if b is not None:
-                b.setStyleSheet(btn_style_plus)
-        for b in (getattr(self, "btn_tdee_m300", None), getattr(self, "btn_tdee_m500", None)):
-            if b is not None:
-                b.setStyleSheet(btn_style_minus)
-        if hasattr(self, "txt_total_calories"):
-            cal_fg = "#34D399" if pal.is_dark else "#047857"
-            self.txt_total_calories.setStyleSheet(
-                f"font-weight: bold; color: {cal_fg}; background-color: {pal.input_bg}; "
-                f"border: 1px solid {pal.input_border}; border-radius: 4px; padding: 1px 2px;"
-            )
-        if hasattr(self, "card_protein"):
-            card_qss = f"""
-                QFrame#card_macro_protein,
-                QFrame#card_macro_carbs,
-                QFrame#card_macro_fat,
-                QFrame#card_macro_energy {{
-                    background-color: {pal.bg_card};
-                    border: 1px solid {pal.border};
-                    border-radius: 6px;
-                }}
-                QLabel {{
-                    border: none;
-                    background: transparent;
-                }}
-            """
-            for c in (self.card_protein, self.card_carbs, self.card_fat, self.card_energy):
-                c.setStyleSheet(card_qss)
+    def _on_theme_changed(self, _theme_key: str) -> None:
+        try:
+            self.apply_theme()
+        except RuntimeError:
+            pass
 
-            tone_map = [
-                ("blue", getattr(self, "lbl_p_title", None), getattr(self, "txt_target_p", None), getattr(self, "txt_factor_p", None), getattr(self, "btn_suggest_p", None), getattr(self, "lbl_actual_p", None)),
-                ("amber", getattr(self, "lbl_c_title", None), getattr(self, "txt_target_c", None), getattr(self, "txt_factor_c", None), getattr(self, "btn_suggest_c", None), getattr(self, "lbl_actual_c", None)),
-                ("emerald", getattr(self, "lbl_f_title", None), getattr(self, "txt_target_f", None), getattr(self, "txt_factor_f", None), getattr(self, "btn_suggest_f", None), getattr(self, "lbl_actual_f", None)),
-            ]
-            for tone, lbl_t, txt_tgt, txt_fac, btn_sug, lbl_act in tone_map:
-                t_bg, t_fg, t_bd, t_hv = ThemeManager.get_tone_colors(tone, pal)
-                if lbl_t is not None:
-                    lbl_t.setStyleSheet(f"font-weight: bold; font-size: 10px; color: {t_fg}; border: none; background: transparent;")
-                if txt_tgt is not None:
-                    txt_tgt.setStyleSheet(
-                        f"font-weight: bold; font-size: 10px; color: {t_fg}; background-color: {pal.input_bg}; "
-                        f"border: 1px solid {t_bd}; border-radius: 3px; padding: 1px 2px;"
-                    )
-                if txt_fac is not None:
-                    txt_fac.setStyleSheet(
-                        f"font-weight: bold; font-size: 10px; color: {t_fg}; background-color: {pal.bg_surface}; "
-                        f"border: 1px solid {t_bd}; border-radius: 3px; padding: 1px 2px;"
-                    )
-                if btn_sug is not None:
-                    btn_sug.setStyleSheet(f"""
-                        QPushButton {{
-                            background-color: {t_bg};
-                            color: {t_fg};
-                            border: 1px solid {t_bd};
-                            border-radius: 3px;
-                            font-weight: bold;
-                            font-size: 9.5px;
-                            padding: 0 5px;
-                        }}
-                        QPushButton:hover {{
-                            background-color: {t_hv};
-                            color: #FFFFFF;
-                        }}
-                    """)
-                if lbl_act is not None:
-                    lbl_act.setStyleSheet(f"font-size: 9.5px; font-weight: bold; color: {pal.text_primary}; border: none; background: transparent;")
+    def _apply_theme_style(self) -> None:
+        self.apply_theme()
 
-            for ul in getattr(self, "_macro_unit_labels", []):
-                ul.setStyleSheet(f"font-size: 9.5px; color: {pal.text_secondary}; border: none; background: transparent;")
-
-            _, r_fg, _, _ = ThemeManager.get_tone_colors("rose", pal)
-            _, a_fg, _, _ = ThemeManager.get_tone_colors("amber", pal)
-            if hasattr(self, "lbl_e_title"):
-                self.lbl_e_title.setStyleSheet(f"font-weight: bold; font-size: 10px; color: {r_fg}; border: none; background: transparent;")
-            if hasattr(self, "lbl_target_energy"):
-                self.lbl_target_energy.setStyleSheet(f"font-weight: bold; font-size: 10px; color: {a_fg}; border: none; background: transparent;")
-            if hasattr(self, "lbl_actual_energy"):
-                self.lbl_actual_energy.setStyleSheet(f"font-size: 9.5px; font-weight: bold; color: {pal.text_primary}; border: none; background: transparent;")
-            if hasattr(self, "btn_sync_tdee"):
-                i_bg, i_fg, i_bd, i_hv = ThemeManager.get_tone_colors("indigo", pal)
-                self.btn_sync_tdee.setStyleSheet(f"""
-                    QPushButton {{
-                        background-color: {i_bg};
-                        color: {i_fg};
-                        border: 1px solid {i_bd};
-                        border-radius: 3px;
-                        font-weight: bold;
-                        font-size: 8.5px;
-                        padding: 0 3px;
-                    }}
-                    QPushButton:hover {{
-                        background-color: {i_hv};
-                        color: #FFFFFF;
-                    }}
-                """)
-        if hasattr(self, "update_dynamic_calories"):
-            self.update_dynamic_calories()
-
-    def showEvent(self, event):
+    def showEvent(self, event) -> None:
         super().showEvent(event)
         self.load_members_dropdown()
         self.load_template_dropdown()
-        QTimer.singleShot(0, self._position_table_actions_bar)
-        QTimer.singleShot(0, self._position_form_collapse_btn)
+        self._reload_foods_cache()
+        self._refresh_member_health()
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if hasattr(self, "_position_table_actions_bar"):
-            self._position_table_actions_bar()
-        if hasattr(self, "_position_form_collapse_btn"):
-            self._position_form_collapse_btn()
+        if hasattr(self, "validation_callout") and self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+        if hasattr(self, "_toast_lbl") and self._toast_lbl.isVisible():
+            self._position_toast()
 
-    def init_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 12, 18, 12)
-        layout.setSpacing(15)
+    # =====================================================================
+    # UI CONSTRUCTION
+    # =====================================================================
 
-        # Header Title & Action Buttons
-        header = QHBoxLayout()
-        self.lbl_header_title = QLabel("🥗 برنامه‌ریزی تغذیه")
+    def init_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 10, 14, 10)
+        root.setSpacing(8)
+
+        # ---- Top Bar (Compact) ----
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(7)
+
+        self.btn_back = QPushButton("بازگشت به صفحه قبل", self)
+        self.btn_back.setObjectName("back_button")
+        self.btn_back.setFixedHeight(32)
+        self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back.clicked.connect(self.back_requested.emit)
+
+        self.lbl_header_title = QLabel("برنامه‌ریزی تغذیه", self)
         self.lbl_header_title.setObjectName("h1")
 
-        btn_back = QPushButton("⬅️ بازگشت به صفحه قبل")
-        btn_back.setObjectName("back_button")
-        btn_back.clicked.connect(self.back_requested.emit)
-
-        self.btn_reset = QPushButton("🔄 بازنشانی تغییرات")
+        self.btn_reset = QPushButton("بازنشانی تغییرات", self)
         self.btn_reset.setObjectName("secondary_button")
+        self.btn_reset.setFixedHeight(32)
+        self.btn_reset.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_reset.setEnabled(False)
         self.btn_reset.clicked.connect(self.revert_changes)
 
-        btn_new_plan = QPushButton("➕ رژیم جدید")
-        btn_new_plan.setObjectName("secondary_button")
-        btn_new_plan.clicked.connect(self.reset_form)
+        self.btn_new_plan = QPushButton("رژیم جدید", self)
+        self.btn_new_plan.setObjectName("secondary_button")
+        self.btn_new_plan.setFixedHeight(32)
+        self.btn_new_plan.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_new_plan.clicked.connect(lambda: self.reset_form(clear_draft=True))
 
-        btn_manage_tpl = QPushButton("📋 مدیریت و مشاهده الگوها")
-        btn_manage_tpl.setObjectName("secondary_button")
-        btn_manage_tpl.clicked.connect(self.manage_templates_requested.emit)
+        self.btn_manage_tpl = QPushButton("مدیریت الگوها", self)
+        self.btn_manage_tpl.setObjectName("secondary_button")
+        self.btn_manage_tpl.setFixedHeight(32)
+        self.btn_manage_tpl.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_manage_tpl.clicked.connect(self.manage_templates_requested.emit)
 
-        btn_food_bank = QPushButton("🥗 بانک مواد غذایی")
-        btn_food_bank.setObjectName("secondary_button")
-        btn_food_bank.clicked.connect(self.open_food_bank_requested.emit)
+        self.btn_food_bank = QPushButton("بانک مواد غذایی", self)
+        self.btn_food_bank.setObjectName("secondary_button")
+        self.btn_food_bank.setFixedHeight(32)
+        self.btn_food_bank.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_food_bank.clicked.connect(self.open_food_bank_requested.emit)
 
-        header.addWidget(btn_back)
-        header.addWidget(self.lbl_header_title)
-        header.addStretch()
-        header.addWidget(self.btn_reset)
-        header.addWidget(btn_new_plan)
-        header.addWidget(btn_manage_tpl)
-        header.addWidget(btn_food_bank)
-        layout.addLayout(header)
+        top_bar.addWidget(self.btn_back)
+        top_bar.addWidget(self.lbl_header_title)
+        top_bar.addStretch(1)
+        top_bar.addWidget(self.btn_reset)
+        top_bar.addWidget(self.btn_new_plan)
+        top_bar.addWidget(self.btn_manage_tpl)
+        top_bar.addWidget(self.btn_food_bank)
+        root.addLayout(top_bar)
 
+        # ---- Banners ----
         self.draft_banner = DraftBanner(self)
         self.draft_banner.discard_clicked.connect(self._discard_active_draft)
-        layout.addWidget(self.draft_banner)
+        root.addWidget(self.draft_banner)
 
-        # Program Details Form Box (Compact & Collapsible)
-        self.form_box = QGroupBox("مشخصات کلی برنامه غذایی")
-        self.form_box.setObjectName("assign_plan_box")
-        form_box = self.form_box
-        layout_form = QVBoxLayout(form_box)
-        layout_form.setSpacing(6)
-        layout_form.setContentsMargins(10, 4, 10, 8)
+        self.undo_delete_banner = UndoDeleteBanner(self)
+        root.addWidget(self.undo_delete_banner)
 
-        # Collapsed summary label (only shown when form details are collapsed)
-        self.lbl_form_sub = QLabel("")
-        self.lbl_form_sub.setVisible(False)
-        layout_form.addWidget(self.lbl_form_sub)
+        # ---- Unified Smart Header (Workout-inspired 2-row layout) ----
+        self.header_card = QFrame(self)
+        self.header_card.setObjectName("nutr_header_card")
+        hdr_lay = QVBoxLayout(self.header_card)
+        hdr_lay.setContentsMargins(11, 8, 11, 8)
+        hdr_lay.setSpacing(6)
 
-        # Toggle button anchored directly on the top border line (left side, opposite the title)
-        self.btn_toggle_form = QPushButton("🔼 جمع کردن مشخصات", form_box)
-        self.btn_toggle_form.setFixedHeight(24)
-        self.btn_toggle_form.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_toggle_form.clicked.connect(self.toggle_form_collapse)
-        QTimer.singleShot(0, self._position_form_collapse_btn)
+        # Row 1: 4 roomy inputs (NO visible goal dropdown!)
+        r1 = QHBoxLayout()
+        r1.setSpacing(7)
 
-        # Form Details Widget (Expanded mode)
-        self.form_details_widget = QWidget()
-        layout_details = QVBoxLayout(self.form_details_widget)
-        layout_details.setContentsMargins(0, 0, 0, 0)
-        layout_details.setSpacing(6)
+        lbl_title = QLabel("عنوان:", self.header_card)
+        lbl_title.setObjectName("nutr_field_label")
+        self.txt_title = QLineEdit(self.header_card)
+        self.txt_title.setObjectName("nutr_title_input")
+        self.txt_title.setFixedHeight(32)
+        self.txt_title.setMinimumWidth(145)
+        self.txt_title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+        self.txt_title.setPlaceholderText("رژیم افزایش حجم پاک — ۱۲ هفته‌ای")
+        self.txt_title.installEventFilter(self._enter_filter)
+        self.txt_title.textEdited.connect(self._on_title_edited)
 
-        # Row 1: Title + Athlete + Template
-        row_top = QHBoxLayout()
-        row_top.setSpacing(8)
-
-        lbl_title = QLabel("عنوان رژیم:")
-        self.txt_title = QLineEdit()
-        self.txt_title.setFixedHeight(30)
-        self.txt_title.setPlaceholderText("مثلاً: رژیم افزایش حجم عضلانی")
-        self.txt_title.textEdited.connect(lambda: self._snapshot_change())
-
-        lbl_top_member = QLabel("ورزشکار:")
-        self.combo_member_top = SearchableComboBox(placeholder="انتخاب ورزشکار...")
-        self.combo_member_top.setFixedHeight(30)
-        self.combo_member_top.setMinimumWidth(140)
-
-        lbl_tpl = QLabel("الگوهای آماده:")
-        self.combo_templates = QComboBox()
-        self.combo_templates.setFixedHeight(30)
-        self.combo_templates.addItem("--- انتخاب الگوی آماده رژیم از بانک ---", None)
-        self.load_template_dropdown()
-        self.combo_templates.currentIndexChanged.connect(self.on_template_selected)
-
-        row_top.addWidget(lbl_title)
-        row_top.addWidget(self.txt_title, 2)
-        row_top.addWidget(lbl_top_member)
-        row_top.addWidget(self.combo_member_top, 2)
-        row_top.addWidget(lbl_tpl)
-        row_top.addWidget(self.combo_templates, 2)
-        layout_details.addLayout(row_top)
-
-        # Row 2: Goal + Days + TDEE + Quick Buttons + Total Calories + Status
-        row_cal = QHBoxLayout()
-        row_cal.setSpacing(6)
-
-        self._current_member_tdee = 0
-        self._foods_cache_by_id = {}
-
-        lbl_goal = QLabel("هدف:")
-        self.combo_goal = QComboBox()
-        self.combo_goal.setFixedHeight(30)
-        self.combo_goal.setFixedWidth(156)
-        self.combo_goal.view().setMinimumWidth(190)
-        self.combo_goal.setStyleSheet("""
-            QComboBox {
-                padding-right: 8px;
-                padding-left: 22px;
-                font-size: 12px;
-            }
-            QComboBox QAbstractItemView::item {
-                min-height: 28px;
-                padding: 4px 8px;
-            }
-        """)
-        self.combo_goal.addItem("عضله‌سازی", "muscle_gain")
-        self.combo_goal.addItem("کاهش وزن و چربی‌سوزی", "weight_loss")
-        self.combo_goal.addItem("افزایش وزن", "weight_gain")
-        self.combo_goal.addItem("تثبیت وزن", "maintenance")
-        self.combo_goal.currentIndexChanged.connect(self._on_goal_changed)
-
-        lbl_days = QLabel("روزها:")
-        self.combo_days = QComboBox()
-        self.combo_days.setFixedHeight(30)
-        self.combo_days.setMinimumWidth(135)
-        self.combo_days.setMaximumWidth(160)
-        self.combo_days.view().setMinimumWidth(170)
-        self.combo_days.addItem("📅 شنبه تا جمعه", "7_days")
-        self.combo_days.addItem("📅 تمرینی و استراحت", "training_rest")
-        self.combo_days.addItem("📅 ۲ روز در هفته", "2_days")
-        self.combo_days.addItem("📅 ۳ روز در هفته", "3_days")
-        self.combo_days.addItem("📅 ۴ روز در هفته", "4_days")
-        self.combo_days.addItem("📅 ۵ روز در هفته", "5_days")
-        self.combo_days.addItem("📅 ۶ روز در هفته", "6_days")
-        self.combo_days.addItem("📅 کلیه روزها (ثابت)", "all_days")
-        self.combo_days.currentIndexChanged.connect(self.on_days_pattern_changed)
-
-        lbl_tdee = QLabel("TDEE:")
-        self.txt_member_tdee = QLineEdit("0")
-        self.txt_member_tdee.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_member_tdee.setFixedWidth(138)
-        self.txt_member_tdee.setFixedHeight(30)
-        self.txt_member_tdee.textEdited.connect(self._on_manual_tdee_edited)
-
-        self.btn_tdee_p300 = QPushButton("+300")
-        self.btn_tdee_p300.setFixedSize(30, 24)
-        self.btn_tdee_p300.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_tdee_p300.setToolTip("افزودن ۳۰۰ کیلوکالری به TDEE")
-        self.btn_tdee_p300.clicked.connect(lambda: self.adjust_tdee(300))
-
-        self.btn_tdee_p500 = QPushButton("+500")
-        self.btn_tdee_p500.setFixedSize(30, 24)
-        self.btn_tdee_p500.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_tdee_p500.setToolTip("افزودن ۵۰۰ کیلوکالری به TDEE")
-        self.btn_tdee_p500.clicked.connect(lambda: self.adjust_tdee(500))
-
-        self.btn_tdee_m300 = QPushButton("-300")
-        self.btn_tdee_m300.setFixedSize(30, 24)
-        self.btn_tdee_m300.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_tdee_m300.setToolTip("کاستن ۳۰۰ کیلوکالری از TDEE")
-        self.btn_tdee_m300.clicked.connect(lambda: self.adjust_tdee(-300))
-
-        self.btn_tdee_m500 = QPushButton("-500")
-        self.btn_tdee_m500.setFixedSize(30, 24)
-        self.btn_tdee_m500.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_tdee_m500.setToolTip("کاستن ۵۰۰ کیلوکالری از TDEE")
-        self.btn_tdee_m500.clicked.connect(lambda: self.adjust_tdee(-500))
-
-        self.lbl_total_calories_title = QLabel("دریافتی:")
-        self.txt_total_calories = QLineEdit("‏0 کالری")
-        self.txt_total_calories.setReadOnly(True)
-        self.txt_total_calories.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_total_calories.setFixedWidth(78)
-        self.txt_total_calories.setFixedHeight(30)
-
-        self.lbl_calorie_comparison = QLabel("‏⚖️ بدون ورزشکار")
-        self.lbl_calorie_comparison.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_calorie_comparison.setFixedHeight(30)
-        self.lbl_calorie_comparison.setMinimumWidth(95)
-
-        row_cal.addWidget(lbl_goal)
-        row_cal.addWidget(self.combo_goal)
-        row_cal.addWidget(lbl_days)
-        row_cal.addWidget(self.combo_days)
-        row_cal.addWidget(lbl_tdee)
-        row_cal.addWidget(self.txt_member_tdee)
-        row_cal.addWidget(self.btn_tdee_p300)
-        row_cal.addWidget(self.btn_tdee_p500)
-        row_cal.addWidget(self.btn_tdee_m300)
-        row_cal.addWidget(self.btn_tdee_m500)
-        row_cal.addSpacing(4)
-        row_cal.addWidget(self.lbl_total_calories_title)
-        row_cal.addWidget(self.txt_total_calories)
-        row_cal.addWidget(self.lbl_calorie_comparison, 1)
-        layout_details.addLayout(row_cal)
-
-        self.lbl_cal_warn = MicroWarningLabel()
-        layout_details.addWidget(self.lbl_cal_warn)
-
-        # Row 3: Macronutrients Target Engine & Balance Cards
-        self._setup_macro_cards(layout_details)
-
-        self.form_details_curtain = AnimatedAccordionCurtain(self.form_details_widget, form_box, duration_ms=340)
-        layout_form.addWidget(self.form_details_curtain)
-        layout.addWidget(form_box)
-
-        # Tabs container wrapping self.tabs and independent fixed top-left action buttons
-        self.tabs_wrapper = QWidget()
-        tabs_wrapper_layout = QVBoxLayout(self.tabs_wrapper)
-        tabs_wrapper_layout.setContentsMargins(0, 0, 0, 0)
-        tabs_wrapper_layout.setSpacing(0)
-
-        # Tabs for Meals
-        self.tabs = QTabWidget()
-        self.tabs.setMovable(True)
-        self.tabs.tabBar().tabMoved.connect(self._on_tab_moved)
-        self.tabs.currentChanged.connect(self._on_tabs_current_changed)
-        tabs_wrapper_layout.addWidget(self.tabs)
-
-        self.table_actions_bar = self._create_table_action_toolbar(self.tabs_wrapper)
-        layout.addWidget(self.tabs_wrapper)
-        self.setup_meal_tabs()
-
-        # Assignment Box & Actions
-        assign_box = QGroupBox("تخصیص برنامه تغذیه به ورزشکار")
-        assign_box.setObjectName("assign_plan_box")
-        layout_assign = QHBoxLayout(assign_box)
-
-        self.combo_member = SearchableComboBox(placeholder="جستجو یا تایپ نام ورزشکار...")
-        self.combo_member.setFixedHeight(36)
-        self.combo_member.setMinimumWidth(260)
-
-        self.combo_member.currentIndexChanged.connect(self._on_bottom_member_changed)
-        self.combo_member.currentTextChanged.connect(lambda t: self._on_member_text_matched(self.combo_member, t))
+        lbl_member = QLabel("ورزشکار:", self.header_card)
+        lbl_member.setObjectName("nutr_field_label")
+        self.combo_member_top = SearchableComboBox(self.header_card, placeholder="انتخاب ورزشکار")
+        self.combo_member_top.setObjectName("nutr_member_combo")
+        self.combo_member_top.setFixedHeight(32)
+        self.combo_member_top.setMinimumWidth(135)
+        self.combo_member_top.installEventFilter(self._wheel_filter)
         self.combo_member_top.currentIndexChanged.connect(self._on_top_member_changed)
         self.combo_member_top.currentTextChanged.connect(lambda t: self._on_member_text_matched(self.combo_member_top, t))
+        # Single unified athlete picker (attribute alias only — NO duplicate footer dropdown!)
+        self.combo_member = self.combo_member_top
+
+        lbl_tpl = QLabel("الگو:", self.header_card)
+        lbl_tpl.setObjectName("nutr_field_label")
+        self.combo_templates = NoWheelComboBox(self.header_card)
+        self.combo_templates.setObjectName("nutr_templates_combo")
+        self.combo_templates.setFixedHeight(32)
+        self.combo_templates.setMinimumWidth(135)
+        self.combo_templates.view().setMinimumWidth(240)
+        self.combo_templates.installEventFilter(self._wheel_filter)
+        self.combo_templates.currentIndexChanged.connect(self.on_template_selected)
+
+        # Hidden compatibility adapter combo bidirectionally synced with Row 2 Goal Pills
+        self.combo_goal = NoWheelComboBox(self.header_card)
+        self.combo_goal.setObjectName("nutr_goal_combo")
+        for g in NUTRITION_GOAL_OPTIONS:
+            self.combo_goal.addItem(g["label"], g["key"])
+        self.combo_goal.currentIndexChanged.connect(self._on_goal_changed)
+        self.combo_goal.hide()
+
+        lbl_days = QLabel("روزها:", self.header_card)
+        lbl_days.setObjectName("nutr_field_label")
+        self.combo_days = NoWheelComboBox(self.header_card)
+        self.combo_days.setObjectName("nutr_days_combo")
+        self.combo_days.setFixedHeight(32)
+        self.combo_days.setFixedWidth(176)
+        self.combo_days.view().setMinimumWidth(210)
+        self.combo_days.installEventFilter(self._wheel_filter)
+        for mode_key, mode_label in DAYS_MODE_OPTIONS:
+            self.combo_days.addItem(f"\u200f{mode_label}", mode_key)
+        self.combo_days.currentIndexChanged.connect(self.on_days_pattern_changed)
+
+        r1.addWidget(lbl_title)
+        r1.addWidget(self.txt_title, 3)
+        r1.addWidget(lbl_member)
+        r1.addWidget(self.combo_member_top, 2)
+        r1.addWidget(lbl_tpl)
+        r1.addWidget(self.combo_templates, 2)
+        r1.addWidget(lbl_days)
+        r1.addWidget(self.combo_days)
+        hdr_lay.addLayout(r1)
+
+        self._hdr_sep = QFrame(self.header_card)
+        self._hdr_sep.setFixedHeight(1)
+        hdr_lay.addWidget(self._hdr_sep)
+
+        # Row 2: 4 Goal Pills | HealthSeverityHeaderWidget | Borderless Floating Macro Pills
+        r2 = QHBoxLayout()
+        r2.setSpacing(6)
+
+        goal_wrap = QHBoxLayout()
+        goal_wrap.setSpacing(5)
+        for g_key, g_label in _GOAL_PILL_OPTIONS:
+            btn = QPushButton(g_label, self.header_card)
+            btn.setObjectName(f"nutr_goal_pill_{g_key}")
+            btn.setFixedHeight(27)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _=False, gk=g_key: self._select_goal(gk))
+            self.goal_buttons[g_key] = btn
+            goal_wrap.addWidget(btn)
+        r2.addLayout(goal_wrap)
+        r2.addStretch(1)
+
+        self.health_header = HealthSeverityHeaderWidget(self.header_card)
+        r2.addWidget(self.health_header)
+        r2.addStretch(1)
+
+        # Borderless floating macro pills (always visible in Row 2 so header never jumps)
+        self.collapsed_macro_pill = QFrame(self.header_card)
+        self.collapsed_macro_pill.setObjectName("collapsed_macro_summary_pill")
+        self.collapsed_macro_pill.setFixedHeight(26)
+        self.collapsed_macro_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        cmp_lay = QHBoxLayout(self.collapsed_macro_pill)
+        cmp_lay.setContentsMargins(0, 0, 0, 0)
+        cmp_lay.setSpacing(5)
+        cmp_lay.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+        self._lbl_cmp_pct = QLabel(_ltr("0%"), self.collapsed_macro_pill)
+        self._lbl_cmp_kcal = QLabel(_ltr("0 / 0 kcal"), self.collapsed_macro_pill)
+        self._lbl_cmp_p = QLabel(_ltr("P:0/0g"), self.collapsed_macro_pill)
+        self._lbl_cmp_c = QLabel(_ltr("C:0/0g"), self.collapsed_macro_pill)
+        self._lbl_cmp_f = QLabel(_ltr("F:0/0g"), self.collapsed_macro_pill)
+        for lbl in (
+            self._lbl_cmp_pct,
+            self._lbl_cmp_kcal,
+            self._lbl_cmp_p,
+            self._lbl_cmp_c,
+            self._lbl_cmp_f,
+        ):
+            lbl.setFixedHeight(26)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            cmp_lay.addWidget(lbl)
+        r2.addWidget(self.collapsed_macro_pill)
+
+        # Undo/Redo rocker placed at far left of Header Row 2 (Option 2)
+        self.undo_redo_rocker = UndoRedoRockerWidget(height=26, width=132, parent=self.header_card)
+        self.undo_redo_rocker.undo_clicked.connect(self.undo)
+        self.undo_redo_rocker.redo_clicked.connect(self.redo)
+        self.btn_undo = self.undo_redo_rocker.undo_proxy
+        self.btn_redo = self.undo_redo_rocker.redo_proxy
+        self._undo_buttons = [self.btn_undo]
+        self._redo_buttons = [self.btn_redo]
+        r2.addWidget(self.undo_redo_rocker)
+        hdr_lay.addLayout(r2)
+
+        # Collapsible 3-column medical alerts drawer
+        hdr_lay.addWidget(self.health_header.drawer)
+        root.addWidget(self.header_card)
+
+        # ---- Split Body (RTL: Right = QuickFoodLibraryRail 340px, Left = Unified Main Card) ----
+        workspace = QHBoxLayout()
+        workspace.setSpacing(10)
+        self._workspace_lay = workspace
+
+        self._rail_host = QWidget(self)
+        self._rail_host.setObjectName("nutr_rail_host")
+        self._rail_host.setFixedWidth(_RAIL_WIDTH)
+        rh_lay = QHBoxLayout(self._rail_host)
+        rh_lay.setContentsMargins(0, 0, 0, 0)
+        rh_lay.setSpacing(0)
+        rh_lay.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.food_rail = QuickFoodLibraryRail(self._rail_host)
+        self.food_rail.food_add_requested.connect(self._on_rail_add_single)
+        self.food_rail.batch_add_requested.connect(self._on_rail_batch_add)
+        self.food_rail.custom_food_requested.connect(self._on_custom_food_requested)
+        self.food_rail.tdee_adjusted.connect(self.adjust_tdee)
+        self.food_rail.tdee_edited.connect(self._on_manual_tdee_edited)
+        self.food_rail.apply_target_to_tdee_clicked.connect(self._sync_tdee_with_macro_target)
+        self.food_rail.target_macro_edited.connect(self._on_target_macro_edited)
+        self.food_rail.factor_macro_edited.connect(self._on_factor_macro_edited)
+        self.food_rail.suggestion_requested.connect(self.show_macro_suggestions)
+        self.food_rail.rail_mode_changed.connect(self._on_rail_mode_changed)
+        self.food_rail.set_rail_mode("food", animate=False)
+        rh_lay.addWidget(self.food_rail)
+        workspace.addWidget(self._rail_host)
+
+        # Direct compatibility aliases exposed on NutritionEditorView
+        self.rings_card = self.food_rail.rings_card
+        self.txt_member_tdee = self.rings_card.txt_member_tdee
+        self.btn_tdee_p300 = self.rings_card.btn_tdee_p300
+        self.btn_tdee_p500 = self.rings_card.btn_tdee_p500
+        self.btn_tdee_m300 = self.rings_card.btn_tdee_m300
+        self.btn_tdee_m500 = self.rings_card.btn_tdee_m500
+        self.txt_target_p = self.rings_card.txt_target_p
+        self.txt_target_c = self.rings_card.txt_target_c
+        self.txt_target_f = self.rings_card.txt_target_f
+        self.txt_factor_p = self.rings_card.txt_factor_p
+        self.txt_factor_c = self.rings_card.txt_factor_c
+        self.txt_factor_f = self.rings_card.txt_factor_f
+        self.btn_apply_tdee = self.rings_card.btn_apply_tdee
+        self.btn_sync_tdee = self.btn_apply_tdee
+        self.btn_suggest_gap = self.rings_card.btn_suggest_gap
+        self.btn_suggest_p = self.rings_card.btn_suggest_p
+        self.btn_suggest_c = self.rings_card.btn_suggest_c
+        self.btn_suggest_f = self.rings_card.btn_suggest_f
+        self.txt_member_tdee.installEventFilter(self._enter_filter)
+
+        self._rail_anim = QVariantAnimation(self)
+        self._rail_anim.setDuration(240)
+        self._rail_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._rail_anim.valueChanged.connect(self._on_rail_anim_tick)
+        self._rail_anim.finished.connect(self._on_rail_anim_finished)
+
+        # Unified Center Main Card (Shared Toolbar + Single-Day Table / Weekly Kanban Stack)
+        self.main_card = QFrame(self)
+        self.main_card.setObjectName("studio_main_card")
+        mc_lay = QVBoxLayout(self.main_card)
+        mc_lay.setContentsMargins(11, 10, 11, 10)
+        mc_lay.setSpacing(8)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(6)
+
+        self.btn_toggle_rail = AnimatedRailToggleButton(self.main_card)
+        self.btn_toggle_rail.setToolTip("نمایش یا مخفی کردن پنل کناری (بانک مواد غذایی و حلقه‌های ماکرو)")
+        self.btn_toggle_rail.clicked.connect(lambda: self.toggle_side_rail(animate=True))
+        toolbar.addWidget(self.btn_toggle_rail)
+
+        self._tabs_scroll = QScrollArea(self.main_card)
+        self._tabs_scroll.setObjectName("nutr_day_tabs_scroll")
+        self._tabs_scroll.setWidgetResizable(True)
+        self._tabs_scroll.setFixedHeight(36)
+        self._tabs_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._tabs_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._tabs_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.day_tabs_bar = DraggableDayTabBar(self._tabs_scroll)
+        self.day_tabs_bar.day_selected.connect(lambda idx: self._select_day(idx, switch_to_day_view=False))
+        self.day_tabs_bar.day_moved.connect(self._on_day_moved)
+        self.day_tabs_bar.day_delete_requested.connect(self._on_day_delete_requested)
+        self._tabs_scroll.setWidget(self.day_tabs_bar)
+        toolbar.addWidget(self._tabs_scroll, 1)
+
+        self.lbl_board_hdr = QLabel("نمای هفتگی • وعده‌ها را بین روزها بکشید (Ctrl برای کپی)", self.main_card)
+        self.lbl_board_hdr.setObjectName("nutr_board_hdr_label")
+        self.lbl_board_hdr.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_board_hdr.hide()
+        toolbar.addWidget(self.lbl_board_hdr, 1)
+
+        self.view_switcher = SlidingViewSwitcher(self.main_card)
+        self.view_switcher.view_changed.connect(self._set_view_mode)
+        toolbar.addWidget(self.view_switcher)
+        mc_lay.addLayout(toolbar)
+
+        self._main_sep = QFrame(self.main_card)
+        self._main_sep.setFixedHeight(1)
+        mc_lay.addWidget(self._main_sep)
+
+        self.content_stack = QStackedWidget(self.main_card)
+        self.content_stack.setObjectName("nutr_content_stack")
+
+        # --- Page 0: Single-Day Table Workspace ---
+        self._day_page = QWidget(self.content_stack)
+        self._day_page.setObjectName("nutr_day_page")
+        dp_lay = QVBoxLayout(self._day_page)
+        dp_lay.setContentsMargins(0, 0, 0, 0)
+        dp_lay.setSpacing(7)
+
+        # Meal Bar Row: scrollable MealPillTabBar + Note Toggle + Add Food
+        meal_bar = QHBoxLayout()
+        meal_bar.setContentsMargins(0, 0, 0, 0)
+        meal_bar.setSpacing(6)
+
+        self._meal_pills_scroll = QScrollArea(self._day_page)
+        self._meal_pills_scroll.setObjectName("nutr_meal_pills_scroll")
+        self._meal_pills_scroll.setWidgetResizable(True)
+        self._meal_pills_scroll.setFixedHeight(34)
+        self._meal_pills_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._meal_pills_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._meal_pills_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._meal_pills_host = QWidget(self._meal_pills_scroll)
+        self._meal_pills_host.setObjectName("nutr_meal_pills_host")
+        mph_lay = QHBoxLayout(self._meal_pills_host)
+        mph_lay.setContentsMargins(0, 0, 0, 0)
+        mph_lay.setSpacing(0)
+        self.meal_pill_bar = MealPillTabBar(self._meal_pills_host)
+        self.meal_pill_bar.meal_selected.connect(self._on_meal_activated)
+        self.meal_pill_bar.meal_moved.connect(
+            lambda src, dst: self._on_kanban_meal_moved(self._active_day_idx, src, self._active_day_idx, dst)
+        )
+        self.meal_pill_bar.meal_copied.connect(
+            lambda src, dst: self._on_kanban_meal_copied(self._active_day_idx, src, self._active_day_idx, dst)
+        )
+        mph_lay.addWidget(self.meal_pill_bar)
+        mph_lay.addStretch(1)
+        self._meal_pills_scroll.setWidget(self._meal_pills_host)
+        meal_bar.addWidget(self._meal_pills_scroll, 1)
+
+        self.btn_meal_note_toggle = QPushButton("یادداشت وعده", self._day_page)
+        self.btn_meal_note_toggle.setObjectName("meal_note_toggle_btn")
+        self.btn_meal_note_toggle.setFixedHeight(30)
+        self.btn_meal_note_toggle.setMinimumWidth(116)
+        self.btn_meal_note_toggle.setIconSize(QSize(12, 12))
+        self.btn_meal_note_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_meal_note_toggle.setToolTip("مشاهده یا ویرایش یادداشت مربی برای وعده فعال")
+        self.btn_meal_note_toggle.clicked.connect(self._toggle_active_meal_note)
+        meal_bar.addWidget(self.btn_meal_note_toggle)
+
+        self.btn_meal_add_food = QPushButton("افزودن غذا", self._day_page)
+        self.btn_meal_add_food.setObjectName("meal_add_food_btn")
+        self.btn_meal_add_food.setFixedHeight(30)
+        self.btn_meal_add_food.setMinimumWidth(96)
+        self.btn_meal_add_food.setIconSize(QSize(12, 12))
+        self.btn_meal_add_food.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_meal_add_food.setToolTip("افزودن غذا به وعده فعال")
+        self.btn_meal_add_food.clicked.connect(lambda: self._on_meal_add_food_clicked(self._active_meal_key))
+        meal_bar.addWidget(self.btn_meal_add_food)
+        dp_lay.addLayout(meal_bar)
+
+        # Collapsible Amber Meal Note Strip (hidden by default)
+        self._meal_note_wrap = QWidget(self._day_page)
+        self._meal_note_wrap.setObjectName("meal_note_wrap")
+        mnw_lay = QVBoxLayout(self._meal_note_wrap)
+        mnw_lay.setContentsMargins(0, 0, 0, 0)
+        mnw_lay.setSpacing(0)
+
+        self._meal_note_box = QFrame(self._meal_note_wrap)
+        self._meal_note_box.setObjectName("meal_note_box")
+        mnb_lay = QVBoxLayout(self._meal_note_box)
+        mnb_lay.setContentsMargins(8, 5, 8, 5)
+        mnb_lay.setSpacing(3)
+
+        self._lbl_meal_note_caption = QLabel("یادداشت مربی برای این وعده:", self._meal_note_box)
+        self._lbl_meal_note_caption.setObjectName("meal_note_caption")
+        self.txt_meal_note = QTextEdit(self._meal_note_box)
+        self.txt_meal_note.setObjectName("meal_note_input")
+        self.txt_meal_note.setFixedHeight(34)
+        self.txt_meal_note.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.txt_meal_note.setPlaceholderText("نکته یا جایگزین پیشنهادی برای کل این وعده")
+        self.txt_meal_note.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.txt_meal_note.textChanged.connect(self._on_active_meal_note_text_changed)
+        mnb_lay.addWidget(self._lbl_meal_note_caption)
+        mnb_lay.addWidget(self.txt_meal_note)
+        mnw_lay.addWidget(self._meal_note_box)
+        self._meal_note_wrap.hide()
+        dp_lay.addWidget(self._meal_note_wrap)
+
+        # Fixed Column Header
+        self.table_header = NutritionTableHeader(self._day_page)
+        dp_lay.addWidget(self.table_header)
+
+        # Seamless Scrollable Rows Container
+        self._rows_box = QFrame(self._day_page)
+        self._rows_box.setObjectName("nutr_rows_box")
+        rb_lay = QVBoxLayout(self._rows_box)
+        rb_lay.setContentsMargins(8, 8, 8, 8)
+        rb_lay.setSpacing(0)
+
+        self.meals_scroll = QScrollArea(self._rows_box)
+        self.meals_scroll.setObjectName("nutr_meals_scroll")
+        self.meals_scroll.setWidgetResizable(True)
+        self.meals_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.meals_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.meals_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.meals_scroll.verticalScrollBar().valueChanged.connect(self._on_meals_scrolled)
+
+        self._meals_host = QWidget(self.meals_scroll)
+        self._meals_host.setObjectName("nutr_meals_host")
+        self._meals_lay = QVBoxLayout(self._meals_host)
+        self._meals_lay.setContentsMargins(0, 0, 0, 0)
+        self._meals_lay.setSpacing(6)
+        self.meals_scroll.setWidget(self._meals_host)
+        rb_lay.addWidget(self.meals_scroll, 1)
+        dp_lay.addWidget(self._rows_box, 1)
+
+        # Bottom Meal Summary Footer
+        self._meal_sum_bar = QFrame(self._day_page)
+        self._meal_sum_bar.setObjectName("nutr_meal_summary_bar")
+        self._meal_sum_bar.setFixedHeight(34)
+        ms_lay = QHBoxLayout(self._meal_sum_bar)
+        ms_lay.setContentsMargins(10, 0, 10, 0)
+        ms_lay.setSpacing(6)
+
+        self._lbl_meal_sum_title = QLabel("مجموع وعده ناهار (شنبه): 0 قلم", self._meal_sum_bar)
+        self._lbl_meal_sum_title.setObjectName("nutr_meal_sum_title")
+        self._lbl_meal_sum_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._lbl_meal_sum_kcal = QLabel(_ltr("0 kcal"), self._meal_sum_bar)
+        self._lbl_meal_sum_p = QLabel(_ltr("P:0g"), self._meal_sum_bar)
+        self._lbl_meal_sum_c = QLabel(_ltr("C:0g"), self._meal_sum_bar)
+        self._lbl_meal_sum_f = QLabel(_ltr("F:0g"), self._meal_sum_bar)
+        for lbl in (
+            self._lbl_meal_sum_kcal,
+            self._lbl_meal_sum_p,
+            self._lbl_meal_sum_c,
+            self._lbl_meal_sum_f,
+        ):
+            lbl.setFixedHeight(24)
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        ms_lay.addWidget(self._lbl_meal_sum_title)
+        ms_lay.addStretch(1)
+        ms_lay.addWidget(self._lbl_meal_sum_kcal)
+        ms_lay.addWidget(self._lbl_meal_sum_p)
+        ms_lay.addWidget(self._lbl_meal_sum_c)
+        ms_lay.addWidget(self._lbl_meal_sum_f)
+        dp_lay.addWidget(self._meal_sum_bar)
+
+        self.content_stack.addWidget(self._day_page)
+
+        # --- Page 1: Weekly Kanban View ---
+        self.kanban_board = NutritionWeeklyKanbanWidget(self.content_stack)
+        self.kanban_board.day_clicked.connect(lambda idx: self._select_day(idx, switch_to_day_view=True))
+        self.kanban_board.meal_moved.connect(self._on_kanban_meal_moved)
+        self.kanban_board.meal_copied.connect(self._on_kanban_meal_copied)
+        self.kanban_board.days_reordered.connect(self._on_day_moved)
+        self.content_stack.addWidget(self.kanban_board)
+
+        mc_lay.addWidget(self.content_stack, 1)
+        workspace.addWidget(self.main_card, 1)
+        root.addLayout(workspace, 1)
+        self._sync_collapsed_macro_pill_visibility()
+
+        # ---- Fixed Footer Action Bar (ZERO duplicate athlete dropdown!) ----
+        self.footer_card = QFrame(self)
+        self.footer_card.setObjectName("nutr_footer_card")
+        ftr_lay = QHBoxLayout(self.footer_card)
+        ftr_lay.setContentsMargins(12, 8, 12, 8)
+        ftr_lay.setSpacing(9)
+
+        self.btn_water_notes = QPushButton("هدف آب و یادداشت کلی رژیم", self.footer_card)
+        self.btn_water_notes.setObjectName("btn_water_notes")
+        self.btn_water_notes.setFixedHeight(34)
+        self.btn_water_notes.setIconSize(QSize(13, 13))
+        self.btn_water_notes.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_water_notes.setToolTip("تنظیم هدف مصرف آب روزانه و یادداشت کلی برنامه غذایی")
+        self.btn_water_notes.clicked.connect(self._open_water_and_notes_dialog)
+
+        self.btn_save_template = QPushButton("ذخیره الگوی رژیم در بانک", self.footer_card)
+        self.btn_save_template.setObjectName("secondary_button")
+        self.btn_save_template.setFixedHeight(36)
+        self.btn_save_template.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_template.clicked.connect(lambda: self.save_plan(auto_reset=True))
+        self.btn_save = self.btn_save_template
+
+        self.btn_assign = QPushButton("تخصیص به ورزشکار", self.footer_card)
+        self.btn_assign.setObjectName("nutrition_assign_primary_btn")
+        self.btn_assign.setFixedHeight(36)
+        self.btn_assign.setIconSize(QSize(14, 14))
+        self.btn_assign.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_assign.clicked.connect(self.assign_plan)
+
+        ftr_lay.addWidget(self.btn_water_notes)
+        ftr_lay.addStretch(1)
+        ftr_lay.addWidget(self.btn_save_template)
+        ftr_lay.addWidget(self.btn_assign)
+        root.addWidget(self.footer_card)
+
+        # Load dropdown data
         self.load_members_dropdown()
+        self.load_template_dropdown()
 
-        btn_save = QPushButton("💾 ذخیره الگوی رژیم در بانک")
-        btn_save.setObjectName("secondary_button")
-        btn_save.clicked.connect(self.save_plan)
+        # Floating Smart Validation Callout & Toast
+        self.validation_callout = SmartValidationCallout(self)
+        self.validation_callout.prev_clicked.connect(lambda: self._focus_validation_error(self._val_idx - 1))
+        self.validation_callout.next_clicked.connect(lambda: self._focus_validation_error(self._val_idx + 1))
+        self.validation_callout.fix_confirmed.connect(self._confirm_current_validation_fix)
+        self.validation_callout.closed.connect(self._clear_validation_highlights)
 
-        btn_assign = QPushButton("✅ تخصیص به ورزشکار")
-        btn_assign.clicked.connect(self.assign_plan)
+        self._toast_lbl = QLabel("", self)
+        self._toast_lbl.setObjectName("nutr_toast_lbl")
+        self._toast_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._toast_lbl.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.setInterval(2600)
+        self._toast_timer.timeout.connect(self._toast_lbl.hide)
 
-        layout_assign.addWidget(QLabel("انتخاب ورزشکار:"))
-        layout_assign.addWidget(self.combo_member)
-        layout_assign.addStretch()
-        layout_assign.addWidget(btn_save)
-        layout_assign.addWidget(btn_assign)
+    # =====================================================================
+    # THEME STYLING (Dark & Light live switching, Rule 10 compliant)
+    # =====================================================================
 
-        layout.addWidget(assign_box)
+    def apply_theme(self, tokens: Optional[dict] = None) -> None:
+        tok = tokens if tokens is not None else get_studio_tokens()
+        mc = _macro_colors(tok)
 
-    def _on_member_text_matched(self, combo: QComboBox, text: str):
+        self.header_card.setStyleSheet(f"""
+            QFrame#nutr_header_card {{
+                background-color: {tok["surface"]};
+                border: 1px solid {tok["border"]};
+                border-radius: 12px;
+            }}
+            QLabel#nutr_field_label {{
+                color: {tok["muted"]};
+                font-size: 11px;
+                font-weight: bold;
+                background: transparent;
+                border: none;
+            }}
+            QLineEdit#nutr_title_input,
+            QComboBox#nutr_member_combo,
+            QComboBox#nutr_templates_combo,
+            QComboBox#nutr_goal_combo,
+            QComboBox#nutr_days_combo {{
+                background-color: {tok["input_bg"]};
+                border: 1px solid {tok["input_border"]};
+                border-radius: 8px;
+                color: {tok["text"]};
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0px 8px;
+            }}
+            QLineEdit#nutr_title_input:focus,
+            QComboBox#nutr_member_combo:focus,
+            QComboBox#nutr_templates_combo:focus,
+            QComboBox#nutr_goal_combo:focus,
+            QComboBox#nutr_days_combo:focus {{
+                border-color: {tok["accent_bd"]};
+            }}
+            QFrame#collapsed_macro_summary_pill {{
+                background: transparent;
+                border: none;
+            }}
+        """)
+        self._hdr_sep.setStyleSheet(f"background-color: {tok['border']}; border: none;")
+        self._sync_goal_pill_styles(tok)
+
+        self._lbl_cmp_kcal.setStyleSheet(f"""
+            background-color: {tok["surface2"]};
+            color: {tok["text"]};
+            border: 1px solid {tok["border_strong"]};
+            border-radius: 8px;
+            padding: 0px 8px;
+            font-size: 10px;
+            font-weight: bold;
+        """)
+        for lbl, mkey in ((self._lbl_cmp_p, "protein"), (self._lbl_cmp_c, "carbs"), (self._lbl_cmp_f, "fat")):
+            lbl.setStyleSheet(f"""
+                background-color: {mc[mkey]["bg"]};
+                color: {mc[mkey]["fg"]};
+                border: 1px solid {mc[mkey]["bd"]};
+                border-radius: 8px;
+                padding: 0px 8px;
+                font-size: 10px;
+                font-weight: bold;
+            """)
+
+        self.main_card.setStyleSheet(f"""
+            QFrame#studio_main_card {{
+                background-color: {tok["surface"]};
+                border: 1px solid {tok["border"]};
+                border-radius: 12px;
+            }}
+        """)
+        self._main_sep.setStyleSheet(f"background-color: {tok['border']}; border: none;")
+
+        self._tabs_scroll.setStyleSheet(
+            f"QScrollArea#nutr_day_tabs_scroll {{ background: transparent; border: none; }} {_slim_scrollbar_qss(tok)}"
+        )
+        self.lbl_board_hdr.setStyleSheet(
+            f"color: {tok['text_soft']}; font-size: 11px; font-weight: bold; background: transparent; border: none;"
+        )
+        self.content_stack.setStyleSheet("QStackedWidget#nutr_content_stack { background: transparent; border: none; }")
+        self._day_page.setStyleSheet("QWidget#nutr_day_page { background: transparent; border: none; }")
+        self._meal_pills_scroll.setStyleSheet(
+            f"QScrollArea#nutr_meal_pills_scroll {{ background: transparent; border: none; }} {_slim_scrollbar_qss(tok)}"
+        )
+        self._meal_pills_host.setStyleSheet("QWidget#nutr_meal_pills_host { background: transparent; border: none; }")
+        self._meal_note_wrap.setStyleSheet("QWidget#meal_note_wrap { background: transparent; border: none; }")
+        self._meal_note_box.setStyleSheet(f"""
+            QFrame#meal_note_box {{
+                background-color: {tok["amber_bg"]};
+                border: 1px solid {tok["amber_bd"]};
+                border-radius: 8px;
+            }}
+        """)
+        self._lbl_meal_note_caption.setStyleSheet(
+            f"color: {tok['amber']}; font-size: 10px; font-weight: bold; background: transparent; border: none;"
+        )
+        self.txt_meal_note.setStyleSheet(f"""
+            QTextEdit#meal_note_input {{
+                background-color: {tok["input_bg"]};
+                color: {tok["text"]};
+                border: 1px solid {tok["amber_bd"]};
+                border-radius: 6px;
+                font-size: 11px;
+                padding: 3px 7px;
+            }}
+            QTextEdit#meal_note_input:focus {{
+                border-color: {tok["amber"]};
+            }}
+        """)
+        self.btn_meal_add_food.setIcon(_make_vector_icon(_draw_plus, 12, str(tok["accent_fg"])))
+        self.btn_meal_add_food.setStyleSheet(f"""
+            QPushButton#meal_add_food_btn {{
+                background-color: {tok["accent"]};
+                border: 1px solid {tok["accent"]};
+                border-radius: 8px;
+                color: {tok["accent_fg"]};
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0px 11px;
+            }}
+            QPushButton#meal_add_food_btn:hover {{
+                background-color: {tok["accent_hover"]};
+            }}
+        """)
+        self._rows_box.setStyleSheet(f"""
+            QFrame#nutr_rows_box {{
+                background-color: {tok["surface2"]};
+                border: 1px solid {tok["border"]};
+                border-radius: 10px;
+            }}
+        """)
+        self.meals_scroll.setStyleSheet(
+            f"QScrollArea#nutr_meals_scroll {{ background: transparent; border: none; }} {_slim_scrollbar_qss(tok)}"
+        )
+        self._meals_host.setStyleSheet("QWidget#nutr_meals_host { background: transparent; border: none; }")
+        self._meal_sum_bar.setStyleSheet(f"""
+            QFrame#nutr_meal_summary_bar {{
+                background-color: {tok["surface2"]};
+                border: 1px solid {tok["border"]};
+                border-radius: 9px;
+            }}
+        """)
+        self._lbl_meal_sum_title.setStyleSheet(
+            f"color: {tok['text_soft']}; font-size: 11px; font-weight: bold; background: transparent; border: none;"
+        )
+        self._lbl_meal_sum_kcal.setStyleSheet(f"""
+            background-color: {mc["kcal"]["bg"]};
+            color: {mc["kcal"]["fg"]};
+            border: 1px solid {mc["kcal"]["bd"]};
+            border-radius: 7px;
+            padding: 0px 8px;
+            font-size: 10px;
+            font-weight: bold;
+        """)
+        for lbl, mkey in (
+            (self._lbl_meal_sum_p, "protein"),
+            (self._lbl_meal_sum_c, "carbs"),
+            (self._lbl_meal_sum_f, "fat"),
+        ):
+            lbl.setStyleSheet(f"""
+                background-color: {mc[mkey]["bg"]};
+                color: {mc[mkey]["fg"]};
+                border: 1px solid {mc[mkey]["bd"]};
+                border-radius: 7px;
+                padding: 0px 8px;
+                font-size: 10px;
+                font-weight: bold;
+            """)
+
+        self._update_rail_toggle_style(tok)
+        self.food_rail.apply_theme(tok)
+        self.meal_pill_bar.apply_theme(tok)
+        self.table_header.apply_theme(tok)
+        for rc in self._active_row_cards:
+            rc.apply_theme(tok)
+        if getattr(self, "_empty_meal_lbl", None) is not None:
+            try:
+                self._empty_meal_lbl.setStyleSheet(
+                    f"color: {tok['muted']}; font-size: 11px; background: transparent; border: none; padding: 28px 16px;"
+                )
+            except RuntimeError:
+                self._empty_meal_lbl = None
+        self._sync_meal_note_ui(tok)
+        for card in self.meal_cards.values():
+            card.apply_theme(tok)
+        self.kanban_board.apply_theme(tok)
+
+        self.footer_card.setStyleSheet(f"""
+            QFrame#nutr_footer_card {{
+                background-color: {tok["surface"]};
+                border: 1px solid {tok["border"]};
+                border-radius: 12px;
+            }}
+            QPushButton#nutrition_assign_primary_btn {{
+                background-color: {tok["accent"]};
+                border: 1px solid {tok["accent"]};
+                border-radius: 9px;
+                color: {tok["accent_fg"]};
+                font-size: 12px;
+                font-weight: bold;
+                padding: 0px 18px;
+            }}
+            QPushButton#nutrition_assign_primary_btn:hover {{
+                background-color: {tok["accent_hover"]};
+            }}
+        """)
+        self.btn_assign.setIcon(_make_vector_icon(_draw_check_mark, 14, str(tok["accent_fg"])))
+        self._style_water_notes_button(tok)
+
+        self._toast_lbl.setStyleSheet(f"""
+            QLabel#nutr_toast_lbl {{
+                background-color: {tok["emerald"]};
+                color: #FFFFFF;
+                border: none;
+                border-radius: 10px;
+                padding: 8px 18px;
+                font-size: 12px;
+                font-weight: bold;
+            }}
+        """)
+        self._refresh_macro_displays(tok)
+
+    def _select_goal(self, goal_key: str) -> None:
+        idx = self.combo_goal.findData(goal_key)
+        if idx >= 0:
+            if self.combo_goal.currentIndex() != idx:
+                self.combo_goal.setCurrentIndex(idx)
+            else:
+                self._sync_goal_pill_styles()
+
+    def _sync_goal_pill_styles(self, tok: Optional[dict] = None) -> None:
+        t = tok if tok is not None else get_studio_tokens()
+        cur_goal = self.combo_goal.currentData() or "muscle_gain"
+        is_dark = bool(t.get("is_dark", True))
+        btn_pad = "0px 10px"
+        for gk, btn in self.goal_buttons.items():
+            active = (gk == cur_goal)
+            if active:
+                if is_dark:
+                    bg, bd, fg = t["crimson_bg"], t["crimson_bd"], t["rose"]
+                else:
+                    bg, bd, fg = t["accent_bg"], t["accent_bd"], t["accent"]
+                btn.setStyleSheet(f"""
+                    QPushButton#nutr_goal_pill_{gk} {{
+                        background-color: {bg};
+                        border: 1px solid {bd};
+                        border-radius: 13px;
+                        color: {fg};
+                        font-size: 11px;
+                        font-weight: bold;
+                        padding: {btn_pad};
+                    }}
+                """)
+            else:
+                btn.setStyleSheet(f"""
+                    QPushButton#nutr_goal_pill_{gk} {{
+                        background-color: {t["surface2"]};
+                        border: 1px solid {t["border_strong"]};
+                        border-radius: 13px;
+                        color: {t["text_soft"]};
+                        font-size: 11px;
+                        font-weight: bold;
+                        padding: {btn_pad};
+                    }}
+                    QPushButton#nutr_goal_pill_{gk}:hover {{
+                        border-color: {t["accent_bd"]};
+                        color: {t["text"]};
+                    }}
+                """)
+
+    def _sync_collapsed_macro_pill_visibility(self) -> None:
+        if not hasattr(self, "collapsed_macro_pill"):
+            return
+        self.collapsed_macro_pill.setVisible(True)
+
+    def _on_rail_mode_changed(self, _mode: str) -> None:
+        self._sync_collapsed_macro_pill_visibility()
+        if hasattr(self, "validation_callout") and self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+
+    def _style_water_notes_button(self, tok: Optional[dict] = None) -> None:
+        t = tok if tok is not None else get_studio_tokens()
+        has_water = bool(self._water_target_liters and self._water_target_liters > 0)
+        has_notes = bool(self._general_notes.strip())
+        if has_water or has_notes:
+            bg, fg, bd = t["sky_bg"], t["sky"], t["sky_bd"]
+            icon_c = str(t["sky"])
+        else:
+            bg, fg, bd = t["surface2"], t["text_soft"], t["border_strong"]
+            icon_c = str(t["sky"])
+        self.btn_water_notes.setIcon(_make_vector_icon(_draw_droplet, 13, icon_c))
+        self.btn_water_notes.setStyleSheet(f"""
+            QPushButton#btn_water_notes {{
+                background-color: {bg};
+                color: {fg};
+                border: 1px solid {bd};
+                border-radius: 17px;
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0px 14px;
+            }}
+            QPushButton#btn_water_notes:hover {{
+                border-color: {t["sky"]};
+                color: {t["text"]};
+            }}
+        """)
+
+    def _update_rail_toggle_style(self, tok: Optional[dict] = None) -> None:
+        t = tok if tok is not None else get_studio_tokens()
+        if self._rail_visible:
+            # Ensure crisp contrast when dark-theme accent is deep crimson (e.g. #8B0000 in crimson_fury)
+            if t.get("is_dark") and QColor(str(t["accent"])).lightness() < 110:
+                fg = str(t["rose"])
+                bg = str(t["crimson_bg"])
+                bd = str(t["crimson_bd"])
+            else:
+                fg = str(t["accent"])
+                bg = str(t["accent_bg"])
+                bd = str(t["accent_bd"])
+            self.btn_toggle_rail.set_icon_color(fg)
+            self.btn_toggle_rail.setStyleSheet(f"""
+                QPushButton#studio_rail_toggle_btn {{
+                    background-color: {bg};
+                    border: 1px solid {bd};
+                    border-radius: 8px;
+                    color: {fg};
+                    font-size: 11px;
+                    font-weight: bold;
+                    padding: 0px 8px;
+                }}
+            """)
+        else:
+            self.btn_toggle_rail.set_icon_color(str(t["text_soft"]))
+            self.btn_toggle_rail.setStyleSheet(f"""
+                QPushButton#studio_rail_toggle_btn {{
+                    background-color: {t["surface2"]};
+                    border: 1px solid {t["border_strong"]};
+                    border-radius: 8px;
+                    color: {t["text_soft"]};
+                    font-size: 11px;
+                    font-weight: bold;
+                    padding: 0px 8px;
+                }}
+                QPushButton#studio_rail_toggle_btn:hover {{
+                    border-color: {t["accent_bd"]};
+                    color: {t["text"]};
+                }}
+            """)
+
+    def _show_toast(self, message: str) -> None:
+        self._toast_lbl.setText(message)
+        self._toast_lbl.adjustSize()
+        self._position_toast()
+        self._toast_lbl.show()
+        self._toast_lbl.raise_()
+        self._toast_timer.start()
+
+    def _position_toast(self) -> None:
+        w = max(220, self._toast_lbl.sizeHint().width() + 28)
+        h = 36
+        self._toast_lbl.resize(w, h)
+        # Clear both footer card (~62px) and Kanban weekly summary bar (~48px)
+        self._toast_lbl.move((self.width() - w) // 2, max(12, self.height() - h - 118))
+
+    # =====================================================================
+    # RAIL COLLAPSE ANIMATION & VIEW SWITCHER
+    # =====================================================================
+
+    def _on_rail_anim_tick(self, value) -> None:
+        w = max(0, int(round(float(value))))
+        self._rail_host.setFixedWidth(w)
+        self._workspace_lay.setSpacing(int(round(10.0 * w / float(_RAIL_WIDTH))))
+        if self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+
+    def _on_rail_anim_finished(self) -> None:
+        if not self._rail_visible:
+            self._rail_host.hide()
+            self.food_rail.hide()
+            self._workspace_lay.setSpacing(0)
+        else:
+            self._rail_host.setFixedWidth(_RAIL_WIDTH)
+            self._workspace_lay.setSpacing(10)
+        self._sync_collapsed_macro_pill_visibility()
+        if self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+
+    def set_side_rail_visible(self, visible: bool, animate: bool = True) -> None:
+        target = bool(visible)
+        if self._rail_anim.state() == QVariantAnimation.State.Running:
+            self._rail_anim.stop()
+        self._rail_visible = target
+        self._update_rail_toggle_style()
+        self.btn_toggle_rail.set_panel_open(target, animate=animate)
+
+        if not animate:
+            self._rail_host.setFixedWidth(_RAIL_WIDTH if target else 0)
+            self._rail_host.setVisible(target)
+            self.food_rail.setVisible(target)
+            self._workspace_lay.setSpacing(10 if target else 0)
+            self._sync_collapsed_macro_pill_visibility()
+            if self.validation_callout.isVisible():
+                self.validation_callout.reposition()
+            return
+
+        start_w = self._rail_host.width() if self._rail_host.isVisible() else 0
+        end_w = _RAIL_WIDTH if target else 0
+        if target:
+            self._rail_host.setFixedWidth(start_w)
+            self._rail_host.show()
+            self.food_rail.show()
+        self._sync_collapsed_macro_pill_visibility()
+        self._rail_anim.setStartValue(float(start_w))
+        self._rail_anim.setEndValue(float(end_w))
+        self._rail_anim.start()
+
+    def toggle_side_rail(self, animate: bool = True) -> None:
+        self.set_side_rail_visible(not self._rail_visible, animate=animate)
+
+    def _set_view_mode(self, mode: str) -> None:
+        target = "board" if mode == "board" else "day"
+        self._view_mode = target
+        self.view_switcher.set_view(target, animate=True, emit_signal=False)
+        if target == "board":
+            self._tabs_scroll.hide()
+            self.lbl_board_hdr.show()
+            self.content_stack.setCurrentIndex(1)
+            self.kanban_board.set_days_data(
+                self._days_data, self._get_macro_targets_dict(), self._foods_by_id, self._active_day_idx
+            )
+        else:
+            self.lbl_board_hdr.hide()
+            self._tabs_scroll.show()
+            self.content_stack.setCurrentIndex(0)
+            self._sync_meal_cards_from_active_day()
+        if self.validation_callout.isVisible():
+            self.validation_callout.reposition()
+
+    # =====================================================================
+    # FOODS, MEMBERS & HEALTH DATA
+    # =====================================================================
+
+    def _reload_foods_cache(self) -> None:
+        try:
+            listed = list(NutritionService.get_all_foods(include_unlisted=False) or [])
+        except Exception:
+            listed = []
+
+        self._foods_cache = []
+        by_id_dict: Dict[int, dict] = {}
+        by_id_orm: Dict[int, Any] = {}
+        for f in listed:
+            d = _food_to_dict(f)
+            fid = int(d.get("id") or 0)
+            if fid <= 0:
+                continue
+            self._foods_cache.append(d)
+            by_id_dict[fid] = d
+            by_id_orm[fid] = f
+
+        # Preserve any already-cached unlisted foods referenced by items in the current plan
+        for fid, fd in self._foods_by_id.items():
+            if fid not in by_id_dict and fd.get("is_unlisted"):
+                by_id_dict[fid] = fd
+        for fid, fobj in self._foods_cache_by_id.items():
+            if fid not in by_id_orm:
+                by_id_orm[fid] = fobj
+
+        self._foods_by_id = by_id_dict
+        self._foods_cache_by_id = by_id_orm
+        self.food_rail.set_foods(self._foods_cache)
+
+    def _blank_item_dict(self) -> Dict[str, Any]:
+        return {
+            "food_id": None,
+            "custom_food_name": None,
+            "food_text": "",
+            "amount": 1.0,
+            "unit": "واحد",
+            "notes": "",
+        }
+
+    def _item_from_food(self, food: Any, amount: float = 1.0, notes: str = "") -> Dict[str, Any]:
+        fd = _food_to_dict(food)
+        fid = int(fd.get("id") or 0) or None
+        if fid is not None:
+            self._foods_by_id[fid] = fd
+        return {
+            "food_id": fid,
+            "custom_food_name": None,
+            "food_text": fd.get("name_fa", ""),
+            "amount": max(0.0, float(amount)),
+            "unit": fd.get("unit") or "100 گرم",
+            "notes": str(notes or ""),
+            "calories": float(fd.get("calories") or 0.0),
+            "protein_g": float(fd.get("protein_g") or 0.0),
+            "carbs_g": float(fd.get("carbs_g") or 0.0),
+            "fat_g": float(fd.get("fat_g") or 0.0),
+        }
+
+    def _on_member_text_matched(self, combo: QComboBox, text: str) -> None:
         clean = (text or "").strip()
         if not clean:
             if combo.currentIndex() != -1:
                 self._sync_member_combos(None)
             return
-        idx = combo.find_normalized_index(clean, allow_partial=False) if hasattr(combo, "find_normalized_index") else combo.findText(clean, Qt.MatchFlag.MatchExactly)
+        idx = (
+            combo.find_normalized_index(clean, allow_partial=False)
+            if hasattr(combo, "find_normalized_index")
+            else combo.findText(clean, Qt.MatchFlag.MatchExactly)
+        )
         if idx >= 0:
             m_id = combo.itemData(idx)
             if m_id != getattr(self, "_last_synced_member_id", None):
                 self._sync_member_combos(m_id)
+        else:
+            self._on_validation_field_edited("member")
 
-    def _sync_member_combos(self, member_id, recalculate_macros: bool = True):
+    def _sync_member_combos(self, member_id: Any, recalculate_macros: bool = True) -> None:
         self._last_synced_member_id = member_id
-        for cmb in (self.combo_member, self.combo_member_top):
-            cmb.blockSignals(True)
-            if member_id is not None:
-                idx = cmb.findData(member_id)
-                if idx >= 0:
-                    cmb.setCurrentIndex(idx)
-                else:
-                    cmb.set_empty()
+        self.combo_member_top.blockSignals(True)
+        if member_id is not None:
+            idx = self.combo_member_top.findData(member_id)
+            if idx >= 0:
+                self.combo_member_top.setCurrentIndex(idx)
             else:
-                cmb.set_empty()
-            cmb.blockSignals(False)
+                self.combo_member_top.set_empty()
+        else:
+            self.combo_member_top.set_empty()
+        self.combo_member_top.blockSignals(False)
+
         self.update_member_tdee_display(member_id, recalculate_macros=recalculate_macros)
+        self._refresh_member_health()
+        self._on_validation_field_edited("member")
 
-    def _on_bottom_member_changed(self, _index: int):
-        member_id = self.combo_member.currentData()
-        self._sync_member_combos(member_id)
-        self._snapshot_change()
-
-    def _on_top_member_changed(self, _index: int):
+    def _on_top_member_changed(self, _index: int = 0) -> None:
         member_id = self.combo_member_top.currentData()
         self._sync_member_combos(member_id)
         self._snapshot_change()
 
-    def _on_manual_tdee_edited(self, text: str):
-        persian_to_eng = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-        digits = "".join(ch for ch in text.translate(persian_to_eng) if ch.isdigit())
-        self._current_member_tdee = int(digits) if digits else 0
-        self.update_dynamic_calories()
-        self._snapshot_change()
-
-    def adjust_tdee(self, delta: int):
-        persian_to_eng = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-        cur_text = self.txt_member_tdee.text().translate(persian_to_eng)
-        digits = "".join(ch for ch in cur_text if ch.isdigit())
-        base_val = int(digits) if digits else (getattr(self, "_current_member_tdee", 0) or 0)
-
-        new_val = max(0, base_val + delta)
-        self._current_member_tdee = new_val
-        self.txt_member_tdee.setText(f"\u200f{new_val:,} کیلوکالری")
-        self.update_dynamic_calories()
-        self._snapshot_change()
-
-    def update_member_tdee_display(self, member_id=None, recalculate_macros: bool = True):
-        if member_id is None:
-            member_id = self.combo_member.currentData()
-        if not member_id:
-            self._current_member_tdee = 0
-            self._current_member_weight_kg = 0.0
-            self.txt_member_tdee.setText("0")
-            self.txt_member_tdee.setToolTip("با انتخاب ورزشکار، مقدار TDEE ایشان به صورت خودکار محاسبه و درج می‌شود.")
-            if recalculate_macros:
-                self._recalculate_target_macros_from_weight()
-            self.update_dynamic_calories()
-            return
-
-        from nemov.utils.bmr_calculator import calculate_bmr_tdee, calculate_age_from_shamsi
-        member = MemberService.get_member_by_id(member_id)
-        if not member:
-            self._current_member_tdee = 0
-            self._current_member_weight_kg = 0.0
-            self.txt_member_tdee.setText("0")
-            if recalculate_macros:
-                self._recalculate_target_macros_from_weight()
-            self.update_dynamic_calories()
-            return
-
-        h_cm = member.height_cm or 0.0
-        w_kg = member.initial_weight_kg or 0.0
-        if h_cm <= 0 or w_kg <= 0:
+    def _refresh_member_health(self) -> None:
+        member_id = self.combo_member_top.currentData()
+        m_name = self.combo_member_top.currentText().strip() if member_id else ""
+        health_rec = None
+        if member_id:
             try:
-                from nemov.services.assessment_service import AssessmentService
-                recs = AssessmentService.get_member_assessments(member_id)
-                if recs:
-                    if w_kg <= 0 and recs[0].weight_kg:
-                        w_kg = recs[0].weight_kg
-                    if h_cm <= 0 and getattr(recs[0], "height_cm", None):
-                        h_cm = recs[0].height_cm
+                health_rec = MemberService.get_health_record(member_id)
             except Exception:
-                pass
+                health_rec = None
+        summary = classify_member_health_alerts(health_rec)
+        self._health_summary = summary
+        self.health_header.set_alerts(summary, member_name=m_name)
+        self.food_rail.set_health_alerts(summary.get("all") or [])
 
-        self._current_member_weight_kg = w_kg
-        if recalculate_macros:
-            self._recalculate_target_macros_from_weight()
-
-        age = calculate_age_from_shamsi(member.birth_date_shamsi)
-        act_level = getattr(member, "activity_level", None) or "moderately_active"
-        bmr, tdee, pal, act_title, _ = calculate_bmr_tdee(h_cm, w_kg, age, member.gender, act_level)
-        self._current_member_tdee = tdee
-        if tdee > 0:
-            self.txt_member_tdee.setText(f"\u200f{tdee:,} کیلوکالری")
-            self.txt_member_tdee.setToolTip(
-                f"ورزشکار: {member.full_name} | BMR: {bmr:,} کیلوکالری | سطح فعالیت: {act_title} (ضریب {pal}) | TDEE: {tdee:,} کیلوکالری"
-            )
-        else:
-            self.txt_member_tdee.setText("\u200fنامشخص (قد/وزن؟)")
-            self.txt_member_tdee.setToolTip("قد یا وزن ورزشکار در پرونده ثبت نشده است.")
-        self.update_dynamic_calories()
-
-    def load_members_dropdown(self):
-        cur = self.combo_member.currentData()
-        if cur is None and hasattr(self, "combo_member_top"):
-            cur = self.combo_member_top.currentData()
-        members = MemberService.get_all_members()
+    def load_members_dropdown(self) -> None:
+        cur = self.combo_member_top.currentData()
+        typed_text = self.combo_member_top.currentText()
+        try:
+            members = MemberService.get_all_members() or []
+        except Exception:
+            members = []
         active_or_selected = [
             m for m in members
-            if m.status != "archived" or (cur is not None and m.id == cur)
+            if getattr(m, "status", "active") != "archived" or (cur is not None and m.id == cur)
         ]
-        for cmb in (self.combo_member, self.combo_member_top):
-            cmb.blockSignals(True)
-            cmb.clear()
-            for m in active_or_selected:
-                cmb.addItem(m.full_name, m.id)
-            if cur is not None:
-                idx = cmb.findData(cur)
-                if idx >= 0:
-                    cmb.setCurrentIndex(idx)
-                else:
-                    cmb.set_empty()
+        sel_member = None
+        if cur is not None and all(m.id != cur for m in active_or_selected):
+            try:
+                sel_member = MemberService.get_member_by_id(cur)
+            except Exception:
+                sel_member = None
+
+        self.combo_member_top.blockSignals(True)
+        self.combo_member_top.clear()
+        for m in active_or_selected:
+            self.combo_member_top.addItem(m.full_name, m.id)
+        if sel_member:
+            self.combo_member_top.addItem(sel_member.full_name, sel_member.id)
+        if cur is not None:
+            idx = self.combo_member_top.findData(cur)
+            if idx >= 0:
+                self.combo_member_top.setCurrentIndex(idx)
             else:
-                cmb.set_empty()
-            cmb.blockSignals(False)
+                self.combo_member_top.set_empty()
+        elif typed_text and typed_text.strip():
+            self.combo_member_top.setCurrentIndex(-1)
+            self.combo_member_top.setEditText(typed_text)
+        else:
+            self.combo_member_top.set_empty()
+        self.combo_member_top.blockSignals(False)
         self.update_member_tdee_display(cur, recalculate_macros=False)
 
-    def set_selected_member(self, member_id: int):
+    def set_selected_member(self, member_id: int) -> None:
         self.load_members_dropdown()
-        for cmb in (self.combo_member, self.combo_member_top):
-            if cmb.findData(member_id) < 0:
+        if member_id and self.combo_member_top.findData(member_id) < 0:
+            try:
                 m = MemberService.get_member_by_id(member_id)
-                if m:
-                    cmb.blockSignals(True)
-                    cmb.addItem(m.full_name, m.id)
-                    cmb.blockSignals(False)
+            except Exception:
+                m = None
+            if m:
+                self.combo_member_top.blockSignals(True)
+                self.combo_member_top.addItem(m.full_name, m.id)
+                self.combo_member_top.blockSignals(False)
         self._sync_member_combos(member_id)
 
-    def load_template_dropdown(self):
+    def load_template_dropdown(self) -> None:
         cur = self.combo_templates.currentData()
         self.combo_templates.blockSignals(True)
         self.combo_templates.clear()
-        self.combo_templates.addItem("--- انتخاب الگوی آماده رژیم از بانک ---", None)
-        plans = NutritionService.get_all_plans()
+        self.combo_templates.addItem("انتخاب الگوی آماده رژیم", None)
+        try:
+            plans = NutritionService.get_all_plans() or []
+        except Exception:
+            plans = []
         for p in plans:
-            goal_title = {
-                "muscle_gain": "عضله‌سازی",
-                "weight_loss": "کاهش وزن",
-                "weight_gain": "افزایش وزن",
-                "maintenance": "تثبیت وزن"
-            }.get(p.goal, p.goal)
-            self.combo_templates.addItem(f"🥗 {p.title} ({goal_title})", p.id)
+            goal_meta = NUTRITION_GOAL_BY_KEY.get(p.goal)
+            goal_title = goal_meta["label"] if goal_meta else str(p.goal or "")
+            self.combo_templates.addItem(f"{p.title} ({goal_title})", p.id)
         if cur is not None:
             idx = self.combo_templates.findData(cur)
             if idx >= 0:
@@ -680,1144 +1613,172 @@ class NutritionEditorView(QWidget):
             self.combo_templates.setCurrentIndex(0)
         self.combo_templates.blockSignals(False)
 
-    def _load_plan_data_to_form(self, plan):
-        if not plan:
-            return
-        self._loading_plan = True
-        try:
-            self.txt_title.setText(plan.title or "")
+    # =====================================================================
+    # TDEE & MACRONUTRIENT TARGET ENGINE
+    # =====================================================================
 
-            idx_g = self.combo_goal.findData(plan.goal)
-            if idx_g >= 0:
-                self.combo_goal.setCurrentIndex(idx_g)
-
-            if getattr(plan, "target_protein", 0) and plan.target_protein > 0:
-                self.txt_target_p.setText(str(int(round(plan.target_protein))))
-            if getattr(plan, "target_carbs", 0) and plan.target_carbs > 0:
-                self.txt_target_c.setText(str(int(round(plan.target_carbs))))
-            if getattr(plan, "target_fat", 0) and plan.target_fat > 0:
-                self.txt_target_f.setText(str(int(round(plan.target_fat))))
-
-            w_kg = getattr(self, "_current_member_weight_kg", 0.0) or 0.0
-            if w_kg > 0:
-                if hasattr(self, "txt_factor_p") and plan.target_protein:
-                    self.txt_factor_p.setText(f"{plan.target_protein / w_kg:.1f}")
-                if hasattr(self, "txt_factor_c") and plan.target_carbs:
-                    self.txt_factor_c.setText(f"{plan.target_carbs / w_kg:.1f}")
-                if hasattr(self, "txt_factor_f") and plan.target_fat:
-                    self.txt_factor_f.setText(f"{plan.target_fat / w_kg:.1f}")
-
-            if getattr(plan, "target_calories", 0) and plan.target_calories > 0:
-                self._current_member_tdee = int(round(plan.target_calories))
-                self.txt_member_tdee.setText(f"\u200f{int(round(plan.target_calories)):,} کیلوکالری")
-
-            # Detect days pattern from meal names in plan
-            has_7_days = any(any(d in m.meal_name for d in ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"]) for m in plan.meals)
-            has_train_rest = any("تمرین" in m.meal_name or "استراحت" in m.meal_name for m in plan.meals)
-            word_num_map = {
-                "روز اول": 1,
-                "روز دوم": 2,
-                "روز سوم": 3,
-                "روز چهارم": 4,
-                "روز پنجم": 5,
-                "روز ششم": 6,
-                "روز هفتم": 7
-            }
-            max_day_num = 0
-            for m in plan.meals:
-                for word, n in word_num_map.items():
-                    if word in m.meal_name and n > max_day_num:
-                        max_day_num = n
-                for n in range(1, 8):
-                    if f"روز {n}" in m.meal_name and n > max_day_num:
-                        max_day_num = n
-
-            self._days_cache.clear()
-            self.combo_days.blockSignals(True)
-            if has_train_rest:
-                pattern_key = "training_rest"
-            elif has_7_days:
-                pattern_key = "7_days"
-            elif max_day_num in (2, 3, 4, 5, 6):
-                pattern_key = f"{max_day_num}_days"
-            else:
-                pattern_key = "all_days"
-
-            idx_d = self.combo_days.findData(pattern_key)
-            if idx_d >= 0:
-                self.combo_days.setCurrentIndex(idx_d)
-            self._prev_days_mode = pattern_key
-            self.combo_days.blockSignals(False)
-
-            # Rebuild meal tabs
-            self.setup_meal_tabs()
-
-            foods_list = NutritionService.get_all_foods()
-
-            meal_alias_map = {
-                "breakfast": ["breakfast", "صبحانه"],
-                "morning_snack": ["morning_snack", "میان‌وعده صبح", "میان وعده صبح"],
-                "lunch": ["lunch", "ناهار"],
-                "afternoon_snack": ["afternoon_snack", "عصرانه"],
-                "dinner": ["dinner", "شام"],
-                "evening_snack": ["evening_snack", "قبل از خواب", "خواب"]
-            }
-            day_keys = ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه", "تمرین", "استراحت", "روز اول", "روز دوم", "روز سوم", "روز چهارم", "روز پنجم", "روز ششم"]
-
-            def match_meal(table_k, m_name):
-                if table_k == m_name or m_name in table_k or table_k in m_name:
-                    return True
-                for meal_code, aliases in meal_alias_map.items():
-                    if any(a in table_k for a in aliases):
-                        if any(a in m_name for a in aliases):
-                            t_day = next((d for d in day_keys if d in table_k), None)
-                            m_day = next((d for d in day_keys if d in m_name), None)
-                            if t_day and m_day:
-                                return t_day == m_day
-                            if t_day and not m_day:
-                                return t_day == "شنبه" or len(plan.meals) <= 6
-                            return True
-                return False
-
-            for meal_key, table in self.meal_tables:
-                table.setRowCount(0)
-                matched_m = None
-                for m in plan.meals:
-                    if match_meal(meal_key, m.meal_name):
-                        matched_m = m
-                        break
-
-                if matched_m and matched_m.items:
-                    for item in matched_m.items:
-                        r = table.rowCount()
-                        table.insertRow(r)
-                        self._create_food_row_widgets(table, r, foods_list, {
-                            "food_id": item.food_id,
-                            "food_text": (item.food.name_fa if item.food else None) or getattr(item, "custom_food_name", None),
-                            "amount": item.amount or 1.0,
-                            "notes": item.notes or ""
-                        })
-            self._undo_stack.clear()
-            self._redo_stack.clear()
-            self._last_state = self._capture_state()
-            self._update_undo_redo_ui()
-        finally:
-            self._loading_plan = False
-
-    def on_template_selected(self, index: int):
-        try:
-            plan_id = self.combo_templates.currentData()
-            if not plan_id:
-                return
-
-            plan = NutritionService.get_plan_by_id(plan_id)
-            if not plan:
-                return
-
-            self._load_plan_data_to_form(plan)
-            QMessageBox.information(self, "موفقیت", f"الگوی رژیم '{plan.title}' با موفقیت در فرم بارگذاری شد.")
-        except Exception as e:
-            QMessageBox.critical(self, "خطا", f"خطا در بارگذاری الگوی رژیم: {str(e)}")
-
-    def _get_day_names_for_mode(self, days_mode: str) -> list:
-        day_names_map = {
-            "7_days": ["شنبه", "یکشنبه", "دوشنبه", "سه‌شنبه", "چهارشنبه", "پنج‌شنبه", "جمعه"],
-            "training_rest": ["روزهای تمرینی", "روزهای استراحت"],
-            "2_days": ["روز اول", "روز دوم"],
-            "3_days": ["روز اول", "روز دوم", "روز سوم"],
-            "4_days": ["روز اول", "روز دوم", "روز سوم", "روز چهارم"],
-            "5_days": ["روز اول", "روز دوم", "روز سوم", "روز چهارم", "روز پنجم"],
-            "6_days": ["روز اول", "روز دوم", "روز سوم", "روز چهارم", "روز پنجم", "روز ششم"],
-        }
-        return day_names_map.get(days_mode, ["برنامه کلیه روزهای هفته"])
-
-    def _on_tab_moved(self, from_idx: int, to_idx: int):
-        if from_idx == to_idx:
-            return
-        days_mode = self.combo_days.currentData() or "all_days"
-        if days_mode == "all_days":
-            return
-
-        num_days = self.tabs.count()
-        if len(self.meal_tables) == num_days * 6 and 0 <= from_idx < num_days and 0 <= to_idx < num_days:
-            start_from = from_idx * 6
-            moved_chunk = self.meal_tables[start_from : start_from + 6]
-            del self.meal_tables[start_from : start_from + 6]
-            start_to = to_idx * 6
-            self.meal_tables[start_to : start_to] = moved_chunk
-
-            names = self._get_day_names_for_mode(days_mode)
-            for i in range(self.tabs.count()):
-                if i < len(names):
-                    self.tabs.setTabText(i, f"📅 {names[i]}")
-
-            for d in range(num_days):
-                day_tab_text = self.tabs.tabText(d).replace("📅", "").strip()
-                for m_idx in range(6):
-                    table_idx = d * 6 + m_idx
-                    if table_idx < len(self.meal_tables):
-                        old_key, tbl = self.meal_tables[table_idx]
-                        meal_title = old_key.split(":", 1)[1].strip() if ":" in old_key else old_key
-                        new_key = f"{day_tab_text}: {meal_title}"
-                        self.meal_tables[table_idx] = (new_key, tbl)
-
-            self._snapshot_change()
-
-    def _extract_table_items(self, table: QTableWidget) -> list:
-        items = []
-        for r in range(table.rowCount()):
-            combo = table.cellWidget(r, 0)
-            f_id = combo.currentData() if combo else None
-            f_text = combo.currentText() if combo else ""
-            txt_amount = table.cellWidget(r, 1)
-            txt_notes = table.cellWidget(r, 3)
-            items.append({
-                "food_id": f_id,
-                "food_text": f_text,
-                "amount": txt_amount.text() if txt_amount else "1.0",
-                "notes": txt_notes.text() if txt_notes else ""
-            })
-        return items
-
-    def _extract_current_nutrition_days_data(self) -> list:
-        days_data = []
-        days_mode = self.combo_days.currentData() or "all_days"
-
-        if days_mode == "all_days":
-            meals_list = []
-            for meal_key, table in self.meal_tables:
-                items = self._extract_table_items(table)
-                meals_list.append({"meal_title": meal_key, "items": items})
-            days_data.append({"day_title": "برنامه کلیه روزهای هفته", "meals": meals_list})
-        else:
-            num_days = self.tabs.count()
-            for d in range(num_days):
-                day_tab_text = self.tabs.tabText(d).replace("📅", "").strip()
-                meals_list = []
-                day_slice = self.meal_tables[d * 6 : (d + 1) * 6]
-                for full_key, table in day_slice:
-                    items = self._extract_table_items(table)
-                    meal_title = full_key.split(":", 1)[1].strip() if ":" in full_key else full_key
-                    meals_list.append({"meal_title": meal_title, "items": items})
-                days_data.append({"day_title": day_tab_text, "meals": meals_list})
-        return days_data
-
-    @staticmethod
-    def _count_nutrition_day_foods(day_data: dict) -> int:
-        if not isinstance(day_data, dict):
-            return 0
-        return sum(
-            len([
-                item for item in m.get("items", [])
-                if item.get("food_id") or (item.get("food_text") and "انتخاب" not in item.get("food_text"))
-            ])
-            for m in day_data.get("meals", [])
-        )
-
-    def _has_non_empty_nutrition_days(self, days_data: list) -> bool:
-        return bool(days_data and any(self._count_nutrition_day_foods(d) > 0 for d in days_data))
-
-    def on_days_pattern_changed(self):
-        new_mode = self.combo_days.currentData() or "all_days"
-        old_mode = getattr(self, '_prev_days_mode', "7_days")
-        if new_mode == old_mode:
-            return
-
-        mode_to_count = {
-            "all_days": 1,
-            "training_rest": 2,
-            "2_days": 2,
-            "3_days": 3,
-            "4_days": 4,
-            "5_days": 5,
-            "6_days": 6,
-            "7_days": 7
-        }
-        old_count = mode_to_count.get(old_mode, len(self.tabs))
-        new_count = mode_to_count.get(new_mode, 1)
-
-        current_days = self._extract_current_nutrition_days_data()
-        self._days_cache[old_mode] = current_days
-
-        selected_days = None
-
-        if new_count < old_count:
-            # Decreasing: only prompt if any dropped day actually has foods
-            dropped_has_content = any(self._count_nutrition_day_foods(d) > 0 for d in current_days[new_count:])
-            if not self._has_non_empty_nutrition_days(current_days) or not dropped_has_content:
-                selected_days = current_days[:new_count]
-            else:
-                summary = []
-                for idx, d in enumerate(current_days):
-                    tot_food = self._count_nutrition_day_foods(d)
-                    summary.append((idx, d.get("day_title", f"روز {idx+1}"), f"{tot_food} ماده غذایی", tot_food))
-
-                dlg = DaySelectionReductionDialog(summary, new_count, self, is_nutrition=True)
-                if dlg.exec() != QDialog.DialogCode.Accepted:
-                    self.combo_days.blockSignals(True)
-                    idx = self.combo_days.findData(old_mode)
-                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                    self.combo_days.blockSignals(False)
-                    return
-
-                if dlg.start_fresh:
-                    selected_days = []
-                else:
-                    selected_days = [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
-
-        elif new_count > old_count:
-            # Increasing: instant append unless a non-empty cached plan exists for target mode
-            cached_plan = self._days_cache.get(new_mode)
-            has_cached = bool(cached_plan and self._has_non_empty_nutrition_days(cached_plan))
-
-            if not has_cached:
-                selected_days = current_days
-            else:
-                dlg = DayIncreaseChoiceDialog(new_count, old_count, self, is_nutrition=True, has_cached_plan=True)
-                if dlg.exec() != QDialog.DialogCode.Accepted:
-                    self.combo_days.blockSignals(True)
-                    idx = self.combo_days.findData(old_mode)
-                    if idx >= 0: self.combo_days.setCurrentIndex(idx)
-                    self.combo_days.blockSignals(False)
-                    return
-
-                if dlg.choice == "restore" and cached_plan:
-                    selected_days = cached_plan
-                elif dlg.choice == "fresh":
-                    selected_days = []
-                else:
-                    selected_days = current_days
-
-        else:
-            # Same count (e.g. switching between training_rest and 2_days)
-            cached_plan = self._days_cache.get(new_mode)
-            if cached_plan and self._has_non_empty_nutrition_days(cached_plan):
-                selected_days = cached_plan
-            else:
-                selected_days = current_days
-
-        self._prev_days_mode = new_mode
-        self.setup_meal_tabs_with_data(new_mode, selected_days)
+    def _on_manual_tdee_edited(self, text: str) -> None:
+        self._current_member_tdee = _extract_digits_int(text)
+        self.update_dynamic_calories()
         self._snapshot_change()
+        self._on_validation_field_edited("target_calories")
 
-    def _capture_state(self):
-        state = {
-            "title": self.txt_title.text(),
-            "goal": self.combo_goal.currentData(),
-            "days_pattern": self.combo_days.currentData(),
-            "tab_index": self.tabs.currentIndex(),
-            "target_p": self.txt_target_p.text() if hasattr(self, "txt_target_p") else "0",
-            "target_c": self.txt_target_c.text() if hasattr(self, "txt_target_c") else "0",
-            "target_f": self.txt_target_f.text() if hasattr(self, "txt_target_f") else "0",
-            "member_id": self.combo_member.currentData() if hasattr(self, "combo_member") else None,
-            "tdee": getattr(self, "_current_member_tdee", 0) or 0,
-            "meals": []
-        }
-        for meal_key, table in self.meal_tables:
-            meal_items = []
-            for r in range(table.rowCount()):
-                combo = table.cellWidget(r, 0)
-                f_id = combo.currentData() if combo else None
-                f_text = combo.currentText() if combo else ""
-                txt_amount = table.cellWidget(r, 1)
-                txt_notes = table.cellWidget(r, 3)
-                meal_items.append({
-                    "food_id": f_id,
-                    "food_text": f_text,
-                    "amount": txt_amount.text() if txt_amount else "1.0",
-                    "notes": txt_notes.text() if txt_notes else ""
-                })
-            state["meals"].append({
-                "meal_key": meal_key,
-                "items": meal_items
-            })
-        return state
-
-    def _snapshot_change(self):
-        if self._is_undoing_redoing or getattr(self, '_loading_plan', False):
-            return
-        new_state = self._capture_state()
-        if not hasattr(self, '_last_state') or self._last_state is None:
-            self._last_state = new_state
-            return
-        if self._last_state == new_state:
-            return
-        self._undo_stack.append(self._last_state)
-        if len(self._undo_stack) > 50:
-            self._undo_stack.pop(0)
-        self._redo_stack.clear()
-        self._last_state = new_state
-        self._update_undo_redo_ui()
-        if hasattr(self, "_draft_binder"):
-            self._draft_binder.schedule()
-
-    @staticmethod
-    def _comparable_draft_state(payload: dict) -> dict:
-        cmp_d = dict(payload or {})
-        cmp_d.pop("tab_index", None)
-        return cmp_d
-
-    def _capture_draft_payload(self) -> dict:
-        st = self._capture_state()
-        st["editing_plan_id"] = self.editing_plan_id
-        return st
-
-    def has_unfinished_work(self) -> bool:
-        if not hasattr(self, "_baseline_state"):
-            return False
-        cur = self._comparable_draft_state(self._capture_draft_payload())
-        return cur != self._baseline_state
-
-    def get_active_draft_id(self) -> str:
-        return self._draft_binder.draft_id if hasattr(self, "_draft_binder") else ""
-
-    def get_unfinished_summary(self) -> str:
-        meta = self._get_draft_meta()
-        return meta.get("title", "برنامه غذایی جاری")
-
-    def _sync_draft_banner(self, active: bool = None):
-        if not hasattr(self, "draft_banner"):
-            return
-        binder = getattr(self, "_draft_binder", None)
-        if active is None:
-            active = bool(binder and binder.should_show_banner())
-        if active:
-            meta = self._get_draft_meta()
-            items_count = sum(table.rowCount() for _k, table in getattr(self, "meal_tables", []))
-            time_label = binder.get_time_label() if binder else ""
-            self.draft_banner.show_banner(
-                title=meta.get("title", ""),
-                summary=f"{items_count} ماده غذایی",
-                time_label=time_label,
-            )
-        else:
-            self.draft_banner.hide_banner()
-
-    def _discard_active_draft(self):
-        if self.editing_plan_id:
-            self.load_plan_for_edit(self.editing_plan_id)
-        else:
-            self.reset_form(clear_draft=True)
-        self._sync_draft_banner(False)
-
-    def _get_draft_meta(self) -> dict:
-        m_id = self.combo_member.currentData() if hasattr(self, "combo_member") else None
-        if not m_id and hasattr(self, "combo_member_top"):
-            m_id = self.combo_member_top.currentData()
-        m_name = ""
-        if m_id and hasattr(self, "combo_member"):
-            idx = self.combo_member.findData(m_id)
-            if idx >= 0:
-                m_name = self.combo_member.itemText(idx).strip()
-        plan_title = self.txt_title.text().strip() if hasattr(self, "txt_title") else ""
-        items_count = sum(table.rowCount() for _k, table in getattr(self, "meal_tables", []))
-        title_parts = [f"رژیم «{plan_title}»" if plan_title else "برنامه غذایی"]
-        if m_name:
-            title_parts.append(f"({m_name})")
-        summary_parts = [f"{items_count} ماده غذایی"]
-        if m_name:
-            summary_parts.append(f"ورزشکار: {m_name}")
-        return {
-            "title": " ".join(title_parts),
-            "summary": " • ".join(summary_parts),
-            "member_id": m_id,
-            "member_name": m_name,
-            "entity_id": self.editing_plan_id,
-        }
-
-    def restore_draft(self, draft: dict):
-        if not isinstance(draft, dict):
-            return
-        payload = draft.get("payload") or {}
-        binder = getattr(self, "_draft_binder", None)
-        self._loading_plan = True
-        try:
-            ctx = binder.suspended() if binder else None
-            if ctx:
-                ctx.__enter__()
-            self.editing_plan_id = payload.get("editing_plan_id")
-            if self.editing_plan_id:
-                self.lbl_header_title.setText(f"✏️ ویرایش الگوی غذایی: {payload.get('title', '')}")
-            else:
-                self.lbl_header_title.setText("🥗 برنامه‌ریزی تغذیه")
-            self._days_cache.clear()
-            self._restore_state(payload)
-            self._baseline_state = dict(getattr(self, "_empty_comparable_state", {}))
-            self._undo_stack.clear()
-            self._redo_stack.clear()
-            self._last_state = self._capture_state()
-            self._update_undo_redo_ui()
-            if binder:
-                binder.set_draft_id(draft["draft_id"])
-        finally:
-            if binder and ctx:
-                ctx.__exit__(None, None, None)
-            self._loading_plan = False
-        if binder:
-            binder.mark_restored(draft.get("updated_at"))
-        else:
-            self._sync_draft_banner(True)
-
-    def _push_undo_state(self):
+    def adjust_tdee(self, delta: int) -> None:
+        cur_val = _extract_digits_int(self.txt_member_tdee.text())
+        base_val = cur_val if cur_val > 0 else (getattr(self, "_current_member_tdee", 0) or 0)
+        new_val = max(0, base_val + int(delta))
+        self._current_member_tdee = new_val
+        self.txt_member_tdee.blockSignals(True)
+        self.txt_member_tdee.setText(f"\u200f{new_val:,} کیلوکالری")
+        self.txt_member_tdee.blockSignals(False)
+        self.update_dynamic_calories()
         self._snapshot_change()
+        self._on_validation_field_edited("target_calories")
 
-    def undo(self):
-        if not self._undo_stack:
-            return
-        current = self._capture_state()
-        self._redo_stack.append(current)
-        prev = self._undo_stack.pop()
-        self._restore_state(prev)
-        self._last_state = prev
-        self._update_undo_redo_ui()
-
-    def redo(self):
-        if not self._redo_stack:
-            return
-        current = self._capture_state()
-        self._undo_stack.append(current)
-        next_st = self._redo_stack.pop()
-        self._restore_state(next_st)
-        self._last_state = next_st
-        self._update_undo_redo_ui()
-
-    def _update_undo_redo_ui(self):
-        can_undo = len(self._undo_stack) > 0
-        can_redo = len(self._redo_stack) > 0
-        for btn in getattr(self, '_undo_buttons', []):
-            btn.setEnabled(can_undo)
-        for btn in getattr(self, '_redo_buttons', []):
-            btn.setEnabled(can_redo)
-        if hasattr(self, 'btn_reset') and self.btn_reset:
-            self.btn_reset.setEnabled(can_undo)
-
-    def _restore_state(self, state: dict):
-        self._is_undoing_redoing = True
-        try:
-            self.txt_title.setText(state.get("title", ""))
-
-            if hasattr(self, "txt_target_p") and "target_p" in state:
-                self.txt_target_p.setText(state["target_p"])
-            if hasattr(self, "txt_target_c") and "target_c" in state:
-                self.txt_target_c.setText(state["target_c"])
-            if hasattr(self, "txt_target_f") and "target_f" in state:
-                self.txt_target_f.setText(state["target_f"])
-
-            # Restore athlete selection
-            st_member_id = state.get("member_id")
-            self._sync_member_combos(st_member_id, recalculate_macros=False)
-
-            # Restore TDEE
-            if "tdee" in state:
-                tdee_val = state.get("tdee", 0)
-                self._current_member_tdee = tdee_val
-                if hasattr(self, "txt_member_tdee"):
-                    if tdee_val > 0:
-                        self.txt_member_tdee.setText(f"\u200f{tdee_val:,} کیلوکالری")
-                    else:
-                        self.txt_member_tdee.setText("0")
-
-            idx_g = self.combo_goal.findData(state.get("goal"))
-            if idx_g >= 0: self.combo_goal.setCurrentIndex(idx_g)
-
-            pattern = state.get("days_pattern", "7_days")
-            self._prev_days_mode = pattern
-            idx_d = self.combo_days.findData(pattern)
-            if idx_d >= 0 and self.combo_days.currentIndex() != idx_d:
-                self.combo_days.blockSignals(True)
-                self.combo_days.setCurrentIndex(idx_d)
-                self.combo_days.blockSignals(False)
-                self.setup_meal_tabs()
-
-            foods_list = NutritionService.get_all_foods()
-            state_meals = state.get("meals", [])
-
-            for idx, (meal_key, table) in enumerate(self.meal_tables):
-                if idx < len(state_meals):
-                    table.setRowCount(0)
-                    for itm in state_meals[idx].get("items", []):
-                        r = table.rowCount()
-                        table.insertRow(r)
-                        self._create_food_row_widgets(table, r, foods_list, itm)
-
-            names = self._get_day_names_for_mode(pattern)
-            if pattern != "all_days":
-                for i in range(self.tabs.count()):
-                    if i < len(names):
-                        self.tabs.setTabText(i, f"📅 {names[i]}")
-
-            tab_idx = state.get("tab_index", 0)
-            if 0 <= tab_idx < self.tabs.count():
-                self.tabs.setCurrentIndex(tab_idx)
+    def update_member_tdee_display(self, member_id=None, recalculate_macros: bool = True) -> None:
+        if member_id is None:
+            member_id = self.combo_member_top.currentData()
+        if not member_id:
+            self._current_member_tdee = 0
+            self._current_member_weight_kg = 0.0
+            self.txt_member_tdee.blockSignals(True)
+            self.txt_member_tdee.setText("0")
+            self.txt_member_tdee.blockSignals(False)
+            self.txt_member_tdee.setToolTip("با انتخاب ورزشکار، مقدار TDEE به صورت خودکار محاسبه و درج می‌شود.")
+            if recalculate_macros:
+                self._recalculate_target_macros_from_weight()
             self.update_dynamic_calories()
-        finally:
-            self._is_undoing_redoing = False
-
-    @staticmethod
-    def _parse_amount(text: str) -> float:
-        if not text:
-            return 0.0
-        persian_to_eng = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩/", "01234567890123456789.")
-        clean = str(text).translate(persian_to_eng).replace(",", ".").strip()
-        try:
-            return max(0.0, float(clean))
-        except ValueError:
-            return 0.0
-
-    def update_dynamic_calories(self):
-        if not hasattr(self, "txt_total_calories"):
             return
-        if not self._foods_cache_by_id:
-            try:
-                for f in NutritionService.get_all_foods():
-                    self._foods_cache_by_id[f.id] = f
-            except Exception:
-                pass
 
-        for _meal_key, table in self.meal_tables:
-            for r in range(table.rowCount()):
-                combo = table.cellWidget(r, 0)
-                txt_amount = table.cellWidget(r, 1)
-                lbl_row_cal = table.cellWidget(r, 2)
-                f_id = combo.currentData() if combo else None
-                amt = self._parse_amount(txt_amount.text() if txt_amount else "0")
-                food = self._foods_cache_by_id.get(f_id) if f_id else None
-                if lbl_row_cal:
-                    if food and amt > 0:
-                        r_cal = int(round((food.calories or 0.0) * amt))
-                        lbl_row_cal.setText(f"\u200f{r_cal:,} کیلوکالری")
-                        cal_fg = "#34D399" if ThemeManager.get_current_palette().is_dark else "#059669"
-                        lbl_row_cal.setStyleSheet(f"color: {cal_fg}; font-weight: bold; font-size: 12px;")
-                    else:
-                        lbl_row_cal.setText("\u200f0 کیلوکالری")
-                        lbl_row_cal.setStyleSheet(f"color: {ThemeManager.get_current_palette().text_muted}; font-size: 12px;")
+        from nemov.utils.bmr_calculator import calculate_age_from_shamsi, calculate_bmr_tdee
 
-        days_mode = self.combo_days.currentData() if hasattr(self, "combo_days") else "all_days"
-        if days_mode == "all_days" or len(self.meal_tables) <= 6:
-            active_tables = [tbl for _, tbl in self.meal_tables]
-            day_suffix = ""
-        else:
-            d_idx = max(0, self.tabs.currentIndex()) if hasattr(self, "tabs") else 0
-            day_slice = self.meal_tables[d_idx * 6 : (d_idx + 1) * 6]
-            active_tables = [tbl for _, tbl in day_slice]
-            day_title = self.tabs.tabText(d_idx).replace("📅", "").strip() if hasattr(self, "tabs") else ""
-            day_suffix = f" ({day_title})" if day_title else ""
+        try:
+            member = MemberService.get_member_by_id(member_id)
+        except Exception:
+            member = None
+        if not member:
+            self._current_member_tdee = 0
+            self._current_member_weight_kg = 0.0
+            self.txt_member_tdee.blockSignals(True)
+            self.txt_member_tdee.setText("0")
+            self.txt_member_tdee.blockSignals(False)
+            if recalculate_macros:
+                self._recalculate_target_macros_from_weight()
+            self.update_dynamic_calories()
+            return
 
-        total_cal = 0.0
-        total_p = 0.0
-        total_c = 0.0
-        total_f = 0.0
-        for tbl in active_tables:
-            for r in range(tbl.rowCount()):
-                combo = tbl.cellWidget(r, 0)
-                txt_amount = tbl.cellWidget(r, 1)
-                f_id = combo.currentData() if combo else None
-                amt = self._parse_amount(txt_amount.text() if txt_amount else "0")
-                food = self._foods_cache_by_id.get(f_id) if f_id else None
-                if food and amt > 0:
-                    total_cal += (food.calories or 0.0) * amt
-                    total_p += (food.protein_g or 0.0) * amt
-                    total_c += (food.carbs_g or 0.0) * amt
-                    total_f += (food.fat_g or 0.0) * amt
+        h_cm = float(getattr(member, "height_cm", None) or 0.0)
+        w_kg = float(getattr(member, "initial_weight_kg", None) or 0.0)
+        stored_tdee = 0
+        stored_bmr = 0
+        try:
+            from nemov.services.assessment_service import AssessmentService
+            recs = AssessmentService.get_member_assessments(member_id)
+            if recs:
+                latest = recs[0]
+                if getattr(latest, "weight_kg", None) and float(latest.weight_kg) > 0:
+                    w_kg = float(latest.weight_kg)
+                if h_cm <= 0 and getattr(latest, "height_cm", None) and float(latest.height_cm) > 0:
+                    h_cm = float(latest.height_cm)
+                if getattr(latest, "tdee", None) and float(latest.tdee) > 0:
+                    stored_tdee = int(round(float(latest.tdee)))
+                if getattr(latest, "bmr", None) and float(latest.bmr) > 0:
+                    stored_bmr = int(round(float(latest.bmr)))
+        except Exception:
+            pass
 
-        total_cal_int = int(round(total_cal))
-        self.lbl_total_calories_title.setText(f"دریافتی{day_suffix}:")
-        self.txt_total_calories.setText(f"\u200f{total_cal_int:,} کالری")
-        self.txt_total_calories.setToolTip(
-            f"درشت‌مغذی‌های محاسبه‌شده{day_suffix}: پروتئین {int(round(total_p))} گرم | کربوهیدرات {int(round(total_c))} گرم | چربی {int(round(total_f))} گرم"
-        )
+        self._current_member_weight_kg = w_kg
+        if recalculate_macros:
+            self._recalculate_target_macros_from_weight()
 
-        if hasattr(self, 'lbl_cal_warn'):
-            cal_err = validate_daily_calories(total_cal_int)
-            self.lbl_cal_warn.show_warning(cal_err)
-        if hasattr(self, 'form_details_curtain') and hasattr(self.form_details_curtain, 'sync_expanded_height'):
-            self.form_details_curtain.sync_expanded_height()
+        age = calculate_age_from_shamsi(getattr(member, "birth_date_shamsi", None))
+        act_level = getattr(member, "activity_level", None) or "moderately_active"
+        bmr, tdee, pal, act_title, _ = calculate_bmr_tdee(h_cm, w_kg, age, getattr(member, "gender", "male"), act_level)
+        if stored_tdee > 0:
+            tdee = stored_tdee
+        if stored_bmr > 0:
+            bmr = stored_bmr
 
-        pal = ThemeManager.get_current_palette()
-        n_bg, n_fg, n_bd, _ = ThemeManager.get_tone_colors("neutral", pal)
-        e_bg, e_fg, e_bd, _ = ThemeManager.get_tone_colors("emerald", pal)
-        b_bg, b_fg, b_bd, _ = ThemeManager.get_tone_colors("blue", pal)
-        a_bg, a_fg, a_bd, _ = ThemeManager.get_tone_colors("amber", pal)
-
-        tdee = getattr(self, "_current_member_tdee", 0) or 0
-        if tdee > 0:
-            diff = total_cal_int - tdee
-            if total_cal_int == 0:
-                self.lbl_calorie_comparison.setText(f"\u200f⚖️ TDEE هدف: {tdee:,} کالری")
-                self.lbl_calorie_comparison.setStyleSheet(
-                    f"font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 6px; background-color: {n_bg}; color: {n_fg}; border: 1px solid {n_bd};"
-                )
-            elif abs(diff) <= 50:
-                self.lbl_calorie_comparison.setText(f"\u200f✅ منطبق با هدف ({diff:+,})")
-                self.lbl_calorie_comparison.setStyleSheet(
-                    f"font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 6px; background-color: {e_bg}; color: {e_fg}; border: 1px solid {e_bd};"
-                )
-            elif diff < -50:
-                self.lbl_calorie_comparison.setText(f"\u200f🔻 {abs(diff):,} کالری کسری")
-                self.lbl_calorie_comparison.setStyleSheet(
-                    f"font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 6px; background-color: {b_bg}; color: {b_fg}; border: 1px solid {b_bd};"
-                )
-            else:
-                self.lbl_calorie_comparison.setText(f"\u200f🔺 {diff:,} کالری مازاد")
-                self.lbl_calorie_comparison.setStyleSheet(
-                    f"font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 6px; background-color: {a_bg}; color: {a_fg}; border: 1px solid {a_bd};"
-                )
-        else:
-            if total_cal_int > 0:
-                self.lbl_calorie_comparison.setText(
-                    f"\u200f🎯 ماکرو: {int(round(total_p))}P / {int(round(total_c))}C / {int(round(total_f))}F"
-                )
-            else:
-                self.lbl_calorie_comparison.setText("\u200f⚖️ بدون ورزشکار")
-            self.lbl_calorie_comparison.setStyleSheet(
-                f"font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 6px; background-color: {n_bg}; color: {n_fg}; border: 1px solid {n_bd};"
+        self._current_member_tdee = int(tdee or 0)
+        self.txt_member_tdee.blockSignals(True)
+        if self._current_member_tdee > 0:
+            self.txt_member_tdee.setText(f"\u200f{self._current_member_tdee:,} کیلوکالری")
+            self.txt_member_tdee.setToolTip(
+                f"ورزشکار: {member.full_name} | BMR: {bmr:,} کیلوکالری | "
+                f"سطح فعالیت: {act_title} (ضریب {pal}) | TDEE: {self._current_member_tdee:,} کیلوکالری"
             )
+        else:
+            self.txt_member_tdee.setText("\u200fنامشخص (قد/وزن؟)")
+            self.txt_member_tdee.setToolTip("قد یا وزن ورزشکار در پرونده ثبت نشده است.")
+        self.txt_member_tdee.blockSignals(False)
+        self.update_dynamic_calories()
 
-        # Update Macronutrient Target Cards & Real-Time Balance
-        if hasattr(self, "card_protein"):
-            act_p = int(round(total_p))
-            act_c = int(round(total_c))
-            act_f = int(round(total_f))
-
-            tgt_p = self._get_target_macro("protein")
-            tgt_c = self._get_target_macro("carbs")
-            tgt_f = self._get_target_macro("fat")
-
-            p_kcal = tgt_p * 4
-            c_kcal = tgt_c * 4
-            f_kcal = tgt_f * 9
-            macro_tgt_cal = p_kcal + c_kcal + f_kcal
-
-            self.lbl_actual_p.setText(f"\u200fمصرفی: {act_p:,} گرم")
-            self.lbl_actual_c.setText(f"\u200fمصرفی: {act_c:,} گرم")
-            self.lbl_actual_f.setText(f"\u200fمصرفی: {act_f:,} گرم")
-            self.lbl_actual_energy.setText(f"\u200fمصرفی: {total_cal_int:,} کالری")
-
-            self.lbl_target_p_kcal.setText(f"\u200f({p_kcal:,} کالری)")
-            self.lbl_target_c_kcal.setText(f"\u200f({c_kcal:,} کالری)")
-            self.lbl_target_f_kcal.setText(f"\u200f({f_kcal:,} کالری)")
-            self.lbl_target_energy.setText(f"\u200f{macro_tgt_cal:,} کالری")
-
-            # Update status badges for Protein, Carbs, Fat
-            macro_labels = {
-                "protein": ("پروتئین", self.lbl_status_p, act_p, tgt_p, 4),
-                "carbs": ("کربوهیدرات", self.lbl_status_c, act_c, tgt_c, 4),
-                "fat": ("چربی مفید", self.lbl_status_f, act_f, tgt_f, 9),
-            }
-            for m_key, (m_title, lbl_status, act_v, tgt_v, factor) in macro_labels.items():
-                if tgt_v <= 0:
-                    lbl_status.setText("\u200f—")
-                    lbl_status.setToolTip(f"هدف {m_title} روزانه تعیین نشده است.")
-                    lbl_status.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {n_bg}; color: {n_fg}; border: none;")
-                else:
-                    diff = act_v - tgt_v
-                    if diff < -2:
-                        deficit = abs(diff)
-                        lbl_status.setText(f"\u200f📉 {deficit:,}g کسری")
-                        lbl_status.setToolTip(f"کسری {m_title}: {deficit:,} گرم (معادل {deficit * factor:,} کیلوکالری)")
-                        lbl_status.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {b_bg}; color: {b_fg}; border: none;")
-                    elif abs(diff) <= 2:
-                        lbl_status.setText("\u200f✅ تکمیل")
-                        lbl_status.setToolTip(f"سهمیه {m_title} روزانه تکمیل و منطبق با هدف است.")
-                        lbl_status.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {e_bg}; color: {e_fg}; border: none;")
-                    else:
-                        surplus = diff
-                        lbl_status.setText(f"\u200f📈 +{surplus:,}g مازاد")
-                        lbl_status.setToolTip(f"مازاد {m_title}: {surplus:,} گرم (معادل {surplus * factor:,} کیلوکالری)")
-                        lbl_status.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {a_bg}; color: {a_fg}; border: none;")
-
-            # Update Energy Summary Status Badge
-            if macro_tgt_cal <= 0:
-                self.lbl_status_energy.setText("\u200f⚖️ نامشخص")
-                self.lbl_status_energy.setToolTip("مجموع کیلوکالری از درشت‌مغذی‌ها نامشخص است.")
-                self.lbl_status_energy.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {n_bg}; color: {n_fg}; border: none;")
-            else:
-                cal_diff = total_cal_int - macro_tgt_cal
-                if cal_diff < -50:
-                    self.lbl_status_energy.setText(f"\u200f📉 {abs(cal_diff):,} کسری")
-                    self.lbl_status_energy.setToolTip(f"کسری کل انرژی نسبت به هدف ماکروها: {abs(cal_diff):,} کیلوکالری")
-                    self.lbl_status_energy.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {b_bg}; color: {b_fg}; border: none;")
-                elif abs(cal_diff) <= 50:
-                    self.lbl_status_energy.setText("\u200f✅ بالانس کامل")
-                    self.lbl_status_energy.setToolTip("کل کیلوکالری دریافتی روزانه با مجموع کیلوکالری ماکروها منطبق است.")
-                    self.lbl_status_energy.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {e_bg}; color: {e_fg}; border: none;")
-                else:
-                    self.lbl_status_energy.setText(f"\u200f📈 +{cal_diff:,} مازاد")
-                    self.lbl_status_energy.setToolTip(f"مازاد کل انرژی نسبت به هدف ماکروها: {cal_diff:,} کیلوکالری")
-                    self.lbl_status_energy.setStyleSheet(f"font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; background-color: {a_bg}; color: {a_fg}; border: none;")
-
-        if hasattr(self, "_update_form_summary"):
-            self._update_form_summary()
-
-    # =========================================================================
-    # MACRONUTRIENT TARGET & GAP-FILLING SUGGESTION ENGINE
-    # =========================================================================
-
-    GOAL_MACRO_FACTORS = {
-        "maintenance": {"protein": 2.0, "carbs": 4.0, "fat": 1.0},
-        "weight_loss": {"protein": 2.2, "carbs": 2.5, "fat": 0.8},
-        "muscle_gain": {"protein": 2.2, "carbs": 5.0, "fat": 1.0},
-        "weight_gain": {"protein": 2.0, "carbs": 6.0, "fat": 1.2},
-    }
-
-    def _setup_macro_cards(self, layout_form: QVBoxLayout):
-        self.row_macros = QHBoxLayout()
-        self.row_macros.setSpacing(4)
-
-        # Get initial factors from goal
-        goal_key = self.combo_goal.currentData() if hasattr(self, "combo_goal") else "muscle_gain"
-        init_factors = self.GOAL_MACRO_FACTORS.get(goal_key, self.GOAL_MACRO_FACTORS["maintenance"])
-
-        # Card 1: Protein (🥩 پروتئین)
-        self.card_protein = QFrame()
-        self.card_protein.setObjectName("card_macro_protein")
-        layout_p = QVBoxLayout(self.card_protein)
-        layout_p.setContentsMargins(6, 4, 6, 4)
-        layout_p.setSpacing(2)
-
-        p_top = QHBoxLayout()
-        p_top.setSpacing(2)
-        self.lbl_p_title = QLabel("🥩 پروتئین:")
-        self.txt_target_p = QLineEdit("0")
-        self.txt_target_p.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_target_p.setFixedWidth(34)
-        self.txt_target_p.setFixedHeight(20)
-        self.txt_target_p.setToolTip("هدف کل پروتئین روزانه (گرم) — قابل ویرایش دستی\nفرمول: وزن شاگرد (kg) × عدد گرم بر کیلوگرم | هر گرم پروتئین = ۴ کیلوکالری ثابت")
-        self.txt_target_p.textEdited.connect(lambda: self._on_target_macro_edited("protein"))
-        
-        lbl_p_unit = QLabel("g")
-        
-        self.txt_factor_p = QLineEdit(f"{init_factors['protein']:.1f}")
-        self.txt_factor_p.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_factor_p.setFixedWidth(28)
-        self.txt_factor_p.setFixedHeight(20)
-        self.txt_factor_p.setToolTip("گرم پروتئین به ازای هر ۱ کیلوگرم وزن بدن فرد (g/kg)")
-        self.txt_factor_p.textEdited.connect(lambda: self._on_factor_edited("protein"))
-
-        lbl_f_p_unit = QLabel("g/kg")
-
-        self.lbl_target_p_kcal = QLabel("(۰ کالری)")
-        
-        p_top.addWidget(self.lbl_p_title)
-        p_top.addWidget(self.txt_target_p)
-        p_top.addWidget(lbl_p_unit)
-        p_top.addWidget(self.txt_factor_p)
-        p_top.addWidget(lbl_f_p_unit)
-        p_top.addWidget(self.lbl_target_p_kcal)
-        p_top.addStretch()
-        layout_p.addLayout(p_top)
-
-        p_bot = QHBoxLayout()
-        p_bot.setSpacing(2)
-        self.lbl_actual_p = QLabel("مصرفی: ۰ گرم")
-        self.lbl_status_p = QLabel("۰ گرم باقیمانده")
-        self.lbl_status_p.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_status_p.setFixedHeight(18)
-        self.btn_suggest_p = QPushButton("💡 پیشنهاد")
-        self.btn_suggest_p.setFixedHeight(18)
-        self.btn_suggest_p.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_suggest_p.setToolTip("پیشنهاد مواد غذایی غنی از پروتئین خالص برای جبران کسری")
-        self.btn_suggest_p.clicked.connect(lambda: self.show_macro_suggestions("protein", self.btn_suggest_p))
-        p_bot.addWidget(self.lbl_actual_p)
-        p_bot.addWidget(self.lbl_status_p, 1)
-        p_bot.addWidget(self.btn_suggest_p)
-        layout_p.addLayout(p_bot)
-
-        self.lbl_protein_warn = MicroWarningLabel()
-        layout_p.addWidget(self.lbl_protein_warn)
-
-        # Card 2: Carbs (🍞 کربوهیدرات)
-        self.card_carbs = QFrame()
-        self.card_carbs.setObjectName("card_macro_carbs")
-        layout_c = QVBoxLayout(self.card_carbs)
-        layout_c.setContentsMargins(6, 4, 6, 4)
-        layout_c.setSpacing(2)
-
-        c_top = QHBoxLayout()
-        c_top.setSpacing(2)
-        self.lbl_c_title = QLabel("🍞 کربوهیدرات:")
-        self.txt_target_c = QLineEdit("0")
-        self.txt_target_c.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_target_c.setFixedWidth(34)
-        self.txt_target_c.setFixedHeight(20)
-        self.txt_target_c.setToolTip("هدف کل کربوهیدرات روزانه (گرم) — قابل ویرایش دستی\nفرمول: وزن شاگرد (kg) × عدد گرم بر کیلوگرم | هر گرم کربوهیدرات = ۴ کیلوکالری ثابت")
-        self.txt_target_c.textEdited.connect(lambda: self._on_target_macro_edited("carbs"))
-
-        lbl_c_unit = QLabel("g")
-
-        self.txt_factor_c = QLineEdit(f"{init_factors['carbs']:.1f}")
-        self.txt_factor_c.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_factor_c.setFixedWidth(28)
-        self.txt_factor_c.setFixedHeight(20)
-        self.txt_factor_c.setToolTip("گرم کربوهیدرات به ازای هر ۱ کیلوگرم وزن بدن فرد (g/kg)")
-        self.txt_factor_c.textEdited.connect(lambda: self._on_factor_edited("carbs"))
-
-        lbl_f_c_unit = QLabel("g/kg")
-
-        self.lbl_target_c_kcal = QLabel("(۰ کالری)")
-
-        c_top.addWidget(self.lbl_c_title)
-        c_top.addWidget(self.txt_target_c)
-        c_top.addWidget(lbl_c_unit)
-        c_top.addWidget(self.txt_factor_c)
-        c_top.addWidget(lbl_f_c_unit)
-        c_top.addWidget(self.lbl_target_c_kcal)
-        c_top.addStretch()
-        layout_c.addLayout(c_top)
-
-        c_bot = QHBoxLayout()
-        c_bot.setSpacing(2)
-        self.lbl_actual_c = QLabel("مصرفی: ۰ گرم")
-        self.lbl_status_c = QLabel("۰ گرم باقیمانده")
-        self.lbl_status_c.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_status_c.setFixedHeight(18)
-        self.btn_suggest_c = QPushButton("💡 پیشنهاد")
-        self.btn_suggest_c.setFixedHeight(18)
-        self.btn_suggest_c.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_suggest_c.setToolTip("پیشنهاد مواد غذایی با کربوهیدرات پاک برای جبران کسری")
-        self.btn_suggest_c.clicked.connect(lambda: self.show_macro_suggestions("carbs", self.btn_suggest_c))
-        c_bot.addWidget(self.lbl_actual_c)
-        c_bot.addWidget(self.lbl_status_c, 1)
-        c_bot.addWidget(self.btn_suggest_c)
-        layout_c.addLayout(c_bot)
-
-        # Card 3: Fat (🥑 چربی مفید)
-        self.card_fat = QFrame()
-        self.card_fat.setObjectName("card_macro_fat")
-        layout_f = QVBoxLayout(self.card_fat)
-        layout_f.setContentsMargins(6, 4, 6, 4)
-        layout_f.setSpacing(2)
-
-        f_top = QHBoxLayout()
-        f_top.setSpacing(2)
-        self.lbl_f_title = QLabel("🥑 چربی مفید:")
-        self.txt_target_f = QLineEdit("0")
-        self.txt_target_f.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_target_f.setFixedWidth(34)
-        self.txt_target_f.setFixedHeight(20)
-        self.txt_target_f.setToolTip("هدف کل چربی مفید روزانه (گرم) — قابل ویرایش دستی\nفرمول: وزن شاگرد (kg) × عدد گرم بر کیلوگرم | هر گرم چربی = ۹ کیلوکالری ثابت")
-        self.txt_target_f.textEdited.connect(lambda: self._on_target_macro_edited("fat"))
-
-        lbl_f_unit = QLabel("g")
-
-        self.txt_factor_f = QLineEdit(f"{init_factors['fat']:.1f}")
-        self.txt_factor_f.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.txt_factor_f.setFixedWidth(28)
-        self.txt_factor_f.setFixedHeight(20)
-        self.txt_factor_f.setToolTip("گرم چربی مفید به ازای هر ۱ کیلوگرم وزن بدن فرد (g/kg)")
-        self.txt_factor_f.textEdited.connect(lambda: self._on_factor_edited("fat"))
-
-        lbl_f_fat_unit = QLabel("g/kg")
-
-        self.lbl_target_f_kcal = QLabel("(۰ کالری)")
-
-        f_top.addWidget(self.lbl_f_title)
-        f_top.addWidget(self.txt_target_f)
-        f_top.addWidget(lbl_f_unit)
-        f_top.addWidget(self.txt_factor_f)
-        f_top.addWidget(lbl_f_fat_unit)
-        f_top.addWidget(self.lbl_target_f_kcal)
-        f_top.addStretch()
-        layout_f.addLayout(f_top)
-
-        f_bot = QHBoxLayout()
-        f_bot.setSpacing(2)
-        self.lbl_actual_f = QLabel("مصرفی: ۰ گرم")
-        self.lbl_status_f = QLabel("۰ گرم باقیمانده")
-        self.lbl_status_f.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_status_f.setFixedHeight(18)
-        self.btn_suggest_f = QPushButton("💡 پیشنهاد")
-        self.btn_suggest_f.setFixedHeight(18)
-        self.btn_suggest_f.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_suggest_f.setToolTip("پیشنهاد چربی‌های غیراشباع و دانه‌های مفید برای جبران کسری")
-        self.btn_suggest_f.clicked.connect(lambda: self.show_macro_suggestions("fat", self.btn_suggest_f))
-        f_bot.addWidget(self.lbl_actual_f)
-        f_bot.addWidget(self.lbl_status_f, 1)
-        f_bot.addWidget(self.btn_suggest_f)
-        layout_f.addLayout(f_bot)
-
-        # Card 4: Energy & Macro Summary (🔥 مجموع کالری و بالانس)
-        self.card_energy = QFrame()
-        self.card_energy.setObjectName("card_macro_energy")
-        layout_e = QVBoxLayout(self.card_energy)
-        layout_e.setContentsMargins(6, 4, 6, 4)
-        layout_e.setSpacing(2)
-
-        e_top = QHBoxLayout()
-        e_top.setSpacing(2)
-        self.lbl_e_title = QLabel("🔥 انرژی هدف:")
-        self.lbl_target_energy = QLabel("۰ کالری")
-        
-        self.btn_sync_tdee = QPushButton("🎯 اعمال به TDEE")
-        self.btn_sync_tdee.setFixedHeight(18)
-        self.btn_sync_tdee.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_sync_tdee.setToolTip("تنظیم فیلد TDEE بر اساس مجموع کیلوکالری محاسبه‌شده از اهداف ماکروها")
-        self.btn_sync_tdee.clicked.connect(self._sync_tdee_with_macro_target)
-        
-        e_top.addWidget(self.lbl_e_title)
-        e_top.addWidget(self.lbl_target_energy)
-        e_top.addStretch()
-        e_top.addWidget(self.btn_sync_tdee)
-        layout_e.addLayout(e_top)
-
-        e_bot = QHBoxLayout()
-        e_bot.setSpacing(2)
-        self.lbl_actual_energy = QLabel("مصرفی: ۰ کالری")
-        self.lbl_status_energy = QLabel("⚖️ نامشخص")
-        self.lbl_status_energy.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_status_energy.setFixedHeight(18)
-        e_bot.addWidget(self.lbl_actual_energy)
-        e_bot.addWidget(self.lbl_status_energy, 1)
-        layout_e.addLayout(e_bot)
-
-        self._macro_unit_labels = [
-            lbl_p_unit, lbl_f_p_unit, self.lbl_target_p_kcal,
-            lbl_c_unit, lbl_f_c_unit, self.lbl_target_c_kcal,
-            lbl_f_unit, lbl_f_fat_unit, self.lbl_target_f_kcal,
-        ]
-
-        self.row_macros.addWidget(self.card_protein, 1)
-        self.row_macros.addWidget(self.card_carbs, 1)
-        self.row_macros.addWidget(self.card_fat, 1)
-        self.row_macros.addWidget(self.card_energy, 1)
-
-        layout_form.addLayout(self.row_macros)
-
-    def _on_goal_changed(self, _index: int = 0):
-        goal_key = self.combo_goal.currentData() if hasattr(self, "combo_goal") else "maintenance"
+    def _on_goal_changed(self, _index: int = 0) -> None:
+        self._sync_goal_pill_styles()
+        goal_key = self.combo_goal.currentData()
         factors = self.GOAL_MACRO_FACTORS.get(goal_key, self.GOAL_MACRO_FACTORS["maintenance"])
-        if hasattr(self, "txt_factor_p"):
-            self.txt_factor_p.blockSignals(True)
-            self.txt_factor_c.blockSignals(True)
-            self.txt_factor_f.blockSignals(True)
-            self.txt_factor_p.setText(f"{factors['protein']:.1f}")
-            self.txt_factor_c.setText(f"{factors['carbs']:.1f}")
-            self.txt_factor_f.setText(f"{factors['fat']:.1f}")
-            self.txt_factor_p.blockSignals(False)
-            self.txt_factor_c.blockSignals(False)
-            self.txt_factor_f.blockSignals(False)
-
+        for w, val in (
+            (self.txt_factor_p, factors["protein"]),
+            (self.txt_factor_c, factors["carbs"]),
+            (self.txt_factor_f, factors["fat"]),
+        ):
+            w.blockSignals(True)
+            w.setText(f"{val:.1f}")
+            w.blockSignals(False)
         self._recalculate_target_macros_from_weight()
         self.update_dynamic_calories()
         self._snapshot_change()
 
     def _get_factor_macro(self, macro_key: str) -> float:
-        field_map = {
-            "protein": getattr(self, "txt_factor_p", None),
-            "carbs": getattr(self, "txt_factor_c", None),
-            "fat": getattr(self, "txt_factor_f", None),
-        }
-        goal_key = self.combo_goal.currentData() if hasattr(self, "combo_goal") else "maintenance"
+        fld = {"protein": self.txt_factor_p, "carbs": self.txt_factor_c, "fat": self.txt_factor_f}.get(macro_key)
+        goal_key = self.combo_goal.currentData()
         fallback = self.GOAL_MACRO_FACTORS.get(goal_key, self.GOAL_MACRO_FACTORS["maintenance"]).get(macro_key, 2.0)
-        fld = field_map.get(macro_key)
-        if not fld:
+        if fld is None:
             return float(fallback)
-        raw = fld.text().strip()
-        persian_to_eng = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩/،", "01234567890123456789..")
-        clean = raw.translate(persian_to_eng)
-        filtered = "".join(ch for ch in clean if ch.isdigit() or ch == '.')
-        try:
-            val = float(filtered)
-            return val if val > 0 else float(fallback)
-        except ValueError:
-            return float(fallback)
+        val = parse_nutrition_amount(fld.text(), default=0.0)
+        return val if val > 0 else float(fallback)
 
-    def _on_factor_edited(self, macro_key: str):
-        w_kg = getattr(self, "_current_member_weight_kg", 0.0) or 0.0
+    def _on_factor_macro_edited(self, macro_key: str, _text: str = "") -> None:
+        self._on_factor_edited(macro_key)
+
+    def _on_factor_edited(self, macro_key: str) -> None:
+        w_kg = self._current_member_weight_kg or 0.0
         factor = self._get_factor_macro(macro_key)
-        tgt_fld = {
-            "protein": getattr(self, "txt_target_p", None),
-            "carbs": getattr(self, "txt_target_c", None),
-            "fat": getattr(self, "txt_target_f", None),
-        }.get(macro_key)
-
-        if tgt_fld and w_kg > 0:
-            tgt_val = int(round(w_kg * factor))
+        tgt_fld = {"protein": self.txt_target_p, "carbs": self.txt_target_c, "fat": self.txt_target_f}.get(macro_key)
+        if tgt_fld is not None and w_kg > 0:
             tgt_fld.blockSignals(True)
-            tgt_fld.setText(str(tgt_val))
+            tgt_fld.setText(str(int(round(w_kg * factor))))
             tgt_fld.blockSignals(False)
-
-        if macro_key == "protein" and hasattr(self, 'lbl_protein_warn'):
-            f_val = self._get_factor_macro("protein")
-            tgt_p = self._get_target_macro("protein")
-            p_err = validate_protein(factor=f_val, total_grams=tgt_p)
-            self.lbl_protein_warn.show_warning(p_err)
-            if hasattr(self, 'form_details_curtain') and hasattr(self.form_details_curtain, 'sync_expanded_height'):
-                self.form_details_curtain.sync_expanded_height()
-
         self.update_dynamic_calories()
         self._snapshot_change()
 
-    def _on_target_macro_edited(self, macro_key: str):
-        w_kg = getattr(self, "_current_member_weight_kg", 0.0) or 0.0
+    def _on_target_macro_edited(self, macro_key: str, _text: str = "") -> None:
+        w_kg = self._current_member_weight_kg or 0.0
         tgt_val = self._get_target_macro(macro_key)
-        factor_fld = {
-            "protein": getattr(self, "txt_factor_p", None),
-            "carbs": getattr(self, "txt_factor_c", None),
-            "fat": getattr(self, "txt_factor_f", None),
-        }.get(macro_key)
-
-        if factor_fld and w_kg > 0 and tgt_val > 0:
-            rev_factor = tgt_val / w_kg
+        factor_fld = {"protein": self.txt_factor_p, "carbs": self.txt_factor_c, "fat": self.txt_factor_f}.get(macro_key)
+        if factor_fld is not None and w_kg > 0 and tgt_val > 0:
+            rev = tgt_val / w_kg
             factor_fld.blockSignals(True)
-            factor_fld.setText(f"{rev_factor:.2f}" if abs(rev_factor - round(rev_factor, 1)) > 0.03 else f"{rev_factor:.1f}")
+            factor_fld.setText(f"{rev:.2f}" if abs(rev - round(rev, 1)) > 0.03 else f"{rev:.1f}")
             factor_fld.blockSignals(False)
-
         self.update_dynamic_calories()
         self._snapshot_change()
 
-    def _recalculate_target_macros_from_weight(self):
-        w_kg = getattr(self, "_current_member_weight_kg", 0.0) or 0.0
-        if w_kg <= 0:
-            if hasattr(self, "txt_target_p"):
-                self.txt_target_p.blockSignals(True)
-                self.txt_target_c.blockSignals(True)
-                self.txt_target_f.blockSignals(True)
-                self.txt_target_p.setText("0")
-                self.txt_target_c.setText("0")
-                self.txt_target_f.setText("0")
-                self.txt_target_p.blockSignals(False)
-                self.txt_target_c.blockSignals(False)
-                self.txt_target_f.blockSignals(False)
-            return
-
-        fp = self._get_factor_macro("protein")
-        fc = self._get_factor_macro("carbs")
-        ff = self._get_factor_macro("fat")
-
-        tgt_p = int(round(w_kg * fp))
-        tgt_c = int(round(w_kg * fc))
-        tgt_f = int(round(w_kg * ff))
-
-        if hasattr(self, "txt_target_p"):
-            self.txt_target_p.blockSignals(True)
-            self.txt_target_c.blockSignals(True)
-            self.txt_target_f.blockSignals(True)
-
-            self.txt_target_p.setText(str(tgt_p))
-            self.txt_target_c.setText(str(tgt_c))
-            self.txt_target_f.setText(str(tgt_f))
-
-            self.txt_target_p.blockSignals(False)
-            self.txt_target_c.blockSignals(False)
-            self.txt_target_f.blockSignals(False)
+    def _recalculate_target_macros_from_weight(self) -> None:
+        w_kg = self._current_member_weight_kg or 0.0
+        pairs = (
+            (self.txt_target_p, 0 if w_kg <= 0 else int(round(w_kg * self._get_factor_macro("protein")))),
+            (self.txt_target_c, 0 if w_kg <= 0 else int(round(w_kg * self._get_factor_macro("carbs")))),
+            (self.txt_target_f, 0 if w_kg <= 0 else int(round(w_kg * self._get_factor_macro("fat")))),
+        )
+        for fld, val in pairs:
+            fld.blockSignals(True)
+            fld.setText(str(val))
+            fld.blockSignals(False)
 
     def _get_target_macro(self, macro_key: str) -> int:
-        field_map = {
-            "protein": getattr(self, "txt_target_p", None),
-            "carbs": getattr(self, "txt_target_c", None),
-            "fat": getattr(self, "txt_target_f", None),
-        }
-        fld = field_map.get(macro_key)
-        if not fld:
-            return 0
-        raw = fld.text().strip()
-        persian_to_eng = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-        clean = "".join(ch for ch in raw.translate(persian_to_eng) if ch.isdigit())
-        try:
-            return int(clean) if clean else 0
-        except ValueError:
-            return 0
+        fld = {"protein": self.txt_target_p, "carbs": self.txt_target_c, "fat": self.txt_target_f}.get(macro_key)
+        return _extract_digits_int(fld.text()) if fld is not None else 0
 
     def _get_target_protein(self) -> int:
         return self._get_target_macro("protein")
@@ -1829,645 +1790,1361 @@ class NutritionEditorView(QWidget):
         return self._get_target_macro("fat")
 
     def _get_target_calories(self) -> int:
-        p = self._get_target_protein()
-        c = self._get_target_carbs()
-        f = self._get_target_fat()
-        macro_cals = (p * 4) + (c * 4) + (f * 9)
+        macro_cals = self._get_target_protein() * 4 + self._get_target_carbs() * 4 + self._get_target_fat() * 9
         if macro_cals > 0:
             return macro_cals
-        return getattr(self, "_current_member_tdee", 0) or 0
+        return int(self._current_member_tdee or 0)
 
-    def _sync_tdee_with_macro_target(self):
-        macro_cals = self._get_target_calories()
+    def _get_macro_targets_dict(self) -> Dict[str, float]:
+        return {
+            "calories": float(self._current_member_tdee if self._current_member_tdee > 0 else self._get_target_calories()),
+            "protein_g": float(self._get_target_protein()),
+            "carbs_g": float(self._get_target_carbs()),
+            "fat_g": float(self._get_target_fat()),
+        }
+
+    def _sync_tdee_with_macro_target(self) -> None:
+        macro_cals = self._get_target_protein() * 4 + self._get_target_carbs() * 4 + self._get_target_fat() * 9
         if macro_cals > 0:
             self._current_member_tdee = macro_cals
+            self.txt_member_tdee.blockSignals(True)
             self.txt_member_tdee.setText(f"\u200f{macro_cals:,} کیلوکالری")
+            self.txt_member_tdee.blockSignals(False)
             self.update_dynamic_calories()
             self._snapshot_change()
+            self._on_validation_field_edited("target_calories")
 
-    def _get_active_meal_table(self):
-        if not self.meal_tables:
-            return None
-        days_mode = self.combo_days.currentData() if hasattr(self, "combo_days") else "all_days"
-        if days_mode == "all_days" or len(self.meal_tables) <= 6:
-            idx = max(0, self.tabs.currentIndex()) if hasattr(self, "tabs") else 0
-            if idx < len(self.meal_tables):
-                return self.meal_tables[idx][1]
-            return self.meal_tables[0][1]
+    def _active_day_consumed_metrics(self) -> Dict[str, float]:
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return {"count": 0, "calories": 0.0, "protein_g": 0.0, "carbs_g": 0.0, "fat_g": 0.0}
+        meals = self._days_data[self._active_day_idx].get("meals") or {}
+        all_items: List[dict] = []
+        for mk in _MEAL_KEYS:
+            entry = meals.get(mk)
+            if isinstance(entry, dict):
+                all_items.extend(entry.get("items") or [])
+        return _sum_items_macros(all_items, self._foods_by_id)
+
+    def update_dynamic_calories(self) -> None:
+        self._refresh_macro_displays()
+
+    def _active_day_meal_maps(self) -> Tuple[Dict[str, float], Dict[str, bool]]:
+        kcal_map: Dict[str, float] = {}
+        has_note_map: Dict[str, bool] = {}
+        day_meals = (
+            self._days_data[self._active_day_idx].get("meals") or {}
+            if 0 <= self._active_day_idx < len(self._days_data)
+            else {}
+        )
+        for mk in _MEAL_KEYS:
+            entry = day_meals.get(mk) or {}
+            items = entry.get("items") or [] if isinstance(entry, dict) else []
+            note = str(entry.get("notes") or "") if isinstance(entry, dict) else ""
+            kcal_map[mk] = float(_sum_items_macros(items, self._foods_by_id).get("calories", 0.0))
+            has_note_map[mk] = bool(note.strip())
+        return kcal_map, has_note_map
+
+    def _update_meal_summary_footer(self) -> None:
+        if not hasattr(self, "_lbl_meal_sum_title"):
+            return
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        day = self._days_data[self._active_day_idx]
+        day_name = str(day.get("name") or f"روز {to_fa_digits(self._active_day_idx + 1)}")
+        slot = MEAL_SLOT_BY_KEY.get(self._active_meal_key)
+        slot_label = slot["label"] if slot else "وعده"
+        entry = (day.get("meals") or {}).get(self._active_meal_key) or {}
+        items = entry.get("items") or [] if isinstance(entry, dict) else []
+        m = _sum_items_macros(items, self._foods_by_id)
+        self._lbl_meal_sum_title.setText(f"مجموع وعده {slot_label} ({day_name}): {int(m['count'])} قلم")
+        self._lbl_meal_sum_kcal.setText(_ltr(f"{_fmt_int_plain(m['calories'])} kcal"))
+        self._lbl_meal_sum_p.setText(_ltr(f"P:{_fmt_int_plain(m['protein_g'])}g"))
+        self._lbl_meal_sum_c.setText(_ltr(f"C:{_fmt_int_plain(m['carbs_g'])}g"))
+        self._lbl_meal_sum_f.setText(_ltr(f"F:{_fmt_int_plain(m['fat_g'])}g"))
+        self._lbl_meal_sum_title.updateGeometry()
+
+    def _refresh_macro_displays(self, tokens: Optional[dict] = None) -> None:
+        tok = tokens if tokens is not None else get_studio_tokens()
+        consumed = self._active_day_consumed_metrics()
+        targets = self._get_macro_targets_dict()
+        day_label = (
+            str(self._days_data[self._active_day_idx].get("name") or "روز فعال")
+            if 0 <= self._active_day_idx < len(self._days_data)
+            else "روز فعال"
+        )
+        has_member = bool(self.combo_member_top.currentData())
+        meal_kcal_map, meal_has_note_map = self._active_day_meal_maps()
+
+        self.rings_card.update_metrics(
+            consumed=consumed,
+            targets=targets,
+            weight_kg=self._current_member_weight_kg,
+            day_label=day_label,
+            has_member=has_member,
+        )
+        self.rings_card.set_meal_breakdown(meal_kcal_map)
+
+        # Floating macro summary pills
+        cur_cal = float(consumed.get("calories", 0.0))
+        tgt_cal = float(targets.get("calories", 0.0))
+        pct = int(round((cur_cal / tgt_cal) * 100.0)) if tgt_cal > 0 else 0
+        rem_cal = tgt_cal - cur_cal
+        if tgt_cal <= 0:
+            pbg, pbd, pfg = tok["emerald_bg"], tok["emerald_bd"], tok["emerald"]
+        elif rem_cal < -50:
+            pbg, pbd, pfg = tok["rose_bg"], tok["rose_bd"], tok["rose"]
+        elif cur_cal >= tgt_cal * 0.80:
+            pbg, pbd, pfg = tok["emerald_bg"], tok["emerald_bd"], tok["emerald"]
         else:
-            d_idx = max(0, self.tabs.currentIndex()) if hasattr(self, "tabs") else 0
-            day_widget = self.tabs.currentWidget()
-            m_idx = 0
-            if isinstance(day_widget, QTabWidget):
-                m_idx = max(0, day_widget.currentIndex())
-            tbl_idx = d_idx * 6 + m_idx
-            if 0 <= tbl_idx < len(self.meal_tables):
-                return self.meal_tables[tbl_idx][1]
-            return self.meal_tables[0][1]
+            pbg, pbd, pfg = tok["amber_bg"], tok["amber_bd"], tok["amber"]
 
-    @staticmethod
-    def _format_unit_desc(food, mult: float) -> str:
-        u = food.unit or ""
-        if "100 گرم" in u:
-            return f"{int(round(mult * 100))} گرم"
-        elif "عدد" in u:
-            return f"{round(mult, 1)} عدد"
-        elif "قاشق" in u:
-            return f"{round(mult, 1)} قاشق"
-        elif "اسکوپ" in u or "پیمانه" in u:
-            return f"{round(mult, 1)} اسکوپ"
-        elif "قوطی" in u:
-            return f"{round(mult, 1)} قوطی"
-        elif "کاسه" in u:
-            return f"{round(mult, 1)} کاسه"
-        elif "سیخ" in u:
-            return f"{round(mult, 1)} سیخ"
-        elif "لیوان" in u:
-            return f"{round(mult, 1)} لیوان"
-        return f"{mult} × ({u})"
+        self.food_rail.update_switcher_counts(len(self._foods_cache), pct)
+        self.meal_pill_bar.set_meals_state(self._active_meal_key, meal_kcal_map, meal_has_note_map)
+        self._update_meal_summary_footer()
 
-    def _find_gap_filler_candidates(self, macro_key: str, gap_grams: float) -> list:
-        if not self._foods_cache_by_id:
-            try:
-                for f in NutritionService.get_all_foods():
-                    self._foods_cache_by_id[f.id] = f
-            except Exception:
-                pass
+        self._lbl_cmp_pct.setText(_ltr(f"{pct}%"))
+        self._lbl_cmp_pct.setStyleSheet(f"""
+            background-color: {pbg};
+            color: {pfg};
+            border: 1px solid {pbd};
+            border-radius: 8px;
+            padding: 0px 8px;
+            font-size: 10px;
+            font-weight: bold;
+        """)
+        self._lbl_cmp_kcal.setText(_ltr(f"{_fmt_int_plain(cur_cal)} / {_fmt_int_plain(tgt_cal)} kcal"))
+        self._lbl_cmp_p.setText(_ltr(f"P:{_fmt_int_plain(consumed['protein_g'])}/{_fmt_int_plain(targets['protein_g'])}g"))
+        self._lbl_cmp_c.setText(_ltr(f"C:{_fmt_int_plain(consumed['carbs_g'])}/{_fmt_int_plain(targets['carbs_g'])}g"))
+        self._lbl_cmp_f.setText(_ltr(f"F:{_fmt_int_plain(consumed['fat_g'])}/{_fmt_int_plain(targets['fat_g'])}g"))
+        for lbl in (
+            self._lbl_cmp_pct,
+            self._lbl_cmp_kcal,
+            self._lbl_cmp_p,
+            self._lbl_cmp_c,
+            self._lbl_cmp_f,
+        ):
+            lbl.updateGeometry()
+        self.collapsed_macro_pill.updateGeometry()
+        self.meal_pill_bar.updateGeometry()
 
-        preferred_ids = {
-            "protein": [10, 13, 84, 79, 36, 303],
-            "carbs": [7, 2, 8, 26, 3, 120, 209],
-            "fat": [287, 288, 283, 271, 293]
-        }.get(macro_key, [])
+    # =====================================================================
+    # GAP-FILLER POPOVER (Health-Alert Aware!)
+    # =====================================================================
 
-        candidates = []
-        seen_ids = set()
+    def show_macro_suggestions(self, macro_key: str, btn: QWidget) -> None:
+        norm_short = {
+            "protein": "protein", "protein_g": "protein",
+            "carbs": "carbs", "carbs_g": "carbs",
+            "fat": "fat", "fat_g": "fat",
+        }.get(str(macro_key or "").strip().lower(), "protein")
+        norm_field = f"{norm_short}_g"
 
-        for pid in preferred_ids:
-            f = self._foods_cache_by_id.get(pid)
-            if f:
-                val = 0.0
-                if macro_key == "protein":
-                    val = f.protein_g or 0.0
-                elif macro_key == "carbs":
-                    val = f.carbs_g or 0.0
-                elif macro_key == "fat":
-                    val = f.fat_g or 0.0
+        consumed = self._active_day_consumed_metrics()
+        targets = self._get_macro_targets_dict()
+        tgt_g = float(targets.get(norm_field, 0.0))
+        gap = round(tgt_g - float(consumed.get(norm_field, 0.0)), 1)
 
-                if val > 0:
-                    mult = round(gap_grams / val, 2)
-                    if mult > 0:
-                        cal_added = int(round((f.calories or 0.0) * mult))
-                        desc_unit = self._format_unit_desc(f, mult)
-                        candidates.append((f, mult, cal_added, desc_unit))
-                        seen_ids.add(f.id)
-
-        # Dynamic search from bank foods for pure sources
-        for f in self._foods_cache_by_id.values():
-            if f.id in seen_ids or (f.calories or 0.0) <= 0:
-                continue
-            cal = f.calories or 0.0
-            if macro_key == "protein":
-                m_val = f.protein_g or 0.0
-                if m_val >= 5.0 and (m_val * 4) / cal >= 0.70:
-                    mult = round(gap_grams / m_val, 2)
-                    candidates.append((f, mult, int(round(cal * mult)), self._format_unit_desc(f, mult)))
-                    seen_ids.add(f.id)
-            elif macro_key == "carbs":
-                m_val = f.carbs_g or 0.0
-                if m_val >= 15.0 and (m_val * 4) / cal >= 0.80:
-                    mult = round(gap_grams / m_val, 2)
-                    candidates.append((f, mult, int(round(cal * mult)), self._format_unit_desc(f, mult)))
-                    seen_ids.add(f.id)
-            elif macro_key == "fat":
-                m_val = f.fat_g or 0.0
-                if m_val >= 8.0 and (m_val * 9) / cal >= 0.80:
-                    mult = round(gap_grams / m_val, 2)
-                    candidates.append((f, mult, int(round(cal * mult)), self._format_unit_desc(f, mult)))
-                    seen_ids.add(f.id)
-
-        return candidates[:8]
-
-    def show_macro_suggestions(self, macro_key: str, btn: QPushButton):
-        days_mode = self.combo_days.currentData() if hasattr(self, "combo_days") else "all_days"
-        if days_mode == "all_days" or len(self.meal_tables) <= 6:
-            active_tables = [tbl for _, tbl in self.meal_tables]
-            day_title = ""
-        else:
-            d_idx = max(0, self.tabs.currentIndex()) if hasattr(self, "tabs") else 0
-            day_slice = self.meal_tables[d_idx * 6 : (d_idx + 1) * 6]
-            active_tables = [tbl for _, tbl in day_slice]
-            day_title = self.tabs.tabText(d_idx).replace("📅", "").strip() if hasattr(self, "tabs") else ""
-
-        total_macro = 0.0
-        for tbl in active_tables:
-            for r in range(tbl.rowCount()):
-                combo = tbl.cellWidget(r, 0)
-                txt_amount = tbl.cellWidget(r, 1)
-                f_id = combo.currentData() if combo else None
-                amt = self._parse_amount(txt_amount.text() if txt_amount else "0")
-                food = self._foods_cache_by_id.get(f_id) if f_id else None
-                if food and amt > 0:
-                    if macro_key == "protein":
-                        total_macro += (food.protein_g or 0.0) * amt
-                    elif macro_key == "carbs":
-                        total_macro += (food.carbs_g or 0.0) * amt
-                    elif macro_key == "fat":
-                        total_macro += (food.fat_g or 0.0) * amt
-
-        tgt_g = self._get_target_macro(macro_key)
-        gap = tgt_g - int(round(total_macro))
-
-        name_fa = {"protein": "پروتئین", "carbs": "کربوهیدرات", "fat": "چربی مفید"}.get(macro_key, "درشت‌مغذی")
+        name_fa = {"protein": "پروتئین", "carbs": "کربوهیدرات", "fat": "چربی مفید"}[norm_short]
+        day_title = (
+            str(self._days_data[self._active_day_idx].get("name") or "")
+            if 0 <= self._active_day_idx < len(self._days_data)
+            else ""
+        )
         suffix = f" در {day_title}" if day_title else ""
 
         if gap <= 0:
             if tgt_g <= 0:
-                msg = f"هدف مشخصی برای {name_fa} تعیین نشده است. لطفاً ابتدا هدف را در کادر مربوطه وارد نمایید."
-            elif gap == 0:
-                msg = f"سهمیه {name_fa}{suffix} دقیقاً تکمیل است (منطبق با هدف)."
+                msg = f"هدف مشخصی برای {name_fa} تعیین نشده است. لطفاً ابتدا هدف را در بخش ضرایب وارد کنید."
+            elif abs(gap) < 0.5:
+                msg = f"سهمیه {name_fa}{suffix} دقیقاً تکمیل است."
             else:
-                msg = f"سهمیه {name_fa}{suffix} تکمیل شده و {abs(gap)} گرم مازاد در برنامه وجود دارد."
+                msg = f"سهمیه {name_fa}{suffix} تکمیل شده و {abs(int(round(gap)))} گرم مازاد دارد."
             QMessageBox.information(self, f"وضعیت سهمیه {name_fa}", msg)
             return
 
-        candidates = self._find_gap_filler_candidates(macro_key, float(gap))
+        if not self._foods_cache:
+            self._reload_foods_cache()
+
+        candidates = find_gap_filler_candidates(
+            self._foods_cache,
+            norm_field,
+            float(gap),
+            health_alerts=self._health_summary,
+            limit=6,
+        )
         if not candidates:
-            QMessageBox.information(self, "عدم یافتن مورد مناسب", f"ماده غذایی با نسبت خالص برای تامین {gap} گرم {name_fa} در بانک یافت نشد.")
+            QMessageBox.information(
+                self,
+                "عدم یافتن مورد مناسب",
+                f"ماده غذایی با خلوص مناسب برای تامین {int(round(gap))} گرم {name_fa} در بانک یافت نشد.",
+            )
             return
 
         menu = QMenu(self)
         menu.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         menu.setStyleSheet(ThemeManager.get_popup_menu_qss())
 
-        header_act = menu.addAction(f"💡 گزینه‌های هوشمند برای کسری {gap} گرم {name_fa}{suffix}:")
+        header_act = menu.addAction(f"پیشنهاد هوشمند برای کسری {int(round(gap))} گرم {name_fa}{suffix}:")
         header_act.setEnabled(False)
         menu.addSeparator()
 
-        for food, mult, cal_added, desc_unit in candidates:
-            text = f"➕ {food.name_fa}: {desc_unit} (تامین {gap} گرم {name_fa} | {cal_added:,} کیلوکالری)"
+        for cand in candidates:
+            badges = cand.get("badges") or []
+            badge_tag = ""
+            if badges:
+                kinds = {b["kind"] for b in badges}
+                if "danger" in kinds:
+                    badge_tag = f"  [{badges[0]['text']}]"
+                elif "warn" in kinds:
+                    badge_tag = f"  [{badges[0]['text']}]"
+                elif "safe" in kinds:
+                    badge_tag = f"  [{badges[0]['text']}]"
+            cal_int = int(round(float(cand.get("calories") or 0.0)))
+            text = (
+                f"+ {cand['name_fa']}: {cand['amount_display']} "
+                f"({cal_int:,} kcal){badge_tag}"
+            )
             act = menu.addAction(text)
             act.triggered.connect(
-                lambda _, f_id=food.id, m=mult, n=f"تامین سهمیه {name_fa} روزانه": self._apply_gap_suggestion(f_id, m, n)
+                lambda _checked=False, c=cand: self._apply_gap_suggestion(
+                    c["food_id"], float(c["amount"]), ""
+                )
             )
 
-        menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
+        anchor = btn if isinstance(btn, QWidget) else self.btn_suggest_gap
+        menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height())))
 
-    def _apply_gap_suggestion(self, food_id: int, amount: float, notes_text: str = ""):
-        target_table = self._get_active_meal_table()
-        if not target_table:
-            QMessageBox.warning(self, "خطا", "لطفاً ابتدا یک وعده غذایی را از جدول‌های برنامه انتخاب نمایید.")
+    def _apply_gap_suggestion(self, food_id: int, amount: float, notes_text: str = "") -> None:
+        food = self._foods_by_id.get(int(food_id)) if food_id is not None else None
+        if food is None:
             return
-
-        empty_row = -1
-        for r in range(target_table.rowCount()):
-            combo = target_table.cellWidget(r, 0)
-            if combo and (combo.currentIndex() < 0 or not combo.currentText().strip()):
-                empty_row = r
-                break
-
-        if empty_row >= 0:
-            row = empty_row
-        else:
-            row = target_table.rowCount()
-            target_table.insertRow(row)
-            foods_list = NutritionService.get_all_foods()
-            self._create_food_row_widgets(target_table, row, foods_list)
-
-        combo_food = target_table.cellWidget(row, 0)
-        txt_amount = target_table.cellWidget(row, 1)
-        txt_notes = target_table.cellWidget(row, 3)
-
-        if combo_food:
-            idx = combo_food.findData(food_id)
-            if idx >= 0:
-                combo_food.setCurrentIndex(idx)
-        if txt_amount:
-            txt_amount.setText(str(amount))
-        if txt_notes and notes_text:
-            if not txt_notes.text().strip():
-                txt_notes.setText(notes_text)
-
-        self.update_dynamic_calories()
-        self._snapshot_change()
-
-    def _create_food_row_widgets(self, table: QTableWidget, row: int, foods_list: list, data: dict = None):
-        if not data:
-            data = {}
-        for f in foods_list:
-            self._foods_cache_by_id[f.id] = f
-
-        combo_food = SearchableComboBox(placeholder="جستجو یا تایپ نام ماده غذایی...")
-        for f in foods_list:
-            combo_food.addItem(f"{f.name_fa} ({f.unit} - {int(f.calories)} کیلوکالری)", f.id)
-
-        f_id = data.get("food_id")
-        custom_name = data.get("food_text") or data.get("custom_food_name")
-        if f_id:
-            idx_f = combo_food.findData(f_id)
-            if idx_f >= 0:
-                combo_food.setCurrentIndex(idx_f)
-            elif custom_name:
-                combo_food.setCurrentIndex(-1)
-                combo_food.setEditText(custom_name)
-            else:
-                combo_food.set_empty()
-        elif custom_name:
-            combo_food.setCurrentIndex(-1)
-            combo_food.setEditText(custom_name)
-        else:
-            combo_food.set_empty()
-
-        txt_amount = QLineEdit(str(data.get("amount", "1.0")))
-        txt_amount.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        lbl_row_cal = QLabel("\u200f0 کیلوکالری")
-        lbl_row_cal.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_row_cal.setStyleSheet(f"color: {ThemeManager.get_current_palette().text_muted}; font-size: 12px;")
-
-        txt_notes = QLineEdit(str(data.get("notes", "")))
-        txt_notes.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        txt_notes.setPlaceholderText("توضیحات اختصاصی")
-
-        btn_del = QPushButton("🗑️ حذف")
-        btn_del.setObjectName("danger_button")
-        btn_del.setToolTip("حذف ماده غذایی")
-        btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_del.setFixedHeight(38)
-        btn_del.setStyleSheet(
-            "QPushButton#danger_button { padding: 4px 10px; min-height: 24px; font-size: 12px; border-radius: 6px; }"
+        self._append_items_to_meal(
+            self._active_day_idx,
+            self._active_meal_key,
+            [self._item_from_food(food, amount=amount, notes=notes_text)],
+            toast_msg=f"«{food['name_fa']}» به {MEAL_SLOT_BY_KEY[self._active_meal_key]['label']} اضافه شد",
         )
-        btn_del.clicked.connect(lambda _, t=table, b=btn_del: self.remove_food_row(t, b))
 
-        # Connect listeners to snapshot undo & dynamic calorie calculation
-        combo_food.currentIndexChanged.connect(lambda _: (self.update_dynamic_calories(), self._snapshot_change()))
-        combo_food.currentTextChanged.connect(lambda _: self.update_dynamic_calories())
-        txt_amount.textChanged.connect(lambda _: self.update_dynamic_calories())
-        txt_amount.textEdited.connect(lambda _: self._snapshot_change())
-        txt_notes.textEdited.connect(lambda _: self._snapshot_change())
+    # =====================================================================
+    # DAY / MEAL MUTATIONS & KANBAN HANDLERS
+    # =====================================================================
 
-        table.setCellWidget(row, 0, combo_food)
-        table.setCellWidget(row, 1, txt_amount)
-        table.setCellWidget(row, 2, lbl_row_cal)
-        table.setCellWidget(row, 3, txt_notes)
-        table.setCellWidget(row, 4, btn_del)
-        self.update_dynamic_calories()
+    def _rebuild_meal_adapters(self) -> None:
+        self.meal_tables = []
+        days_mode = self.combo_days.currentData() or "all_days"
+        for d_idx, day in enumerate(self._days_data):
+            d_name = str(day.get("name") or "")
+            for slot in MEAL_SLOTS:
+                mk = slot["key"]
+                key = format_meal_db_name(d_name, mk, days_mode)
+                self.meal_tables.append((key, _MealTableAdapter(self, d_idx, mk)))
 
-    def add_food_row(self, table: QTableWidget, foods_list: list = None):
-        row = table.rowCount()
-        table.insertRow(row)
-        if not foods_list:
-            foods_list = NutritionService.get_all_foods()
-        self._create_food_row_widgets(table, row, foods_list)
-        self.update_dynamic_calories()
+    def _refresh_views(self) -> None:
+        self._rebuild_day_tabs()
+        self._sync_meal_cards_from_active_day()
+        if self._view_mode == "board":
+            self.kanban_board.set_days_data(
+                self._days_data, self._get_macro_targets_dict(), self._foods_by_id, self._active_day_idx
+            )
+        self._refresh_macro_displays()
+        self._update_water_notes_button()
+
+    def _rebuild_day_tabs(self) -> None:
+        days_mode = self.combo_days.currentData() or "all_days"
+        summary = []
+        for idx, d in enumerate(self._days_data):
+            name = str(d.get("name") or f"روز {to_fa_digits(idx + 1)}")
+            cnt = _day_item_count(d)
+            meals = d.get("meals") or {}
+            items_all: List[dict] = []
+            for mk in _MEAL_KEYS:
+                e = meals.get(mk)
+                if isinstance(e, dict):
+                    items_all.extend(e.get("items") or [])
+            kcal = int(round(_sum_items_macros(items_all, self._foods_by_id)["calories"]))
+            label = "کلیه روزها" if days_mode == "all_days" else name
+            tip = f"{name} • {cnt} قلم • {kcal:,} kcal"
+            summary.append((label, cnt, tip))
+        self.day_tabs_bar.set_days(summary, self._active_day_idx)
+
+    def _sync_meal_note_ui(self, tok: Optional[dict] = None) -> None:
+        if not hasattr(self, "btn_meal_note_toggle"):
+            return
+        t = tok if tok is not None else get_studio_tokens()
+        note_text = ""
+        if 0 <= self._active_day_idx < len(self._days_data):
+            entry = (self._days_data[self._active_day_idx].get("meals") or {}).get(self._active_meal_key) or {}
+            note_text = str(entry.get("notes") or "")
+        is_open = bool(self._meal_note_open_by_key.get(self._active_meal_key, False))
+        has_note = bool(note_text.strip())
+
+        self._meal_note_wrap.setVisible(is_open)
+        if self.txt_meal_note.toPlainText() != note_text:
+            self.txt_meal_note.blockSignals(True)
+            self.txt_meal_note.setPlainText(note_text)
+            self.txt_meal_note.blockSignals(False)
+        lines = max(1, note_text.count("\n") + 1)
+        self.txt_meal_note.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded if lines > 2 else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.txt_meal_note.setFixedHeight(min(72, 34 + (lines - 1) * 18))
+
+        if is_open:
+            self.btn_meal_note_toggle.setText("یادداشت وعده")
+            self.btn_meal_note_toggle.setIcon(_make_vector_icon(_draw_chevron_up, 12, str(t["amber"])))
+            self.btn_meal_note_toggle.setStyleSheet(f"""
+                QPushButton#meal_note_toggle_btn {{
+                    background-color: {t["amber_bg"]};
+                    color: {t["amber"]};
+                    border: 1px solid {t["amber_bd"]};
+                    border-radius: 8px;
+                    font-size: 10px;
+                    font-weight: bold;
+                    padding: 0px 10px;
+                }}
+            """)
+        elif has_note:
+            self.btn_meal_note_toggle.setText("یادداشت • 1")
+            self.btn_meal_note_toggle.setIcon(_make_vector_icon(_draw_note, 12, str(t["amber"])))
+            self.btn_meal_note_toggle.setStyleSheet(f"""
+                QPushButton#meal_note_toggle_btn {{
+                    background-color: transparent;
+                    color: {t["amber"]};
+                    border: 1px solid {t["amber_bd"]};
+                    border-radius: 8px;
+                    font-size: 10px;
+                    font-weight: bold;
+                    padding: 0px 10px;
+                }}
+                QPushButton#meal_note_toggle_btn:hover {{
+                    background-color: {t["amber_bg"]};
+                }}
+            """)
+        else:
+            self.btn_meal_note_toggle.setText("یادداشت وعده")
+            self.btn_meal_note_toggle.setIcon(_make_vector_icon(_draw_note, 12, str(t["muted"])))
+            self.btn_meal_note_toggle.setStyleSheet(f"""
+                QPushButton#meal_note_toggle_btn {{
+                    background-color: transparent;
+                    color: {t["muted"]};
+                    border: 1px solid {t["border_strong"]};
+                    border-radius: 8px;
+                    font-size: 10px;
+                    font-weight: bold;
+                    padding: 0px 10px;
+                }}
+                QPushButton#meal_note_toggle_btn:hover {{
+                    color: {t["text"]};
+                    border-color: {t["amber_bd"]};
+                }}
+            """)
+
+    def _toggle_active_meal_note(self) -> None:
+        mk = self._active_meal_key
+        new_open = not bool(self._meal_note_open_by_key.get(mk, False))
+        self._meal_note_open_by_key[mk] = new_open
+        self._sync_meal_note_ui()
+        if new_open:
+            self.txt_meal_note.setFocus()
+
+    def _on_active_meal_note_text_changed(self) -> None:
+        if self._syncing_cards or self._is_undoing_redoing or self._loading_plan:
+            return
+        text = self.txt_meal_note.toPlainText()
+        self._on_meal_note_changed(self._active_meal_key, text)
+        lines = max(1, text.count("\n") + 1)
+        self.txt_meal_note.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded if lines > 2 else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.txt_meal_note.setFixedHeight(min(72, 34 + (lines - 1) * 18))
+        meal_kcal_map, meal_has_note_map = self._active_day_meal_maps()
+        self.meal_pill_bar.set_meals_state(self._active_meal_key, meal_kcal_map, meal_has_note_map)
+
+    def _sync_meal_cards_from_active_day(self) -> None:
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        self._syncing_cards = True
+        try:
+            tok = get_studio_tokens()
+            day_meals = self._days_data[self._active_day_idx].get("meals") or {}
+            mk = self._active_meal_key if self._active_meal_key in _MEAL_KEYS else "breakfast"
+            self._active_meal_key = mk
+            entry = day_meals.get(mk) or {"items": [], "notes": ""}
+            items = entry.get("items") or []
+
+            _clear_layout_immediate(self._meals_lay)
+            self._active_row_cards = []
+            self._empty_meal_lbl = None
+
+            if items:
+                for idx, itm in enumerate(items):
+                    rc = NutritionFoodRowCard(idx, itm, self._foods_by_id, parent=self._meals_host)
+                    rc.amount_changed.connect(
+                        lambda amt, mkey=mk, ri=idx: self._on_meal_item_amount_changed(mkey, ri, amt)
+                    )
+                    rc.remove_clicked.connect(
+                        lambda mkey=mk, ri=idx: self._on_meal_item_removed(mkey, ri)
+                    )
+                    rc.row_moved.connect(
+                        lambda src_i, dst_i, mkey=mk: self._on_meal_item_moved(mkey, src_i, dst_i)
+                    )
+                    rc.apply_theme(tok)
+                    self._active_row_cards.append(rc)
+                    self._meals_lay.addWidget(rc)
+                self._meals_lay.addStretch(1)
+            else:
+                slot = MEAL_SLOT_BY_KEY.get(mk)
+                slot_lbl = slot["label"] if slot else "وعده فعال"
+                lbl_empty = QLabel(
+                    f"برای افزودن غذای جدید به «{slot_lbl}»، از پنل سمت راست (+) بزنید یا چند مورد را هم‌زمان انتخاب کنید",
+                    self._meals_host,
+                )
+                lbl_empty.setObjectName("nutr_empty_meal_lbl")
+                lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                lbl_empty.setWordWrap(True)
+                lbl_empty.setStyleSheet(
+                    f"color: {tok['muted']}; font-size: 11px; background: transparent; border: none; padding: 28px 16px;"
+                )
+                self._empty_meal_lbl = lbl_empty
+                self._meals_lay.addStretch(1)
+                self._meals_lay.addWidget(lbl_empty)
+                self._meals_lay.addStretch(1)
+
+            meal_kcal_map, meal_has_note_map = self._active_day_meal_maps()
+            self.meal_pill_bar.set_meals_state(mk, meal_kcal_map, meal_has_note_map)
+            self._sync_meal_note_ui(tok)
+            self._update_meal_summary_footer()
+
+            active_slot = MEAL_SLOT_BY_KEY.get(mk)
+            self.food_rail.set_active_meal_label(active_slot["label"] if active_slot else "وعده فعال")
+        finally:
+            self._syncing_cards = False
+
+    def _select_day(self, day_idx: int, switch_to_day_view: bool = False) -> None:
+        if not self._days_data:
+            return
+        self._active_day_idx = max(0, min(len(self._days_data) - 1, int(day_idx)))
+        if switch_to_day_view and self._view_mode != "day":
+            self._set_view_mode("day")
+            self._rebuild_day_tabs()
+            self._refresh_macro_displays()
+            return
+        self._refresh_views()
+
+    def _on_meal_activated(self, meal_key: str) -> None:
+        if meal_key not in _MEAL_KEYS:
+            return
+        self._active_meal_key = meal_key
+        self._meal_expanded_state[meal_key] = True
+        self._sync_meal_cards_from_active_day()
+        slot = MEAL_SLOT_BY_KEY.get(meal_key)
+        self.food_rail.set_active_meal_label(slot["label"] if slot else "وعده فعال")
+
+    def _on_meal_collapse_toggled(self, meal_key: str, expanded: bool) -> None:
+        self._meal_expanded_state[meal_key] = bool(expanded)
+
+    def _on_meal_add_food_clicked(self, meal_key: str) -> None:
+        self._on_meal_activated(meal_key)
+        if not self._rail_visible:
+            self.set_side_rail_visible(True, animate=True)
+        if self.food_rail.current_rail_mode != "food":
+            self.food_rail.set_rail_mode("food", animate=True, emit_signal=True)
+        self.food_rail.txt_search.setFocus()
+        self.food_rail.txt_search.selectAll()
+
+    def _on_meal_note_changed(self, meal_key: str, text: str) -> None:
+        if self._syncing_cards or self._is_undoing_redoing or self._loading_plan:
+            return
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        entry = self._days_data[self._active_day_idx]["meals"].setdefault(meal_key, {"items": [], "notes": ""})
+        entry["notes"] = str(text or "")
         self._snapshot_change()
 
-    def remove_food_row(self, table: QTableWidget, btn: QPushButton):
-        for r in range(table.rowCount()):
-            if table.cellWidget(r, 4) == btn:
-                self._snapshot_change()
-                table.removeRow(r)
-                self.update_dynamic_calories()
-                self._snapshot_change()
-                break
-
-    def _create_meal_widget(self, meal_key: str, meal_title: str, foods_list: list) -> QWidget:
-        widget = QWidget()
-        layout_meal = QVBoxLayout(widget)
-        layout_meal.setContentsMargins(6, 6, 6, 6)
-        layout_meal.setSpacing(6)
-
-        table = QTableWidget(0, 5)
-        table.setHorizontalHeaderLabels(["نام ماده غذایی", "مقدار (ضریب واحد)", "کیلوکالری دریافتی", "توضیحات مربی", "حذف"])
-        table.verticalHeader().setDefaultSectionSize(50)
-        table.verticalHeader().setMinimumSectionSize(44)
-
-        header = table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        table.setColumnWidth(1, 125)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(2, 115)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(4, 100)
-
-        layout_meal.addWidget(table)
-        self.meal_tables.append((meal_key, table))
-        return widget
-
-    def _on_tabs_current_changed(self, _index: int = 0):
-        self.update_dynamic_calories()
-        self._position_table_actions_bar()
-
-    def _create_table_action_toolbar(self, parent_widget: QWidget = None) -> QFrame:
-        bar = QFrame(parent_widget)
-        bar.setObjectName("nutrition_table_actions_bar")
-        bar.setStyleSheet("""
-            QFrame#nutrition_table_actions_bar {
-                background: transparent;
-                border: none;
-            }
-            QFrame#nutrition_table_actions_bar QPushButton {
-                padding: 3px 12px;
-            }
-        """)
-        bar_layout = QHBoxLayout(bar)
-        bar_layout.setContentsMargins(4, 0, 4, 0)
-        bar_layout.setSpacing(8)
-
-        self.undo_redo_rocker = UndoRedoRockerWidget(height=36, width=156, parent=bar)
-        self.undo_redo_rocker.undo_clicked.connect(self.undo)
-        self.undo_redo_rocker.redo_clicked.connect(self.redo)
-
-        self.btn_undo = self.undo_redo_rocker.undo_proxy
-        self.btn_redo = self.undo_redo_rocker.redo_proxy
-
-        self.btn_add_food = ThemedAddButton("افزودن ماده غذایی", height=36, parent=bar)
-        self.btn_add_food.clicked.connect(self.on_add_food_clicked)
-
-        self._undo_buttons = [self.btn_undo]
-        self._redo_buttons = [self.btn_redo]
-
-        # In RTL layout: right-to-left renders Rocker (قبلی | بعدی) -> Add Food at far left
-        bar_layout.addWidget(self.undo_redo_rocker)
-        bar_layout.addWidget(self.btn_add_food)
-
-        return bar
-
-    def _position_table_actions_bar(self):
-        if not hasattr(self, "table_actions_bar") or not hasattr(self, "tabs_wrapper"):
+    def _on_meal_item_amount_changed(self, meal_key: str, row_idx: int, new_amount: float) -> None:
+        if self._syncing_cards or self._is_undoing_redoing or self._loading_plan:
             return
-        wrapper = self.tabs_wrapper
-        bar = self.table_actions_bar
-        hint = bar.sizeHint()
-        bar_w = max(hint.width(), 290)
-        bar_h = max(hint.height(), 34)
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        items = self._days_data[self._active_day_idx]["meals"].get(meal_key, {}).get("items") or []
+        if 0 <= row_idx < len(items):
+            # Update ONLY amount so legacy item["notes"] stays untouched!
+            items[row_idx]["amount"] = max(0.0, float(new_amount))
+        self._rebuild_day_tabs()
+        self._refresh_macro_displays()
+        self._snapshot_change()
+        self._on_validation_field_edited(f"amount:{self._active_day_idx}:{meal_key}:{row_idx}")
 
-        x = 6
-        y = 2
-        cur_w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
-        if isinstance(cur_w, QTabWidget):
-            meal_bar = cur_w.tabBar()
-            if meal_bar and meal_bar.height() > 0:
-                pt = meal_bar.mapTo(wrapper, QPoint(0, 0))
-                y = max(0, pt.y() + (meal_bar.height() - bar_h) // 2)
-            else:
-                outer_h = self.tabs.tabBar().height() if self.tabs.tabBar() else 34
-                y = max(34, outer_h + 4)
-        elif hasattr(self, "tabs") and self.tabs.tabBar():
-            outer_bar = self.tabs.tabBar()
-            if outer_bar.height() > 0:
-                pt = outer_bar.mapTo(wrapper, QPoint(0, 0))
-                y = max(0, pt.y() + (outer_bar.height() - bar_h) // 2)
+    def _on_meal_item_removed(self, meal_key: str, row_idx: int) -> None:
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        items = self._days_data[self._active_day_idx]["meals"].get(meal_key, {}).get("items") or []
+        if 0 <= row_idx < len(items):
+            items.pop(row_idx)
+            self._snapshot_change()
+            self._refresh_views()
 
-        bar.setGeometry(x, y, bar_w, bar_h)
-        bar.show()
-        bar.raise_()
+    def _on_meal_item_moved(self, meal_key: str, from_idx: int, to_idx: int) -> None:
+        if not (0 <= self._active_day_idx < len(self._days_data)):
+            return
+        if meal_key not in _MEAL_KEYS:
+            return
+        items = self._days_data[self._active_day_idx]["meals"].get(meal_key, {}).get("items") or []
+        if from_idx == to_idx or not (0 <= from_idx < len(items) and 0 <= to_idx < len(items)):
+            return
+        moved = items.pop(from_idx)
+        items.insert(to_idx, moved)
+        self._snapshot_change()
+        self._sync_meal_cards_from_active_day()
+        self._refresh_macro_displays()
+        self._show_toast("ترتیب ماده غذایی تغییر کرد")
 
-    def get_current_active_meal_table(self) -> QTableWidget:
-        current_w = self.tabs.currentWidget()
-        if isinstance(current_w, QTabWidget):
-            current_w = current_w.currentWidget()
-        if current_w:
-            tbl = current_w.findChild(QTableWidget)
-            if tbl:
-                return tbl
-        if self.meal_tables:
-            return self.meal_tables[0][1]
-        return None
+    def _append_items_to_meal(self, day_idx: int, meal_key: str, new_items: List[dict], toast_msg: str = "") -> None:
+        if not new_items or not (0 <= day_idx < len(self._days_data)):
+            return
+        entry = self._days_data[day_idx]["meals"].setdefault(meal_key, {"items": [], "notes": ""})
+        entry.setdefault("items", []).extend(new_items)
+        self._meal_expanded_state[meal_key] = True
+        self._active_meal_key = meal_key
+        self._snapshot_change()
+        self._refresh_views()
+        self._on_validation_field_edited("empty_plan")
+        if toast_msg:
+            self._show_toast(toast_msg)
 
-    def on_add_food_clicked(self):
-        table = self.get_current_active_meal_table()
-        if table:
-            foods_list = NutritionService.get_all_foods()
-            self.add_food_row(table, foods_list)
+    def _on_rail_add_single(self, food_dict: dict) -> None:
+        if not food_dict:
+            return
+        slot = MEAL_SLOT_BY_KEY.get(self._active_meal_key)
+        slot_lbl = slot["label"] if slot else "وعده فعال"
+        self._append_items_to_meal(
+            self._active_day_idx,
+            self._active_meal_key,
+            [self._item_from_food(food_dict, amount=1.0)],
+            toast_msg=f"«{food_dict.get('name_fa', '')}» به {slot_lbl} اضافه شد",
+        )
 
-    def setup_meal_tabs(self):
+    def _on_rail_batch_add(self, foods_list: list) -> None:
+        if not foods_list:
+            return
+        items = [self._item_from_food(f, amount=1.0) for f in foods_list]
+        slot = MEAL_SLOT_BY_KEY.get(self._active_meal_key)
+        slot_lbl = slot["label"] if slot else "وعده فعال"
+        self._append_items_to_meal(
+            self._active_day_idx,
+            self._active_meal_key,
+            items,
+            toast_msg=f"{to_fa_digits(len(items))} مورد به {slot_lbl} اضافه شد",
+        )
+
+    def _on_custom_food_requested(self) -> None:
+        from nemov.views.food_library_dialog import FoodFormDialog
+
+        dlg = FoodFormDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        data = dlg.get_data()
+        data["is_custom"] = True
+        data["is_unlisted"] = False
+        try:
+            created = NutritionService.add_custom_food(data)
+        except Exception as e:
+            QMessageBox.critical(self, "خطا", f"خطا در ثبت غذای سفارشی: {e}")
+            return
+        self._reload_foods_cache()
+        self._on_rail_add_single(_food_to_dict(created))
+
+    def on_add_food_clicked(self) -> None:
+        """Compatibility helper: adds first food or opens rail search when active."""
+        if self._foods_cache:
+            self._on_rail_add_single(self._foods_cache[0])
+        else:
+            self._on_meal_add_food_clicked(self._active_meal_key)
+
+    def _on_day_moved(self, from_idx: int, to_idx: int) -> None:
+        if from_idx == to_idx:
+            return
+        if not (0 <= from_idx < len(self._days_data) and 0 <= to_idx < len(self._days_data)):
+            return
+        days_mode = self.combo_days.currentData() or "all_days"
+        if days_mode == "all_days":
+            return
+        moved = self._days_data.pop(from_idx)
+        self._days_data.insert(to_idx, moved)
+        names = get_day_names_for_mode(days_mode)
+        for i, d in enumerate(self._days_data):
+            if i < len(names):
+                d["name"] = names[i]
+
+        if self._active_day_idx == from_idx:
+            self._active_day_idx = to_idx
+        elif from_idx < self._active_day_idx <= to_idx:
+            self._active_day_idx -= 1
+        elif to_idx <= self._active_day_idx < from_idx:
+            self._active_day_idx += 1
+
+        self._rebuild_meal_adapters()
+        self._snapshot_change()
+        self._refresh_views()
+
+    def _on_day_delete_requested(self, day_idx: int) -> None:
+        if len(self._days_data) <= 1 or not (0 <= day_idx < len(self._days_data)):
+            return
+        day_obj = self._days_data[day_idx]
+        day_name = str(day_obj.get("name") or f"روز {to_fa_digits(day_idx + 1)}")
+        if not _day_has_content(day_obj):
+            self._show_toast(f"روز {day_name} از قبل خالی است")
+            return
+
+        backup_copy = copy.deepcopy(day_obj)
+        self._days_data[day_idx] = _empty_day_dict(day_name)
+        self._refresh_views()
+
+        self.undo_delete_banner.start_countdown(
+            item_count=1,
+            pending_items=[(day_idx, backup_copy)],
+            on_commit=lambda _items: self._snapshot_change(),
+            on_undo=self._restore_cleared_day,
+            item_label=f"محتوای روز {day_name}",
+            duration_seconds=5,
+        )
+
+    def _restore_cleared_day(self, pending_items: list) -> None:
+        if not pending_items:
+            return
+        idx, backup_copy = pending_items[0]
+        if 0 <= idx < len(self._days_data):
+            self._days_data[idx] = copy.deepcopy(backup_copy)
+            self._active_day_idx = idx
+            self._refresh_views()
+            self._show_toast("محتوای روز با موفقیت بازگردانی شد")
+
+    def _on_kanban_meal_moved(self, from_day: int, from_meal: str, to_day: int, to_meal: str) -> None:
+        if not (0 <= from_day < len(self._days_data) and 0 <= to_day < len(self._days_data)):
+            return
+        if from_meal not in _MEAL_KEYS or to_meal not in _MEAL_KEYS:
+            return
+        if from_day == to_day and from_meal == to_meal:
+            return
+
+        src_entry = self._days_data[from_day]["meals"][from_meal]
+        dst_entry = self._days_data[to_day]["meals"][to_meal]
+        dst_has_data = bool(dst_entry.get("items") or str(dst_entry.get("notes") or "").strip())
+
+        src_copy = copy.deepcopy(src_entry)
+        if dst_has_data:
+            self._days_data[from_day]["meals"][from_meal] = copy.deepcopy(dst_entry)
+            self._days_data[to_day]["meals"][to_meal] = src_copy
+            toast = "وعده‌ها جابه‌جا شدند"
+        else:
+            self._days_data[to_day]["meals"][to_meal] = src_copy
+            self._days_data[from_day]["meals"][from_meal] = {"items": [], "notes": ""}
+            toast = "وعده منتقل شد"
+
+        self._active_day_idx = to_day
+        self._active_meal_key = to_meal
+        self._snapshot_change()
+        self._refresh_views()
+        self._show_toast(toast)
+
+    def _on_kanban_meal_copied(self, from_day: int, from_meal: str, to_day: int, to_meal: str) -> None:
+        if not (0 <= from_day < len(self._days_data) and 0 <= to_day < len(self._days_data)):
+            return
+        if from_meal not in _MEAL_KEYS or to_meal not in _MEAL_KEYS:
+            return
+
+        src_entry = self._days_data[from_day]["meals"][from_meal]
+        dst_entry = self._days_data[to_day]["meals"][to_meal]
+        dst_entry.setdefault("items", []).extend(copy.deepcopy(src_entry.get("items") or []))
+        src_note = str(src_entry.get("notes") or "").strip()
+        dst_note = str(dst_entry.get("notes") or "").strip()
+        if src_note:
+            if dst_note and src_note not in dst_note:
+                dst_entry["notes"] = f"{dst_note}\n{src_note}"
+            elif not dst_note:
+                dst_entry["notes"] = src_note
+
+        self._active_day_idx = to_day
+        self._active_meal_key = to_meal
+        self._snapshot_change()
+        self._refresh_views()
+        self._show_toast("وعده کپی شد")
+
+    def _open_water_and_notes_dialog(self) -> None:
+        dlg = WaterAndGeneralNotesDialog(
+            water_target_liters=self._water_target_liters,
+            general_notes=self._general_notes,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            water_opt, notes_str = dlg.get_values()
+            self._water_target_liters = water_opt
+            self._general_notes = notes_str
+            self._update_water_notes_button()
+            self._snapshot_change()
+
+    def _update_water_notes_button(self) -> None:
+        has_water = bool(self._water_target_liters and self._water_target_liters > 0)
+        has_notes = bool(self._general_notes.strip())
+        if has_water and has_notes:
+            w_txt = _fmt_water(self._water_target_liters)
+            self.btn_water_notes.setText(f"هدف آب: {w_txt} لیتر • یادداشت کلی رژیم")
+        elif has_water:
+            w_txt = _fmt_water(self._water_target_liters)
+            self.btn_water_notes.setText(f"هدف آب: {w_txt} لیتر")
+        elif has_notes:
+            self.btn_water_notes.setText("یادداشت کلی رژیم • ثبت‌شده")
+        else:
+            self.btn_water_notes.setText("هدف آب و یادداشت کلی رژیم")
+        self._style_water_notes_button()
+
+    # =====================================================================
+    # DAYS MODE SWITCHING & TAB SETUP
+    # =====================================================================
+
+    def setup_meal_tabs(self) -> None:
         days_mode = self.combo_days.currentData() or "all_days"
         self.setup_meal_tabs_with_data(days_mode, None)
 
-    def setup_meal_tabs_with_data(self, days_mode: str, days_data: list = None):
-        self.tabs.blockSignals(True)
-        self.tabs.setCornerWidget(None, Qt.Corner.TopRightCorner)
-        self.tabs.clear()
-        self.meal_tables.clear()
-        foods_list = NutritionService.get_all_foods()
-        for f in foods_list:
-            self._foods_cache_by_id[f.id] = f
+    def setup_meal_tabs_with_data(self, days_mode: str, days_data: Optional[list] = None) -> None:
+        day_names = get_day_names_for_mode(days_mode)
+        new_days: List[Dict[str, Any]] = []
+        src_list = list(days_data or [])
+        for idx, d_name in enumerate(day_names):
+            new_day = _empty_day_dict(d_name)
+            if idx < len(src_list) and isinstance(src_list[idx], dict):
+                raw_meals = src_list[idx].get("meals")
+                if isinstance(raw_meals, dict):
+                    for mk in _MEAL_KEYS:
+                        entry = raw_meals.get(mk)
+                        if isinstance(entry, dict):
+                            new_day["meals"][mk] = {
+                                "items": copy.deepcopy(entry.get("items") or []),
+                                "notes": str(entry.get("notes") or ""),
+                            }
+                        elif isinstance(entry, list):
+                            new_day["meals"][mk] = {
+                                "items": copy.deepcopy(entry),
+                                "notes": "",
+                            }
+                elif isinstance(raw_meals, list):
+                    for m_idx, m in enumerate(raw_meals):
+                        raw_title = m.get("meal_title") or m.get("meal_name") or ""
+                        _, parsed_slot = parse_meal_db_name(raw_title)
+                        slot_key = parsed_slot if parsed_slot in _MEAL_KEYS else (_MEAL_KEYS[m_idx] if m_idx < len(_MEAL_KEYS) else "")
+                        if slot_key:
+                            new_day["meals"][slot_key]["items"].extend(copy.deepcopy(m.get("items") or []))
+                            mn = str(m.get("notes") or "")
+                            if mn:
+                                cur_n = new_day["meals"][slot_key]["notes"]
+                                new_day["meals"][slot_key]["notes"] = f"{cur_n}\n{mn}".strip() if cur_n else mn
+            new_days.append(new_day)
 
-        if days_mode == "7_days":
-            days = [
-                ("sat", "شنبه"),
-                ("sun", "یکشنبه"),
-                ("mon", "دوشنبه"),
-                ("tue", "سه‌شنبه"),
-                ("wed", "چهارشنبه"),
-                ("thu", "پنج‌شنبه"),
-                ("fri", "جمعه")
-            ]
-        elif days_mode == "training_rest":
-            days = [
-                ("training", "روزهای تمرینی"),
-                ("rest", "روزهای استراحت")
-            ]
-        elif days_mode == "2_days":
-            days = [("day1", "روز اول"), ("day2", "روز دوم")]
-        elif days_mode == "3_days":
-            days = [("day1", "روز اول"), ("day2", "روز دوم"), ("day3", "روز سوم")]
-        elif days_mode == "4_days":
-            days = [("day1", "روز اول"), ("day2", "روز دوم"), ("day3", "روز سوم"), ("day4", "روز چهارم")]
-        elif days_mode == "5_days":
-            days = [("day1", "روز اول"), ("day2", "روز دوم"), ("day3", "روز سوم"), ("day4", "روز چهارم"), ("day5", "روز پنجم")]
-        elif days_mode == "6_days":
-            days = [("day1", "روز اول"), ("day2", "روز دوم"), ("day3", "روز سوم"), ("day4", "روز چهارم"), ("day5", "روز پنجم"), ("day6", "روز ششم")]
+        self._days_data = new_days
+        self._active_day_idx = max(0, min(len(self._days_data) - 1, self._active_day_idx)) if self._days_data else 0
+        self._prev_days_mode = days_mode
+        self._rebuild_meal_adapters()
+        self._refresh_views()
+
+    def on_days_pattern_changed(self) -> None:
+        new_mode = self.combo_days.currentData() or "all_days"
+        old_mode = getattr(self, "_prev_days_mode", "7_days")
+        if new_mode == old_mode:
+            return
+
+        old_count = len(get_day_names_for_mode(old_mode))
+        new_count = len(get_day_names_for_mode(new_mode))
+        current_days = copy.deepcopy(self._days_data)
+        self._days_cache[old_mode] = current_days
+
+        selected_days = None
+        if new_count < old_count:
+            dropped_has_content = any(_day_has_content(d) for d in current_days[new_count:])
+            if not any(_day_has_content(d) for d in current_days) or not dropped_has_content:
+                selected_days = current_days[:new_count]
+            else:
+                summary = [
+                    (idx, d.get("name", f"روز {idx + 1}"), f"{_day_item_count(d)} ماده غذایی", _day_item_count(d))
+                    for idx, d in enumerate(current_days)
+                ]
+                dlg = DaySelectionReductionDialog(summary, new_count, self, is_nutrition=True)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_mode)
+                    if idx >= 0:
+                        self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+                selected_days = [] if dlg.start_fresh else [current_days[i] for i in dlg.selected_indices if i < len(current_days)]
+        elif new_count > old_count:
+            cached = self._days_cache.get(new_mode)
+            has_cached = bool(cached and any(_day_has_content(d) for d in cached))
+            if not has_cached:
+                selected_days = current_days
+            else:
+                dlg = DayIncreaseChoiceDialog(new_count, old_count, self, is_nutrition=True, has_cached_plan=True)
+                if dlg.exec() != QDialog.DialogCode.Accepted:
+                    self.combo_days.blockSignals(True)
+                    idx = self.combo_days.findData(old_mode)
+                    if idx >= 0:
+                        self.combo_days.setCurrentIndex(idx)
+                    self.combo_days.blockSignals(False)
+                    return
+                if dlg.choice == "restore" and cached:
+                    selected_days = cached
+                elif dlg.choice == "fresh":
+                    selected_days = []
+                else:
+                    selected_days = current_days
         else:
-            days = [("daily", "برنامه کلیه روزهای هفته")]
+            cached = self._days_cache.get(new_mode)
+            selected_days = cached if (cached and any(_day_has_content(d) for d in cached)) else current_days
 
-        meals = [
-            ("breakfast", "🌅 صبحانه"),
-            ("morning_snack", "🍎 میان‌وعده صبح"),
-            ("lunch", "🍗 ناهار"),
-            ("afternoon_snack", "🍌 عصرانه"),
-            ("dinner", "🍲 شام"),
-            ("evening_snack", "🥛 قبل از خواب")
-        ]
+        self.setup_meal_tabs_with_data(new_mode, selected_days)
+        self._snapshot_change()
 
-        if not days_data:
-            days_data = []
+    # =====================================================================
+    # UNDO / REDO & DRAFT PERSISTENCE
+    # =====================================================================
 
-        if len(days) == 1:
-            day_info = days_data[0] if len(days_data) > 0 else None
-            meals_map = {}
-            if day_info and day_info.get("meals"):
-                for m_idx, m in enumerate(day_info["meals"]):
-                    meals_map[m_idx] = m.get("items", [])
-                    meals_map[m.get("meal_title", "")] = m.get("items", [])
+    def _capture_state(self) -> Dict[str, Any]:
+        return {
+            "title": self.txt_title.text(),
+            "goal": self.combo_goal.currentData(),
+            "days_pattern": self.combo_days.currentData(),
+            "tab_index": self._active_day_idx,
+            "active_meal_key": self._active_meal_key,
+            "target_p": self.txt_target_p.text(),
+            "target_c": self.txt_target_c.text(),
+            "target_f": self.txt_target_f.text(),
+            "member_id": self.combo_member_top.currentData(),
+            "tdee": int(self._current_member_tdee or 0),
+            "water_target_liters": self._water_target_liters,
+            "general_notes": self._general_notes,
+            "days": copy.deepcopy(self._days_data),
+        }
 
-            for m_idx, (meal_key, meal_title) in enumerate(meals):
-                widget = self._create_meal_widget(meal_key, meal_title, foods_list)
-                existing_items = meals_map.get(meal_title) or meals_map.get(m_idx) or []
-                table = self.meal_tables[-1][1]
-                for itm in existing_items:
-                    r = table.rowCount()
-                    table.insertRow(r)
-                    self._create_food_row_widgets(table, r, foods_list, itm)
-                self.tabs.addTab(widget, meal_title)
-        else:
-            for d_idx, (day_key, day_title) in enumerate(days):
-                day_info = days_data[d_idx] if d_idx < len(days_data) else None
-                meals_map = {}
-                if day_info and day_info.get("meals"):
-                    for m_idx, m in enumerate(day_info["meals"]):
-                        meals_map[m_idx] = m.get("items", [])
-                        meals_map[m.get("meal_title", "")] = m.get("items", [])
+    def _restore_state(self, state: dict) -> None:
+        self._is_undoing_redoing = True
+        try:
+            self.txt_title.setText(str(state.get("title") or ""))
 
-                day_tab_widget = QTabWidget()
-                for m_idx, (meal_key, meal_title) in enumerate(meals):
-                    full_key = f"{day_title}: {meal_title}"
-                    widget = self._create_meal_widget(full_key, meal_title, foods_list)
-                    existing_items = meals_map.get(meal_title) or meals_map.get(m_idx) or []
-                    table = self.meal_tables[-1][1]
-                    for itm in existing_items:
-                        r = table.rowCount()
-                        table.insertRow(r)
-                        self._create_food_row_widgets(table, r, foods_list, itm)
-                    day_tab_widget.addTab(widget, meal_title)
-                self.tabs.addTab(day_tab_widget, f"📅 {day_title}")
+            for fld, key in ((self.txt_target_p, "target_p"), (self.txt_target_c, "target_c"), (self.txt_target_f, "target_f")):
+                if key in state:
+                    fld.blockSignals(True)
+                    fld.setText(str(state[key]))
+                    fld.blockSignals(False)
 
-        self.tabs.blockSignals(False)
+            st_member_id = state.get("member_id")
+            self._sync_member_combos(st_member_id, recalculate_macros=False)
+
+            if "tdee" in state:
+                tdee_val = int(state.get("tdee") or 0)
+                self._current_member_tdee = tdee_val
+                self.txt_member_tdee.blockSignals(True)
+                self.txt_member_tdee.setText(f"\u200f{tdee_val:,} کیلوکالری" if tdee_val > 0 else "0")
+                self.txt_member_tdee.blockSignals(False)
+
+            idx_g = self.combo_goal.findData(state.get("goal"))
+            if idx_g >= 0:
+                self.combo_goal.blockSignals(True)
+                self.combo_goal.setCurrentIndex(idx_g)
+                self.combo_goal.blockSignals(False)
+            self._sync_goal_pill_styles()
+
+            pattern = state.get("days_pattern", "7_days")
+            self._prev_days_mode = pattern
+            idx_d = self.combo_days.findData(pattern)
+            if idx_d >= 0:
+                self.combo_days.blockSignals(True)
+                self.combo_days.setCurrentIndex(idx_d)
+                self.combo_days.blockSignals(False)
+
+            raw_w = state.get("water_target_liters")
+            self._water_target_liters = float(raw_w) if raw_w is not None and float(raw_w) > 0 else None
+            self._general_notes = str(state.get("general_notes") or "")
+
+            if "days" in state and isinstance(state["days"], list):
+                self._days_data = copy.deepcopy(state["days"])
+            elif "meals" in state and isinstance(state["meals"], list):
+                # Support restoring legacy flat-meals drafts cleanly!
+                self._restore_legacy_meals_into_days(pattern, state["meals"])
+
+            if not self._days_data:
+                self._days_data = [_empty_day_dict(n) for n in get_day_names_for_mode(pattern)]
+
+            self._active_day_idx = max(0, min(len(self._days_data) - 1, int(state.get("tab_index", 0) or 0)))
+            ak = state.get("active_meal_key")
+            if ak in _MEAL_KEYS:
+                self._active_meal_key = ak
+
+            self._rebuild_meal_adapters()
+            self._refresh_views()
+        finally:
+            self._is_undoing_redoing = False
+
+    def _restore_legacy_meals_into_days(self, pattern: str, legacy_meals: list) -> None:
+        names = get_day_names_for_mode(pattern)
+        days = [_empty_day_dict(n) for n in names]
+        for m in legacy_meals:
+            raw_k = m.get("meal_key") or m.get("meal_name") or ""
+            d_name, s_key = parse_meal_db_name(raw_k)
+            if s_key not in _MEAL_KEYS:
+                continue
+            d_idx = 0
+            if d_name:
+                for i, nm in enumerate(names):
+                    if d_name in nm or nm in d_name:
+                        d_idx = i
+                        break
+            target = days[d_idx]["meals"][s_key]
+            for itm in (m.get("items") or []):
+                f_id = itm.get("food_id")
+                food = self._foods_by_id.get(int(f_id)) if f_id else None
+                target["items"].append({
+                    "food_id": int(f_id) if f_id else None,
+                    "custom_food_name": None if f_id else (itm.get("food_text") or itm.get("custom_food_name")),
+                    "food_text": (food["name_fa"] if food else None) or itm.get("food_text") or itm.get("custom_food_name") or "",
+                    "amount": parse_nutrition_amount(itm.get("amount", 1.0), default=1.0),
+                    "unit": itm.get("unit") or (food["unit"] if food else "واحد"),
+                    "notes": str(itm.get("notes") or ""),
+                })
+            if m.get("notes"):
+                target["notes"] = str(m["notes"])
+        self._days_data = days
+
+    def _snapshot_change(self) -> None:
+        if self._is_undoing_redoing or self._loading_plan:
+            return
+        new_state = self._capture_state()
+        if not hasattr(self, "_last_state") or self._last_state is None:
+            self._last_state = copy.deepcopy(new_state)
+            return
+        if self._last_state == new_state:
+            return
+        self._undo_stack.append(copy.deepcopy(self._last_state))
+        if len(self._undo_stack) > 60:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._last_state = copy.deepcopy(new_state)
         self._update_undo_redo_ui()
-        self.update_dynamic_calories()
-        self._position_table_actions_bar()
-        QTimer.singleShot(0, self._position_table_actions_bar)
+        if hasattr(self, "_draft_binder"):
+            self._draft_binder.schedule()
 
-    def refresh_editor(self):
+    def _push_undo_state(self) -> None:
+        self._snapshot_change()
+
+    def undo(self) -> None:
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(copy.deepcopy(self._capture_state()))
+        prev = self._undo_stack.pop()
+        self._restore_state(prev)
+        self._last_state = copy.deepcopy(prev)
+        self._update_undo_redo_ui()
+
+    def redo(self) -> None:
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(copy.deepcopy(self._capture_state()))
+        nxt = self._redo_stack.pop()
+        self._restore_state(nxt)
+        self._last_state = copy.deepcopy(nxt)
+        self._update_undo_redo_ui()
+
+    def _update_undo_redo_ui(self) -> None:
+        can_undo = len(self._undo_stack) > 0
+        can_redo = len(self._redo_stack) > 0
+        for btn in self._undo_buttons:
+            btn.setEnabled(can_undo)
+        for btn in self._redo_buttons:
+            btn.setEnabled(can_redo)
+        if hasattr(self, "btn_reset") and self.btn_reset:
+            self.btn_reset.setEnabled(can_undo)
+
+    @staticmethod
+    def _comparable_draft_state(payload: dict) -> dict:
+        cmp_d = dict(payload or {})
+        cmp_d.pop("tab_index", None)
+        cmp_d.pop("active_meal_key", None)
+        return cmp_d
+
+    def _capture_draft_payload(self) -> dict:
+        st = self._capture_state()
+        st["editing_plan_id"] = self.editing_plan_id
+        return st
+
+    def has_unfinished_work(self) -> bool:
+        if not hasattr(self, "_baseline_state"):
+            return False
+        return self._comparable_draft_state(self._capture_draft_payload()) != self._baseline_state
+
+    def get_active_draft_id(self) -> str:
+        return self._draft_binder.draft_id if hasattr(self, "_draft_binder") else ""
+
+    def get_unfinished_summary(self) -> str:
+        return self._get_draft_meta().get("title", "برنامه غذایی جاری")
+
+    def _sync_draft_banner(self, active: Optional[bool] = None) -> None:
+        binder = getattr(self, "_draft_binder", None)
+        if active is None:
+            active = bool(binder and binder.should_show_banner())
+        if active:
+            meta = self._get_draft_meta()
+            items_count = sum(_day_item_count(d) for d in self._days_data)
+            self.draft_banner.show_banner(
+                title=meta.get("title", ""),
+                summary=f"{to_fa_digits(items_count)} ماده غذایی",
+                time_label=binder.get_time_label() if binder else "",
+            )
+        else:
+            self.draft_banner.hide_banner()
+
+    def _discard_active_draft(self) -> None:
+        if self.editing_plan_id:
+            self.load_plan_for_edit(self.editing_plan_id)
+        else:
+            self.reset_form(clear_draft=True)
+        self._sync_draft_banner(False)
+
+    def _get_draft_meta(self) -> dict:
+        m_id = self.combo_member_top.currentData()
+        m_name = self.combo_member_top.currentText().strip() if m_id else ""
+        plan_title = self.txt_title.text().strip()
+        items_count = sum(_day_item_count(d) for d in self._days_data)
+        title_parts = [f"رژیم «{plan_title}»" if plan_title else "برنامه غذایی"]
+        if m_name:
+            title_parts.append(f"({m_name})")
+        summary_parts = [f"{to_fa_digits(items_count)} ماده غذایی"]
+        if m_name:
+            summary_parts.append(f"ورزشکار: {m_name}")
+        return {
+            "title": " ".join(title_parts),
+            "summary": " • ".join(summary_parts),
+            "member_id": m_id,
+            "member_name": m_name,
+            "entity_id": self.editing_plan_id,
+        }
+
+    def restore_draft(self, draft: dict) -> None:
+        if not isinstance(draft, dict):
+            return
+        payload = draft.get("payload") or {}
+        binder = getattr(self, "_draft_binder", None)
+        self._loading_plan = True
+        ctx = binder.suspended() if binder else None
+        if ctx:
+            ctx.__enter__()
+        try:
+            self.editing_plan_id = payload.get("editing_plan_id")
+            if self.editing_plan_id:
+                self.lbl_header_title.setText(f"ویرایش الگوی غذایی: {payload.get('title', '')}")
+            else:
+                self.lbl_header_title.setText("برنامه‌ریزی تغذیه")
+            self._days_cache.clear()
+            self._restore_state(payload)
+            self._baseline_state = dict(getattr(self, "_empty_comparable_state", {}))
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+            self._last_state = copy.deepcopy(self._capture_state())
+            self._update_undo_redo_ui()
+            if binder:
+                binder.set_draft_id(draft["draft_id"])
+        finally:
+            if ctx:
+                ctx.__exit__(None, None, None)
+            self._loading_plan = False
+        if binder:
+            binder.mark_restored(draft.get("updated_at"))
+        else:
+            self._sync_draft_banner(True)
+
+    # =====================================================================
+    # TEMPLATE LOADING, REFRESH, SAVE, ASSIGN & RESET
+    # =====================================================================
+
+    def _detect_days_mode_for_plan(self, plan) -> str:
+        meals = list(getattr(plan, "meals", None) or [])
+        if not meals:
+            return "all_days"
+
+        day_names_7 = set(get_day_names_for_mode("7_days"))
+        has_7 = False
+        has_tr = False
+        max_day_num = 0
+        word_map = {
+            "روز اول": 1, "روز دوم": 2, "روز سوم": 3, "روز چهارم": 4,
+            "روز پنجم": 5, "روز ششم": 6, "روز هفتم": 7,
+        }
+        for m in meals:
+            m_name = str(getattr(m, "meal_name", "") or "")
+            if any(d in m_name for d in day_names_7):
+                has_7 = True
+            if "تمرین" in m_name or "استراحت" in m_name:
+                has_tr = True
+            for word, n in word_map.items():
+                if word in m_name and n > max_day_num:
+                    max_day_num = n
+            for n in range(1, 8):
+                if f"روز {n}" in m_name and n > max_day_num:
+                    max_day_num = n
+
+        if has_tr:
+            return "training_rest"
+        if has_7:
+            return "7_days"
+        if max_day_num in (2, 3, 4, 5, 6):
+            return f"{max_day_num}_days"
+        return "all_days"
+
+    def _load_plan_data_to_form(self, plan) -> None:
+        if not plan:
+            return
+        self._loading_plan = True
+        try:
+            self.txt_title.setText(str(getattr(plan, "title", "") or ""))
+
+            idx_g = self.combo_goal.findData(getattr(plan, "goal", "muscle_gain"))
+            if idx_g >= 0:
+                self.combo_goal.blockSignals(True)
+                self.combo_goal.setCurrentIndex(idx_g)
+                self.combo_goal.blockSignals(False)
+            self._sync_goal_pill_styles()
+
+            tp = float(getattr(plan, "target_protein", 0) or 0)
+            tc = float(getattr(plan, "target_carbs", 0) or 0)
+            tf = float(getattr(plan, "target_fat", 0) or 0)
+            tcal = float(getattr(plan, "target_calories", 0) or 0)
+            if tp > 0:
+                self.txt_target_p.setText(str(int(round(tp))))
+            if tc > 0:
+                self.txt_target_c.setText(str(int(round(tc))))
+            if tf > 0:
+                self.txt_target_f.setText(str(int(round(tf))))
+
+            w_kg = self._current_member_weight_kg or 0.0
+            if w_kg > 0:
+                if tp > 0:
+                    self.txt_factor_p.setText(f"{tp / w_kg:.1f}")
+                if tc > 0:
+                    self.txt_factor_c.setText(f"{tc / w_kg:.1f}")
+                if tf > 0:
+                    self.txt_factor_f.setText(f"{tf / w_kg:.1f}")
+
+            if tcal > 0:
+                self._current_member_tdee = int(round(tcal))
+                self.txt_member_tdee.blockSignals(True)
+                self.txt_member_tdee.setText(f"\u200f{self._current_member_tdee:,} کیلوکالری")
+                self.txt_member_tdee.blockSignals(False)
+
+            raw_water = getattr(plan, "water_target_liters", None)
+            self._water_target_liters = float(raw_water) if raw_water is not None and float(raw_water) > 0 else None
+            self._general_notes = str(getattr(plan, "notes", "") or "")
+
+            self._days_cache.clear()
+            pattern_key = self._detect_days_mode_for_plan(plan)
+            self._prev_days_mode = pattern_key
+            idx_d = self.combo_days.findData(pattern_key)
+            if idx_d >= 0:
+                self.combo_days.blockSignals(True)
+                self.combo_days.setCurrentIndex(idx_d)
+                self.combo_days.blockSignals(False)
+
+            self._reload_foods_cache()
+            day_names = get_day_names_for_mode(pattern_key)
+            new_days = [_empty_day_dict(n) for n in day_names]
+
+            for m in (getattr(plan, "meals", None) or []):
+                d_name, slot_key = parse_meal_db_name(getattr(m, "meal_name", "") or "")
+                if slot_key not in _MEAL_KEYS:
+                    continue
+
+                d_idx = 0
+                if pattern_key != "all_days" and d_name:
+                    norm_d = d_name.replace("روزهای", "").strip()
+                    matched_idx = None
+                    for i, cand_name in enumerate(day_names):
+                        if d_name == cand_name or d_name in cand_name or (norm_d and norm_d in cand_name):
+                            matched_idx = i
+                            break
+                    if matched_idx is not None:
+                        d_idx = matched_idx
+
+                entry = new_days[d_idx]["meals"][slot_key]
+                m_note = str(getattr(m, "notes", None) or "")
+                if m_note:
+                    cur_n = entry["notes"]
+                    entry["notes"] = f"{cur_n}\n{m_note}".strip() if cur_n else m_note
+
+                for item in (getattr(m, "items", None) or []):
+                    food_obj = getattr(item, "food", None)
+                    fid = getattr(item, "food_id", None)
+                    if food_obj is not None and fid is not None:
+                        fd = _food_to_dict(food_obj)
+                        self._foods_by_id[int(fid)] = fd
+                        self._foods_cache_by_id[int(fid)] = food_obj
+                    elif fid is not None and int(fid) in self._foods_by_id:
+                        fd = self._foods_by_id[int(fid)]
+                    else:
+                        fd = {}
+
+                    c_name = getattr(item, "custom_food_name", None)
+                    f_text = fd.get("name_fa") or c_name or ""
+                    unit_str = getattr(item, "unit", None) or fd.get("unit") or "واحد"
+                    amt = parse_nutrition_amount(getattr(item, "amount", 1.0), default=1.0)
+                    legacy_note = str(getattr(item, "notes", None) or "")
+                    entry["items"].append({
+                        "food_id": int(fid) if fid is not None else None,
+                        "custom_food_name": c_name,
+                        "food_text": f_text,
+                        "amount": amt,
+                        "unit": unit_str,
+                        "notes": legacy_note,
+                        "calories": float(fd.get("calories") or 0.0),
+                        "protein_g": float(fd.get("protein_g") or 0.0),
+                        "carbs_g": float(fd.get("carbs_g") or 0.0),
+                        "fat_g": float(fd.get("fat_g") or 0.0),
+                    })
+
+            self._days_data = new_days
+            self._active_day_idx = 0
+
+            # Default active meal: lunch if populated, else first populated meal, else lunch
+            d0_meals = new_days[0]["meals"]
+            if d0_meals["lunch"]["items"]:
+                active_mk = "lunch"
+            else:
+                active_mk = next((mk for mk in _MEAL_KEYS if d0_meals[mk]["items"]), "lunch")
+            self._active_meal_key = active_mk
+            self._meal_expanded_state = {
+                mk: (mk == active_mk or bool(d0_meals[mk]["items"])) for mk in _MEAL_KEYS
+            }
+
+            self._meal_note_open_by_key.clear()
+            self._rebuild_meal_adapters()
+            self._refresh_views()
+            # Ensure all meal-level note boxes start closed on load (badge shows یادداشت • 1)
+            for card in self.meal_cards.values():
+                card.set_note_open(False)
+
+            self._undo_stack.clear()
+            self._redo_stack.clear()
+            self._last_state = copy.deepcopy(self._capture_state())
+            self._update_undo_redo_ui()
+        finally:
+            self._loading_plan = False
+
+    def on_template_selected(self, _index: int = 0) -> None:
+        try:
+            plan_id = self.combo_templates.currentData()
+            if not plan_id:
+                return
+            plan = NutritionService.get_plan_by_id(plan_id)
+            if not plan:
+                return
+            self._load_plan_data_to_form(plan)
+            if not getattr(self, "_suppress_loaded_alert", False):
+                QMessageBox.information(self, "موفقیت", f"الگوی رژیم «{plan.title}» با موفقیت در فرم بارگذاری شد.")
+        except Exception as e:
+            QMessageBox.critical(self, "خطا", f"خطا در بارگذاری الگوی رژیم: {e}")
+
+    def refresh_editor(self) -> None:
         self.load_members_dropdown()
         cur_tpl = self.combo_templates.currentData()
-        self.combo_templates.blockSignals(True)
         self.load_template_dropdown()
         if cur_tpl is not None:
             idx = self.combo_templates.findData(cur_tpl)
             if idx >= 0:
+                self.combo_templates.blockSignals(True)
                 self.combo_templates.setCurrentIndex(idx)
-        self.combo_templates.blockSignals(False)
-        self.update_dynamic_calories()
+                self.combo_templates.blockSignals(False)
+        self._reload_foods_cache()
+        self._refresh_member_health()
+        self._refresh_views()
 
-    def get_plan_data(self):
+    def get_plan_data(self) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         title = self.txt_title.text().strip() or "برنامه غذایی ایرانی"
-        meals_data = []
-        total_cal = 0.0
-        total_p = 0.0
-        total_c = 0.0
-        total_f = 0.0
-        days_count = max(1, len(self.meal_tables) // 6) if len(self.meal_tables) >= 6 else 1
+        days_mode = self.combo_days.currentData() or "all_days"
+        days_count = max(1, len(self._days_data))
 
-        # Build bank foods lookup by name and display format
         bank_foods = NutritionService.get_all_foods(include_unlisted=False)
-        bank_food_by_name = {f.name_fa.strip().lower(): f for f in bank_foods}
+        bank_by_name = {f.name_fa.strip().lower(): f for f in bank_foods if getattr(f, "name_fa", None)}
 
-        for idx, (meal_key, table) in enumerate(self.meal_tables, start=1):
-            items = []
-            for row in range(table.rowCount()):
-                combo_food = table.cellWidget(row, 0)
-                if not combo_food:
-                    continue
-                raw_text = combo_food.currentText().strip()
-                if not raw_text:
-                    continue
+        meals_data: List[Dict[str, Any]] = []
+        total_cal = total_p = total_c = total_f = 0.0
+        order_idx = 0
 
-                food_id = combo_food.currentData()
-                custom_name = None
+        for day in self._days_data:
+            d_name = str(day.get("name") or "")
+            day_meals = day.get("meals") or {}
+            for slot in MEAL_SLOTS:
+                mk = slot["key"]
+                order_idx += 1
+                entry = day_meals.get(mk) or {"items": [], "notes": ""}
+                meal_note = str(entry.get("notes") or "")
+                items_out: List[Dict[str, Any]] = []
 
-                # Check if currentData matches currentText
-                idx_curr = combo_food.currentIndex()
-                if idx_curr >= 0:
-                    selected_item_text = combo_food.itemText(idx_curr).strip().lower()
-                    if selected_item_text != raw_text.lower():
-                        # The user modified the text, verify against bank
-                        lower_text = raw_text.lower()
-                        if lower_text in bank_food_by_name:
-                            matched_food = bank_food_by_name[lower_text]
-                            food_id = matched_food.id
-                        else:
-                            matched = None
-                            for f in bank_foods:
-                                if f.name_fa.strip().lower() == lower_text:
-                                    matched = f
-                                    break
-                            if matched:
-                                food_id = matched.id
-                            else:
-                                food_id = None
-                                custom_name = raw_text
-                else:
-                    # User typed freely
-                    lower_text = raw_text.lower()
-                    if lower_text in bank_food_by_name:
-                        matched_food = bank_food_by_name[lower_text]
-                        food_id = matched_food.id
-                    else:
-                        matched = None
-                        for f in bank_foods:
-                            if f.name_fa.strip().lower() == lower_text:
-                                matched = f
-                                break
+                for itm in (entry.get("items") or []):
+                    raw_text = str(itm.get("food_text") or itm.get("custom_food_name") or "").strip()
+                    food_id = itm.get("food_id")
+                    custom_name = itm.get("custom_food_name")
+
+                    if not food_id:
+                        if not raw_text:
+                            continue
+                        matched = bank_by_name.get(raw_text.lower())
                         if matched:
                             food_id = matched.id
+                            custom_name = None
                         else:
-                            food_id = None
-                            custom_name = raw_text
+                            custom_name = custom_name or raw_text
 
-                amount_str = table.cellWidget(row, 1).text().strip()
-                notes_widget = table.cellWidget(row, 3)
-                notes = notes_widget.text().strip() if notes_widget else ""
+                    amount = parse_nutrition_amount(itm.get("amount", 1.0), default=1.0)
+                    if amount <= 0:
+                        amount = 1.0
 
-                amount = self._parse_amount(amount_str)
-                if amount <= 0:
-                    amount = 1.0
+                    fd = self._foods_by_id.get(int(food_id)) if food_id else None
+                    if fd:
+                        total_cal += float(fd.get("calories") or 0.0) * amount
+                        total_p += float(fd.get("protein_g") or 0.0) * amount
+                        total_c += float(fd.get("carbs_g") or 0.0) * amount
+                        total_f += float(fd.get("fat_g") or 0.0) * amount
 
-                food = self._foods_cache_by_id.get(food_id) if food_id else None
-                if food:
-                    total_cal += (food.calories or 0.0) * amount
-                    total_p += (food.protein_g or 0.0) * amount
-                    total_c += (food.carbs_g or 0.0) * amount
-                    total_f += (food.fat_g or 0.0) * amount
+                    items_out.append({
+                        "food_id": int(food_id) if food_id else None,
+                        "custom_food_name": custom_name,
+                        "amount": float(amount),
+                        "unit": str(itm.get("unit") or (fd.get("unit") if fd else "") or "واحد"),
+                        "notes": str(itm.get("notes") or ""),
+                    })
 
-                items.append({
-                    "food_id": food_id,
-                    "custom_food_name": custom_name,
-                    "amount": amount,
-                    "notes": notes
+                meals_data.append({
+                    "meal_name": format_meal_db_name(d_name, mk, days_mode),
+                    "order_index": order_idx,
+                    "notes": meal_note if meal_note.strip() else None,
+                    "items": items_out,
                 })
-
-            meals_data.append({
-                "meal_name": meal_key,
-                "order_index": idx,
-                "items": items
-            })
 
         p_tgt = float(self._get_target_protein())
         c_tgt = float(self._get_target_carbs())
         f_tgt = float(self._get_target_fat())
-        cal_tgt = float(self._get_target_calories())
+        macro_cal_tgt = (p_tgt * 4.0) + (c_tgt * 4.0) + (f_tgt * 9.0)
+        fallback_cal = round(total_cal / days_count, 1) if total_cal > 0 else float(self._current_member_tdee or 0.0)
 
         plan_info = {
             "title": title,
             "goal": self.combo_goal.currentData(),
-            "target_calories": cal_tgt if cal_tgt > 0 else (round(total_cal / days_count, 1) if total_cal > 0 else float(getattr(self, "_current_member_tdee", 0) or 0.0)),
+            "target_calories": macro_cal_tgt if macro_cal_tgt > 0 else fallback_cal,
             "target_protein": p_tgt if p_tgt > 0 else round(total_p / days_count, 1),
             "target_carbs": c_tgt if c_tgt > 0 else round(total_c / days_count, 1),
-            "target_fat": f_tgt if f_tgt > 0 else round(total_f / days_count, 1)
+            "target_fat": f_tgt if f_tgt > 0 else round(total_f / days_count, 1),
+            "water_target_liters": self._water_target_liters,
+            "notes": self._general_notes.strip() if self._general_notes.strip() else None,
         }
         return plan_info, meals_data
 
     def _handle_unregistered_foods(self, meals_data: list, mode: str = "assign") -> bool:
-        """
-        Scans meals_data for food items that don't have a food_id in the bank.
-        If any are found, shows UnregisteredItemsDialog.
-        Returns True to proceed with plan creation/assignment, or False if canceled.
-        """
-        unregistered_names = []
+        unregistered_names: List[str] = []
         for m in meals_data:
             for itm in m.get("items", []):
                 if not itm.get("food_id") and itm.get("custom_food_name"):
@@ -2482,7 +3159,7 @@ class NutritionEditorView(QWidget):
             item_type="food",
             unregistered_items=unregistered_names,
             mode=mode,
-            parent=self
+            parent=self,
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return False
@@ -2492,9 +3169,9 @@ class NutritionEditorView(QWidget):
             return False
 
         is_unlisted = (action == UnregisteredItemsDialog.ACTION_UNLISTED)
-        name_to_id = {}
+        name_to_id: Dict[str, int] = {}
         for name in unregistered_names:
-            created_food = NutritionService.add_custom_food({
+            created = NutritionService.add_custom_food({
                 "name_fa": name,
                 "category": "other",
                 "unit": "واحد",
@@ -2503,11 +3180,10 @@ class NutritionEditorView(QWidget):
                 "carbs_g": 0.0,
                 "fat_g": 0.0,
                 "is_custom": True,
-                "is_unlisted": is_unlisted
+                "is_unlisted": is_unlisted,
             })
-            name_to_id[name] = created_food.id
+            name_to_id[name] = created.id
 
-        # Update meals_data with newly created IDs
         for m in meals_data:
             for itm in m.get("items", []):
                 c_name = itm.get("custom_food_name")
@@ -2517,64 +3193,81 @@ class NutritionEditorView(QWidget):
                         itm["custom_food_name"] = None
 
         if not is_unlisted:
-            self.refresh_editor()
-
+            self._reload_foods_cache()
         return True
 
+    def _days_for_validation(self) -> List[Dict[str, Any]]:
+        """Normalizes canonical meal entries ({items, notes}) to {meal_key: [items]} for nutrition_helpers."""
+        out: List[Dict[str, Any]] = []
+        for d in self._days_data:
+            meals_flat: Dict[str, list] = {}
+            for mk, entry in (d.get("meals") or {}).items():
+                if isinstance(entry, dict):
+                    meals_flat[mk] = list(entry.get("items") or [])
+                elif isinstance(entry, list):
+                    meals_flat[mk] = list(entry)
+                else:
+                    meals_flat[mk] = []
+            out.append({"name": d.get("name", ""), "meals": meals_flat})
+        return out
+
     def save_plan(self, auto_reset: bool = True):
-        plan_info, meals_data = self.get_plan_data()
-        total_items = sum(len(m.get("items", [])) for m in meals_data)
-        if total_items == 0:
-            QMessageBox.warning(self, "خطا", "لطفاً ابتدا حداقل یک ماده غذایی به برنامه اضافه کنید.")
+        errors = collect_nutrition_validation_errors(
+            self.txt_title.text(),
+            self._days_for_validation(),
+            target_calories=self._get_target_calories(),
+            require_member=False,
+            member_id=None,
+        )
+        if errors:
+            self._val_errors = errors
+            self._val_mode = "save"
+            self._focus_validation_error(0)
             return None
 
-        # Check duplicate template title in nutrition plans bank
+        plan_info, meals_data = self.get_plan_data()
+
         title = plan_info["title"].strip()
         all_plans = NutritionService.get_all_plans()
-        other_titles = [p.title for p in all_plans if not (self.editing_plan_id and p.id == self.editing_plan_id) and p.title]
+        other_titles = [
+            p.title for p in all_plans
+            if not (self.editing_plan_id and p.id == self.editing_plan_id) and p.title
+        ]
         if any(t.strip().lower() == title.lower() for t in other_titles):
             from nemov.utils.duplicate_helper import get_next_numbered_name
-            suggested_title = get_next_numbered_name(title, other_titles)
+            suggested = get_next_numbered_name(title, other_titles)
             reply = QMessageBox.question(
                 self,
                 "هشدار عنوان تکراری",
-                f"الگوی برنامه غذایی دیگری با عنوان «{title}» از قبل در بانک الگوها ثبت شده است.\n\nدر صورت تایید، این الگو با عنوان «{suggested_title}» ذخیره خواهد شد.\nآیا مایل به ذخیره هستید؟",
+                f"الگوی برنامه غذایی دیگری با عنوان «{title}» از قبل در بانک الگوها ثبت شده است.\n\n"
+                f"در صورت تایید، این الگو با عنوان «{suggested}» ذخیره خواهد شد.\nآیا مایل به ذخیره هستید؟",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No
+                QMessageBox.StandardButton.No,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 self.txt_title.setFocus()
                 return None
-            title = suggested_title
-            plan_info["title"] = suggested_title
-            self.txt_title.setText(suggested_title)
+            plan_info["title"] = suggested
+            self.txt_title.setText(suggested)
 
-        # Check and handle unregistered food items in the bank
         if not self._handle_unregistered_foods(meals_data, mode="save"):
             return None
 
         try:
+            from nemov.utils.logger import log_info
             if self.editing_plan_id:
                 plan = NutritionService.update_nutrition_plan(self.editing_plan_id, plan_info, meals_data)
                 if auto_reset:
                     self.reset_form()
                 else:
-                    self.combo_templates.blockSignals(True)
                     self.load_template_dropdown()
-                    self.combo_templates.blockSignals(False)
-                from nemov.utils.logger import log_info
                 log_info(f"Updated nutrition plan template: '{plan.title}' (ID: {plan.id})")
                 QMessageBox.information(self, "موفقیت", f"الگوی برنامه غذایی «{plan.title}» با موفقیت به‌روزرسانی شد.")
             else:
                 plan = NutritionService.create_nutrition_plan(plan_info, meals_data)
                 if auto_reset:
-                    self._do_reset_fields()
-                self.combo_templates.blockSignals(True)
+                    self.reset_form(clear_draft=False)
                 self.load_template_dropdown()
-                self.combo_templates.blockSignals(False)
-                if auto_reset:
-                    self.setup_meal_tabs()
-                from nemov.utils.logger import log_info
                 log_info(f"Created nutrition plan template: '{plan.title}' (ID: {plan.id})")
                 QMessageBox.information(self, "موفقیت", "الگوی برنامه غذایی با موفقیت در بانک ذخیره شد.")
             if hasattr(self, "_draft_binder"):
@@ -2582,7 +3275,6 @@ class NutritionEditorView(QWidget):
             self._baseline_state = self._comparable_draft_state(self._capture_draft_payload())
             return plan
         except Exception as e:
-            import traceback
             tb = traceback.format_exc()
             from nemov.utils.logger import log_error
             from nemov.views.components.error_dialog import show_error_dialog
@@ -2591,51 +3283,75 @@ class NutritionEditorView(QWidget):
                 parent=self,
                 message="متاسفانه در ذخیره‌سازی الگوی برنامه غذایی خطایی رخ داد.",
                 technical_details=tb,
-                title="خطا در ذخیره برنامه غذایی"
+                title="خطا در ذخیره برنامه غذایی",
             )
             return None
 
-    def _do_reset_fields(self):
-        """پاکسازی فیلدهای مشخصات کلی رژیم"""
-        widgets_to_block = [self.txt_title, self.combo_goal, self.combo_days, self.combo_templates]
-        if hasattr(self, "txt_target_p"):
-            widgets_to_block.extend([self.txt_target_p, self.txt_target_c, self.txt_target_f])
-        if hasattr(self, "txt_factor_p"):
-            widgets_to_block.extend([self.txt_factor_p, self.txt_factor_c, self.txt_factor_f])
-        for w in widgets_to_block:
-            w.blockSignals(True)
+    def assign_plan(self):
+        member_id = self.combo_member_top.resolve_current_data()
+        errors = collect_nutrition_validation_errors(
+            self.txt_title.text(),
+            self._days_for_validation(),
+            target_calories=self._get_target_calories(),
+            require_member=True,
+            member_id=member_id,
+        )
+        if errors:
+            self._val_errors = errors
+            self._val_mode = "assign"
+            self._focus_validation_error(0)
+            return None
 
-        self.txt_title.setText("")
-        self.combo_goal.setCurrentIndex(0)
-        self.combo_days.setCurrentIndex(0)
+        plan_info, meals_data = self.get_plan_data()
 
-        if hasattr(self, "txt_target_p"):
-            self.txt_target_p.setText("0")
-            self.txt_target_c.setText("0")
-            self.txt_target_f.setText("0")
+        title = plan_info["title"].strip()
+        existing_asgns = NutritionService.get_member_assignments(member_id)
+        if existing_asgns:
+            member = MemberService.get_member_by_id(member_id)
+            member_name = member.full_name if member else "این ورزشکار"
+            other_titles = [asgn.plan.title for asgn in existing_asgns if asgn.plan and asgn.plan.title]
+            if any(t.strip().lower() == title.lower() for t in other_titles):
+                from nemov.utils.duplicate_helper import get_next_numbered_name
+                suggested = get_next_numbered_name(title, other_titles)
+                reply = QMessageBox.question(
+                    self,
+                    "هشدار برنامه تکراری برای ورزشکار",
+                    f"برای ورزشکار «{member_name}» قبلاً برنامه غذایی با عنوان «{title}» صادر شده است.\n\n"
+                    f"در صورت تایید، این برنامه با عنوان «{suggested}» برای ایشان صادر خواهد شد.\nآیا مطمئن هستید؟",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    self.txt_title.setFocus()
+                    return None
+                plan_info["title"] = suggested
+                self.txt_title.setText(suggested)
 
-        if hasattr(self, "txt_factor_p"):
-            init_goal = self.combo_goal.itemData(0) or "muscle_gain"
-            init_facs = self.GOAL_MACRO_FACTORS.get(init_goal, self.GOAL_MACRO_FACTORS["maintenance"])
-            self.txt_factor_p.setText(f"{init_facs['protein']:.1f}")
-            self.txt_factor_c.setText(f"{init_facs['carbs']:.1f}")
-            self.txt_factor_f.setText(f"{init_facs['fat']:.1f}")
+        if not self._handle_unregistered_foods(meals_data, mode="assign"):
+            return None
 
-        for w in widgets_to_block:
-            w.blockSignals(False)
+        try:
+            plan = NutritionService.create_nutrition_plan(plan_info, meals_data)
+            NutritionService.assign_nutrition_plan(member_id, plan.id)
+            from nemov.utils.logger import log_info
+            log_info(f"Assigned nutrition plan '{plan.title}' to member ID {member_id}")
+            QMessageBox.information(self, "موفقیت", "برنامه غذایی با موفقیت به ورزشکار تخصیص یافت.")
+            self.reset_form()
+            return plan
+        except Exception as e:
+            tb = traceback.format_exc()
+            from nemov.utils.logger import log_error
+            from nemov.views.components.error_dialog import show_error_dialog
+            log_error(f"Error assigning nutrition plan: {e}\n{tb}")
+            show_error_dialog(
+                parent=self,
+                message="متاسفانه در تخصیص برنامه غذایی به ورزشکار خطایی رخ داد.",
+                technical_details=tb,
+                title="خطا در تخصیص برنامه غذایی",
+            )
+            return None
 
-        # Clear athlete selection completely
-        self._sync_member_combos(None)
-
-        # Reset TDEE, weight and calorie calculations to 0
-        self._current_member_tdee = 0
-        self._current_member_weight_kg = 0.0
-        if hasattr(self, "txt_member_tdee"):
-            self.txt_member_tdee.setText("0")
-            self.txt_member_tdee.setToolTip("با انتخاب ورزشکار، مقدار TDEE ایشان به صورت خودکار محاسبه و درج می‌شود.")
-        self.update_dynamic_calories()
-
-    def revert_changes(self):
+    def revert_changes(self) -> None:
         if self.editing_plan_id:
             self.load_plan_for_edit(self.editing_plan_id)
             QMessageBox.information(self, "بازنشانی", "تغییرات لغو شد و برنامه غذایی به حالت ذخیره‌شده اولیه بازگشت.")
@@ -2643,7 +3359,7 @@ class NutritionEditorView(QWidget):
             self.reset_form()
             QMessageBox.information(self, "بازنشانی", "فرم برنامه غذایی بازنشانی شد.")
 
-    def reset_form(self, clear_draft: bool = True):
+    def reset_form(self, clear_draft: bool = True) -> None:
         binder = getattr(self, "_draft_binder", None)
         ctx = binder.suspended() if binder else None
         if ctx:
@@ -2651,17 +3367,61 @@ class NutritionEditorView(QWidget):
         try:
             self.editing_plan_id = None
             self._days_cache.clear()
+            self._clear_validation_highlights()
+            self.validation_callout.hide()
+            self.undo_delete_banner.hide()
+            if self.undo_delete_banner.timer.isActive():
+                self.undo_delete_banner.timer.stop()
+            if self.undo_delete_banner._anim_timer.isActive():
+                self.undo_delete_banner._anim_timer.stop()
+
             self._prev_days_mode = "7_days"
-            self.lbl_header_title.setText("🥗 برنامه‌ریزی تغذیه")
-            self._do_reset_fields()
-            self.combo_templates.blockSignals(True)
+            self._water_target_liters = None
+            self._general_notes = ""
+            self._active_day_idx = 0
+            self._active_meal_key = "breakfast"
+            self._meal_expanded_state = {mk: (mk == "breakfast") for mk in _MEAL_KEYS}
+            self.lbl_header_title.setText("برنامه‌ریزی تغذیه")
+
+            for w in (
+                self.txt_title, self.combo_goal, self.combo_days, self.combo_templates,
+                self.txt_target_p, self.txt_target_c, self.txt_target_f,
+                self.txt_factor_p, self.txt_factor_c, self.txt_factor_f,
+            ):
+                w.blockSignals(True)
+            self.txt_title.clear()
+            self.combo_goal.setCurrentIndex(0)
+            self.combo_days.setCurrentIndex(0)
             if self.combo_templates.count() > 0:
                 self.combo_templates.setCurrentIndex(0)
-            self.combo_templates.blockSignals(False)
-            self.setup_meal_tabs()
+            self.txt_target_p.setText("0")
+            self.txt_target_c.setText("0")
+            self.txt_target_f.setText("0")
+            init_goal = self.combo_goal.itemData(0) or "muscle_gain"
+            facs = self.GOAL_MACRO_FACTORS.get(init_goal, self.GOAL_MACRO_FACTORS["maintenance"])
+            self.txt_factor_p.setText(f"{facs['protein']:.1f}")
+            self.txt_factor_c.setText(f"{facs['carbs']:.1f}")
+            self.txt_factor_f.setText(f"{facs['fat']:.1f}")
+            for w in (
+                self.txt_title, self.combo_goal, self.combo_days, self.combo_templates,
+                self.txt_target_p, self.txt_target_c, self.txt_target_f,
+                self.txt_factor_p, self.txt_factor_c, self.txt_factor_f,
+            ):
+                w.blockSignals(False)
+
+            self.food_rail.clear_selection()
+            self._sync_member_combos(None, recalculate_macros=False)
+            self._days_data = [_empty_day_dict(n) for n in get_day_names_for_mode("7_days")]
+            self._meal_note_open_by_key.clear()
+            self._sync_goal_pill_styles()
+            self._rebuild_meal_adapters()
+            self._refresh_views()
+            for card in self.meal_cards.values():
+                card.set_note_open(False)
+
             self._undo_stack.clear()
             self._redo_stack.clear()
-            self._last_state = self._capture_state()
+            self._last_state = copy.deepcopy(self._capture_state())
             self._baseline_state = self._comparable_draft_state(self._capture_draft_payload())
             self._empty_comparable_state = dict(self._baseline_state)
             self._update_undo_redo_ui()
@@ -2671,7 +3431,8 @@ class NutritionEditorView(QWidget):
         if clear_draft and binder:
             binder.clear_draft(rotate_id=True)
 
-    def load_plan_for_edit(self, plan_id: int):
+    def load_plan_for_edit(self, plan_id: int) -> None:
+        self._suppress_loaded_alert = True
         binder = getattr(self, "_draft_binder", None)
         ctx = binder.suspended() if binder else None
         if ctx:
@@ -2679,149 +3440,195 @@ class NutritionEditorView(QWidget):
         try:
             self.editing_plan_id = plan_id
             self._days_cache.clear()
+            self._clear_validation_highlights()
+            self.validation_callout.hide()
             plan = NutritionService.get_plan_by_id(plan_id)
             if plan:
-                self.lbl_header_title.setText(f"✏️ ویرایش الگوی غذایی: {plan.title}")
+                self.lbl_header_title.setText(f"ویرایش الگوی غذایی: {plan.title}")
                 self._load_plan_data_to_form(plan)
                 self._baseline_state = self._comparable_draft_state(self._capture_draft_payload())
         finally:
             if ctx:
                 ctx.__exit__(None, None, None)
+            self._suppress_loaded_alert = False
         if binder:
             binder.clear_draft(rotate_id=True)
 
-    def assign_plan(self):
-        member_id = self.combo_member.resolve_current_data()
-        if not member_id and hasattr(self, "combo_member_top"):
-            member_id = self.combo_member_top.resolve_current_data()
-            if member_id:
-                self._sync_member_combos(member_id, recalculate_macros=False)
-        if not member_id:
-            QMessageBox.warning(self, "خطا", "لطفاً یک ورزشکار را جهت تخصیص انتخاب کنید.")
-            return
+    # =====================================================================
+    # SMART CONTEXTUAL VALIDATION (SmartValidationCallout)
+    # =====================================================================
 
-        plan_info, meals_data = self.get_plan_data()
-        total_items = sum(len(m.get("items", [])) for m in meals_data)
-        if total_items == 0:
-            QMessageBox.warning(self, "خطا", "لطفاً ابتدا حداقل یک ماده غذایی به برنامه اضافه کنید.")
-            return
+    def _on_title_edited(self, _text: str) -> None:
+        self._snapshot_change()
+        self._on_validation_field_edited("title")
 
-        # Check duplicate nutrition plan for this member
-        title = plan_info["title"].strip()
-        existing_asgns = NutritionService.get_member_assignments(member_id)
-        if existing_asgns:
-            from nemov.services.member_service import MemberService
-            member = MemberService.get_member_by_id(member_id)
-            member_name = member.full_name if member else "این ورزشکار"
-            other_titles = [asgn.plan.title for asgn in existing_asgns if asgn.plan and asgn.plan.title]
-            if any(t.strip().lower() == title.lower() for t in other_titles):
-                from nemov.utils.duplicate_helper import get_next_numbered_name
-                suggested_title = get_next_numbered_name(title, other_titles)
-                reply = QMessageBox.question(
-                    self,
-                    "هشدار برنامه تکراری برای ورزشکار",
-                    f"برای ورزشکار «{member_name}» قبلاً برنامه غذایی با عنوان «{title}» صادر شده است.\n\nدر صورت تایید، این برنامه با عنوان «{suggested_title}» برای ایشان صادر خواهد شد.\nآیا مطمئن هستید؟",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No
-                )
-                if reply != QMessageBox.StandardButton.Yes:
-                    self.txt_title.setFocus()
-                    return
-                title = suggested_title
-                plan_info["title"] = suggested_title
-                self.txt_title.setText(suggested_title)
+    def _on_meals_scrolled(self) -> None:
+        if self.validation_callout.isVisible():
+            self.validation_callout.reposition()
 
-        # Check and handle unregistered food items in the bank
-        if not self._handle_unregistered_foods(meals_data, mode="assign"):
-            return
+    def _clear_validation_highlights(self) -> None:
+        if self._val_active_target is not None:
+            self._val_active_target.setStyleSheet("")
+            self._val_active_target = None
+        self.apply_theme()
 
-        try:
-            plan = NutritionService.create_nutrition_plan(plan_info, meals_data)
-            NutritionService.assign_nutrition_plan(member_id, plan.id)
-            from nemov.utils.logger import log_info
-            log_info(f"Assigned nutrition plan '{plan.title}' to member ID {member_id}")
-            QMessageBox.information(self, "موفقیت", "برنامه غذایی با موفقیت به ورزشکار تخصیص یافت.")
-            self.reset_form()
-        except Exception as e:
-            import traceback
-            tb = traceback.format_exc()
-            from nemov.utils.logger import log_error
-            from nemov.views.components.error_dialog import show_error_dialog
-            log_error(f"Error assigning nutrition plan: {e}\n{tb}")
-            show_error_dialog(
-                parent=self,
-                message="متاسفانه در تخصیص برنامه غذایی به ورزشکار خطایی رخ داد.",
-                technical_details=tb,
-                title="خطا در تخصیص برنامه غذایی"
-            )
-
-    def _position_form_collapse_btn(self):
-        if not hasattr(self, "form_box") or not hasattr(self, "btn_toggle_form"):
-            return
-        btn = self.btn_toggle_form
-        btn.adjustSize()
-        btn.setFixedHeight(24)
-        btn_w = max(btn.sizeHint().width(), 130)
-        btn.setFixedWidth(btn_w)
-        # QGroupBox#assign_plan_box has margin-top: 12px; y=0 centers a 24px button directly on the top border line.
-        is_rtl = self.form_box.layoutDirection() == Qt.LayoutDirection.RightToLeft or self.isRightToLeft()
-        x = 18 if is_rtl else max(18, self.form_box.width() - btn_w - 18)
-        btn.move(x, 0)
-        btn.raise_()
-        btn.show()
-
-    def toggle_form_collapse(self):
-        if not hasattr(self, "form_details_curtain"):
-            return
-        if self.form_details_curtain.is_collapsed():
-            self.form_details_curtain.expand()
-            self.btn_toggle_form.setText("🔼 جمع کردن مشخصات")
-            if hasattr(self, "lbl_form_sub"):
-                self.lbl_form_sub.setText("")
-                self.lbl_form_sub.setVisible(False)
+    def _set_target_highlight(self, widget: QWidget, state: Optional[str]) -> None:
+        tok = get_studio_tokens()
+        if state == "error":
+            bd, bg = str(tok["crimson"]), str(tok["crimson_bg"])
+        elif state == "fixed":
+            bd, bg = str(tok["emerald"]), str(tok["emerald_bg"])
         else:
-            self._update_form_summary(force=True)
-            self.form_details_curtain.collapse()
-            self.btn_toggle_form.setText("🔽 باز کردن و ویرایش فرم")
-        self._position_form_collapse_btn()
-        QTimer.singleShot(0, self._position_form_collapse_btn)
-
-    def _update_form_summary(self, force: bool = False):
-        if not hasattr(self, "lbl_form_sub"):
+            widget.setStyleSheet("")
             return
-        is_collapsed = hasattr(self, "form_details_curtain") and self.form_details_curtain.is_collapsed()
-        if not is_collapsed and not force:
-            return
-        member_name = self.combo_member_top.currentText() if hasattr(self, "combo_member_top") else "ورزشکار انتخاب نشده"
-        if not member_name or "انتخاب" in member_name:
-            member_name = "عمومی"
-        goal_text = self.combo_goal.currentText().split("(")[0].strip() if hasattr(self, "combo_goal") else "عضله‌سازی"
-        tdee_val = self.txt_member_tdee.text().strip() if hasattr(self, "txt_member_tdee") else "0"
-        total_cal = self.txt_total_calories.text().strip() if hasattr(self, "txt_total_calories") else "0"
+        cls_name = "QComboBox" if isinstance(widget, SearchableComboBox) else "QLineEdit"
+        widget.setStyleSheet(f"""
+            {cls_name} {{
+                background-color: {bg};
+                border: 2px solid {bd};
+                border-radius: 8px;
+                color: {tok["text"]};
+                font-size: 11px;
+                font-weight: bold;
+                padding: 0px 8px;
+            }}
+        """)
 
-        tgt_p = getattr(self, "txt_target_p", None)
-        p_val = tgt_p.text() if tgt_p else "0"
-        act_p = self.lbl_actual_p.text().replace("مصرفی:", "").strip() if hasattr(self, "lbl_actual_p") else "0"
+    def _resolve_target_widget(self, err: dict) -> Optional[QWidget]:
+        rule = err.get("rule")
+        if rule == "title":
+            return self.txt_title
+        if rule == "member":
+            return self.combo_member_top
+        if rule == "target_calories":
+            if not self._rail_visible:
+                self.set_side_rail_visible(True, animate=False)
+            self.food_rail.set_rail_mode("rings", animate=False, emit_signal=True)
+            self.rings_card.set_collapsed(False)
+            self.rings_card.set_active_tab(1)
+            return self.txt_member_tdee
+        if rule == "empty_plan":
+            if not self._rail_visible:
+                self.set_side_rail_visible(True, animate=False)
+            self.food_rail.set_rail_mode("food", animate=False, emit_signal=True)
+            return self.food_rail.txt_search
+        if rule == "item_amount":
+            tkey = str(err.get("target_key") or "")
+            parts = tkey.split(":")
+            if len(parts) == 4:
+                mk = parts[2]
+                try:
+                    item_idx = int(parts[3])
+                except ValueError:
+                    item_idx = 0
+                if mk == self._active_meal_key and 0 <= item_idx < len(self._active_row_cards):
+                    return self._active_row_cards[item_idx].txt_amount
+                card = self.meal_cards.get(mk)
+                if card and 0 <= item_idx < len(card._row_cards):
+                    return card._row_cards[item_idx].txt_amount
+        return self.txt_title
 
-        tgt_c = getattr(self, "txt_target_c", None)
-        c_val = tgt_c.text() if tgt_c else "0"
-        act_c = self.lbl_actual_c.text().replace("مصرفی:", "").strip() if hasattr(self, "lbl_actual_c") else "0"
-
-        tgt_f = getattr(self, "txt_target_f", None)
-        f_val = tgt_f.text() if tgt_f else "0"
-        act_f = self.lbl_actual_f.text().replace("مصرفی:", "").strip() if hasattr(self, "lbl_actual_f") else "0"
-
-        summary_text = (
-            f"👤 {member_name}  |  🎯 {goal_text}  |  🔥 TDEE: {tdee_val} kcal  |  "
-            f"⚡ دریافتی: {total_cal}  |  🥩 {act_p} (هدف {p_val}g)  |  "
-            f"🍞 {act_c} (هدف {c_val}g)  |  🥑 {act_f} (هدف {f_val}g)"
+    def _current_error_is_fixed(self, err: dict) -> bool:
+        member_id = self.combo_member_top.resolve_current_data()
+        remaining = collect_nutrition_validation_errors(
+            self.txt_title.text(),
+            self._days_for_validation(),
+            target_calories=self._get_target_calories(),
+            require_member=(self._val_mode == "assign"),
+            member_id=member_id,
         )
-        self.lbl_form_sub.setText(summary_text)
-        self.lbl_form_sub.setStyleSheet(f"font-size: 11px; font-weight: bold; color: {ThemeManager.get_current_palette().text_primary};")
-        self.lbl_form_sub.setVisible(True)
+        tkey = err.get("target_key")
+        return all(r.get("target_key") != tkey for r in remaining)
 
-    def open_food_bank(self):
-        from nemov.views.food_library_dialog import FoodLibraryDialog
-        dlg = FoodLibraryDialog(self)
-        dlg.exec()
-        self.setup_meal_tabs()
+    def _focus_validation_error(self, idx: int) -> None:
+        if not self._val_errors:
+            self.validation_callout.hide()
+            self._clear_validation_highlights()
+            return
+        self._clear_validation_highlights()
+        self._val_idx = max(0, min(len(self._val_errors) - 1, int(idx)))
+        err = self._val_errors[self._val_idx]
+
+        d_idx = err.get("day_idx")
+        if d_idx is not None:
+            if self._view_mode != "day":
+                self._set_view_mode("day")
+            self._active_day_idx = max(0, min(len(self._days_data) - 1, int(d_idx)))
+            mk = err.get("meal_key")
+            if mk in _MEAL_KEYS:
+                self._active_meal_key = mk
+                self._meal_expanded_state[mk] = True
+            self._refresh_views()
+
+        target = self._resolve_target_widget(err)
+        if target is None:
+            return
+        is_fixed = self._current_error_is_fixed(err)
+        st = "fixed" if is_fixed else "error"
+        rule = err.get("rule")
+        if rule in ("title", "member", "target_calories", "item_amount"):
+            self._set_target_highlight(target, st)
+            self._val_active_target = target
+        if rule == "item_amount":
+            self.meals_scroll.ensureWidgetVisible(target, 24, 90)
+
+        node = target
+        while node is not None and node is not self:
+            if node.layout() is not None:
+                node.layout().activate()
+            node = node.parentWidget()
+        if self.layout() is not None:
+            self.layout().activate()
+
+        self.validation_callout.show_for_target(
+            target=target,
+            msg=err.get("msg", ""),
+            index=self._val_idx,
+            total=len(self._val_errors),
+            is_fixed=is_fixed,
+        )
+        QTimer.singleShot(0, self.validation_callout.reposition)
+        target.setFocus()
+
+    def _on_validation_field_edited(self, target_key: str) -> None:
+        if not self.validation_callout.isVisible() or not self._val_errors:
+            return
+        err = self._val_errors[self._val_idx]
+        if err.get("target_key") != target_key and not (
+            target_key == "empty_plan" and err.get("rule") == "empty_plan"
+        ):
+            return
+        is_fixed = self._current_error_is_fixed(err)
+        st = "fixed" if is_fixed else "error"
+        target = self._resolve_target_widget(err)
+        if target is None:
+            return
+        if err.get("rule") in ("title", "member", "target_calories", "item_amount"):
+            self._set_target_highlight(target, st)
+        self.validation_callout.show_for_target(
+            target=target,
+            msg=err.get("msg", ""),
+            index=self._val_idx,
+            total=len(self._val_errors),
+            is_fixed=is_fixed,
+        )
+
+    def _confirm_current_validation_fix(self) -> None:
+        member_id = self.combo_member_top.resolve_current_data()
+        remaining = collect_nutrition_validation_errors(
+            self.txt_title.text(),
+            self._days_for_validation(),
+            target_calories=self._get_target_calories(),
+            require_member=(self._val_mode == "assign"),
+            member_id=member_id,
+        )
+        self._clear_validation_highlights()
+        if not remaining:
+            self._val_errors = []
+            self._val_idx = 0
+            self.validation_callout.hide()
+            self._show_toast("همه خطاها اصلاح شد — برنامه آماده ثبت است")
+            return
+        next_idx = self._val_idx if self._val_idx < len(remaining) else 0
+        self._val_errors = remaining
+        self._focus_validation_error(next_idx)

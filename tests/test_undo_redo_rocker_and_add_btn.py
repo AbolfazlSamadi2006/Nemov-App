@@ -216,17 +216,18 @@ class TestUndoRedoRockerAndAddButton(unittest.TestCase):
             ne.show()
             self.app.processEvents()
 
-            self.assertEqual(ne.undo_redo_rocker.height(), ne.btn_add_food.height())
-            self.assertEqual(ne.undo_redo_rocker.height(), 36)
+            self.assertEqual(ne.undo_redo_rocker.height(), 26)
+            self.assertIs(ne.undo_redo_rocker.parent(), ne.header_card)
+            self.assertTrue(ne.undo_redo_rocker.isVisible())
 
-            ne.btn_add_food.click()
+            ne.on_add_food_clicked()
             self.app.processEvents()
             self.assertTrue(ne.btn_undo.isEnabled())
 
-            ne.tabs_wrapper.grab().save(str(QA_DIR / "qa_nutrition_rocker_dark.png"))
+            ne.header_card.grab().save(str(QA_DIR / "qa_nutrition_rocker_dark.png"))
             ThemeManager.apply_theme("olympic_white", self.app, animate=False)
             self.app.processEvents()
-            ne.tabs_wrapper.grab().save(str(QA_DIR / "qa_nutrition_rocker_light.png"))
+            ne.header_card.grab().save(str(QA_DIR / "qa_nutrition_rocker_light.png"))
             ne.close()
 
 
