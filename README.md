@@ -6,7 +6,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/نسخه-v3.4.8-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.8)
+[![Version](https://img.shields.io/badge/نسخه-v3.4.9-brightgreen.svg?style=for-the-badge&logo=github)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/tag/v3.4.9)
 [![Platform](https://img.shields.io/badge/پلتفرم-Windows%2010%20%7C%2011%20(64--bit)-blue.svg?style=for-the-badge&logo=windows)](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.13-3776AB.svg?style=for-the-badge&logo=python)](https://python.org)
 [![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52.svg?style=for-the-badge&logo=qt)](https://www.riverbankcomputing.com/software/pyqt/)
@@ -15,8 +15,8 @@
 
 <br/><br/>
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.8/Nemov_Setup_v3.4.8.exe">
-  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۸ (Nemov_Setup_v3.4.8.exe)" />
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.9/Nemov_Setup_v3.4.9.exe">
+  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
 </a>
 
 <br/><br/>
@@ -37,7 +37,13 @@
 
 ## 🚀 مهم‌ترین قابلیت‌ها و امکانات کلیدی:
 
-### ✨ تازه‌های نسخه ۳.۴.۸ (Nemov v3.4.8)
+### ✨ تازه‌های نسخه ۳.۴.۹ (Nemov v3.4.9)
+- **بازطراحی کامل استودیو برنامه‌ریزی تغذیه (دوره‌لی / دوپنجره‌ای):** نوار کناری انیمیشنی (`بانک مواد غذایی` / `تحلیل ماکروها`) بدون اسکرول در لپ‌تاپ، انتخاب پیش‌فرض «صبحانه»، دکمه «قبلی | بعدی» در ردیف دوم هدر، Drag-and-Drop کامل روزها، وعده‌ها (جابه‌جایی و `Ctrl`+کشیدن برای کپی) و ردیف‌های غذا، نمایش کامل «کربوهیدرات» و ثبت هدف آب روزانه.
+- **بازطراحی استودیو برنامه‌ریزی تمرینی و بانک ۹۷۱ حرکت جدید نِمو:** حذف کامل حرکات فیتامین، لینک‌های CDN سریع آروان، آدمک آناتومی ۴×۳ با گروه گردن، بازطراحی ارزیابی فیزیکی و پرونده پزشکی.
+- **بهینه‌سازی اساسی سرعت بانک مواد غذایی و بانک حرکات ورزشی:** جایگزینی تمام `cellWidget`ها با `QStyledItemDelegate` سبک، کش فیلتر نسخه‌محور و Debounce جستجو (سرعت باز شدن بانک مواد غذایی بیش از **۷۰ برابر** سریع‌تر و بازگشت به صفحه زیر **۱ میلی‌ثانیه**).
+- **اسکرول نرم پیکسلی سراسری، پیامک خودکار ابری و رفع باگ ویجت یتیم سایدبار:** تجربه اسکرول نرم در کل برنامه، ارسال خودکار پیامک تولد/شهریه حتی در حالت آفلاین مربی و قبولی ۱۰۰٪ تست‌های E2E و واحد (`611/611`).
+
+### تازه‌های نسخه ۳.۴.۸ (Nemov v3.4.8)
 - **شارژ آنلاین بسته پیامکی با درگاه زیبال + دسترسی در تمامی پلن‌ها:** افزودن پنجره انیمیشنی شارژ پیامک درون نرم‌افزار (اسلایدر فیزیکی ۵۰ تا ۱۰۰۰ پیامک با تعرفه ۳۰۰ تومان و رسید دیجیتال)، ثبت و پیگیری خودکار تراکنش‌ها در پنل مدیریت و فعال‌سازی پنل پیامکی برای هر سه پلن برنزی، نقره‌ای و طلایی.
 - **تغییر امن شماره موبایل مربی با تأیید پیامکی (OTP):** اضافه شدن فرآیند اعتبارسنجی دو‌مرحله‌ای پیامکی جهت تغییر شماره موبایل مربی در بخش تنظیمات.
 - **برندینگ پویای باشگاه و الگوهای پیامک دستی:** استفاده خودکار از نام برندینگ باشگاه در متن پیامک‌ها و افزودن ۳ الگوی ارسال خودکار به بخش ارسال دستی پیامک.
@@ -109,7 +115,7 @@
 
 ### ۱. نصب سریع برای مربیان و کاربران نهایی (Windows Installer)
 1. فایل نصاب آخرین نسخه را از بخش **[Releases](https://github.com/AbolfazlSamadi2006/Nemov-App/releases/latest)** دانلود نمایید:
-   - فایل: `Nemov_Setup_v3.4.8.exe`
+   - فایل: `Nemov_Setup_v3.4.9.exe`
 2. فایل ستاپ را اجرا کرده و مسیر نصب دلخواه را انتخاب کنید.
 3. پس از اتمام نصب، آیکون نرم‌افزار روی دسکتاپ و منوی استارت ایجاد شده و برنامه آماده استفاده خواهد بود.
 
@@ -143,8 +149,8 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 <div align="center">
 
-<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.8/Nemov_Setup_v3.4.8.exe">
-  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۸ (Nemov_Setup_v3.4.8.exe)" />
+<a href="https://github.com/AbolfazlSamadi2006/Nemov-App/releases/download/v3.4.9/Nemov_Setup_v3.4.9.exe">
+  <img src="resources/github_assets/download_btn_v3_4_8.png" width="840" alt="دانلود مستقیم فایل نصاب نسخه ۳.۴.۹ (Nemov_Setup_v3.4.9.exe)" />
 </a>
 
 <br/><br/>
