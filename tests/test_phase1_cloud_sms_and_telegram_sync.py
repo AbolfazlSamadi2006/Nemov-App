@@ -1237,6 +1237,44 @@ class TestDesktopCloudSyncAndUI(unittest.TestCase):
                 f"{theme_key}@1180: cardBalance clipped offline text ({sv.lbl_balance_val.width()} < {sv.lbl_balance_val.sizeHint().width()})",
             )
 
+    def test_dev_source_cloud_sync_guard_blocks_unfrozen_and_allows_frozen_or_opt_in(self):
+        import nemov.services.member_cloud_sync_service as sync_svc
+
+        # 1) Default source run (not frozen, no opt-in env) -> blocked
+        env_clean = {
+            k: v for k, v in os.environ.items()
+            if k not in ("NEMOV_ENABLE_DEV_CLOUD_SYNC", "NEMOV_TEST_DB_PATH")
+        }
+        with (
+            patch.dict(os.environ, env_clean, clear=True),
+            patch.object(sys, "frozen", False, create=True),
+            patch.object(sync_svc, "_http_post_json") as mock_http,
+        ):
+            self.assertTrue(sync_svc.is_dev_source_cloud_sync_blocked())
+            sync_svc.schedule_debounced_sync(delay_ms=10)
+            worker = sync_svc.MemberCloudSyncWorker(mode="all")
+            received = []
+            worker.finished_signal.connect(received.append)
+            worker.run()
+            self.assertEqual(len(received), 1)
+            self.assertFalse(received[0]["success"])
+            self.assertTrue(received[0].get("skipped_dev_mode"))
+            mock_http.assert_not_called()
+
+        # 2) Explicit opt-in env -> allowed from source
+        with (
+            patch.dict(os.environ, {"NEMOV_ENABLE_DEV_CLOUD_SYNC": "1"}, clear=False),
+            patch.object(sys, "frozen", False, create=True),
+        ):
+            self.assertFalse(sync_svc.is_dev_source_cloud_sync_blocked())
+
+        # 3) Frozen production build (Nemov.exe) -> always allowed
+        with (
+            patch.dict(os.environ, env_clean, clear=True),
+            patch.object(sys, "frozen", True, create=True),
+        ):
+            self.assertFalse(sync_svc.is_dev_source_cloud_sync_blocked())
+
 
 if __name__ == "__main__":
     unittest.main()

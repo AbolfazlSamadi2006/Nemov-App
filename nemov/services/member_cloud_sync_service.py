@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -83,6 +84,17 @@ def _is_cloud_sync_disabled_in_tests() -> bool:
         bool(os.environ.get("NEMOV_TEST_DB_PATH", "").strip())
         and os.environ.get("NEMOV_ENABLE_CLOUD_SYNC_IN_TESTS", "").strip() != "1"
     )
+
+
+def is_dev_source_cloud_sync_blocked() -> bool:
+    """Blocks automatic background cloud sync when running from source (`not sys.frozen`).
+
+    Prevents developer/test local databases from pushing synthetic members into real
+    coach cloud accounts unless `NEMOV_ENABLE_DEV_CLOUD_SYNC=1` is explicitly set.
+    """
+    if getattr(sys, "frozen", False):
+        return False
+    return os.environ.get("NEMOV_ENABLE_DEV_CLOUD_SYNC", "").strip() != "1"
 
 
 def _clamp_int(raw: Any, min_val: int, max_val: int, default: int) -> int:
@@ -975,7 +987,7 @@ def sync_all(trainer_phone: Optional[str] = None, timeout: float = 15.0) -> Dict
 
 def _run_debounced_sync_safe() -> None:
     try:
-        if _is_cloud_sync_disabled_in_tests():
+        if _is_cloud_sync_disabled_in_tests() or is_dev_source_cloud_sync_blocked():
             return
         sync_all()
     except Exception as exc:
@@ -983,8 +995,8 @@ def _run_debounced_sync_safe() -> None:
 
 
 def schedule_debounced_sync(delay_ms: int = 2500) -> None:
-    """Schedules a debounced background sync_all() call. Strictly NO-OP during tests."""
-    if _is_cloud_sync_disabled_in_tests():
+    """Schedules a debounced background sync_all() call. Strictly NO-OP during tests and dev source runs."""
+    if _is_cloud_sync_disabled_in_tests() or is_dev_source_cloud_sync_blocked():
         return
     global _debounce_timer
     delay_sec = max(0.05, float(delay_ms) / 1000.0)
@@ -1018,6 +1030,14 @@ class MemberCloudSyncWorker(QThread):
         self.push_local = bool(push_local)
 
     def run(self) -> None:
+        if _is_cloud_sync_disabled_in_tests() or is_dev_source_cloud_sync_blocked():
+            self.finished_signal.emit({
+                "success": False,
+                "offline": False,
+                "skipped_dev_mode": True,
+                "detail": "همگام‌سازی ابری در حالت توسعه (سورس) برای جلوگیری از تداخل داده غیرفعال است.",
+            })
+            return
         try:
             if self.mode == "members":
                 res = sync_members(trainer_phone=self.trainer_phone)
