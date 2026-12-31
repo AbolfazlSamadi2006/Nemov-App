@@ -410,7 +410,7 @@ def test_scale_30_exercises_and_30_foods_library_filter_delete_undo(
     _assert_all_rows_visible(ev.table, expected_ex - 1, "exercises_after_single_del")
 
     for r in range(5):
-        _set_row_checkbox(ev.table, r, True)
+        ev.set_row_checked(r, True)
     assert len(ev.get_selected_exercise_ids()) == 5
     ev.bulk_delete_exercises()
     ev.undo_banner.commit_now()
@@ -438,7 +438,7 @@ def test_scale_30_exercises_and_30_foods_library_filter_delete_undo(
     _assert_all_rows_visible(fv.table, 32, "foods_after_single_del")
 
     for r in range(5):
-        _set_row_checkbox(fv.table, r, True)
+        fv.set_row_checked(r, True)
     assert len(fv.get_selected_food_ids()) == 5
     fv.bulk_delete_foods()
     fv.undo_banner.commit_now()

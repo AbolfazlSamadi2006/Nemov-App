@@ -17,6 +17,8 @@ def _coerce_optional_float(value):
 
 
 class NutritionService:
+    _foods_version: int = 0
+
     @staticmethod
     def get_all_foods(category: str = None, search_query: str = None, include_unlisted: bool = False):
         session = get_session()
@@ -50,6 +52,7 @@ class NutritionService:
             )
             session.add(food)
             session.commit()
+            NutritionService._foods_version += 1
             mark_data_changed()
             return food
         finally:
@@ -71,6 +74,7 @@ class NutritionService:
                 if hasattr(food, key):
                     setattr(food, key, val)
             session.commit()
+            NutritionService._foods_version += 1
             mark_data_changed()
             return food
         finally:
@@ -250,6 +254,7 @@ class NutritionService:
                         f_obj.name_fa = new_name
 
                 session.commit()
+                NutritionService._foods_version += 1
                 mark_data_changed()
                 return True
             return False

@@ -222,8 +222,8 @@ class TestExerciseMediaFilterAndSync(unittest.TestCase):
 
                 # Select first 3 pending exercises -> btn_bulk_sync shows (3)
                 for row in (0, 1, 2):
-                    chk = wv.table.cellWidget(row, 0).findChild(QCheckBox)
-                    chk.setChecked(True)
+                    wv.set_row_checked(row, True)
+                    self.assertTrue(wv.is_row_checked(row))
                 self.app.processEvents()
 
                 self.assertTrue(wv.btn_bulk_sync.isVisible())
@@ -269,7 +269,8 @@ class TestExerciseMediaFilterAndSync(unittest.TestCase):
                 wv = WorkoutLibraryView()
                 wv.resize(1050, 720)
                 wv.show()
-                wv.table.cellWidget(1, 0).findChild(QCheckBox).setChecked(True)
+                wv.set_row_checked(1, True)
+                self.assertTrue(wv.is_row_checked(1))
                 self.app.processEvents()
 
                 widgets_row1 = [wv.txt_search, wv.combo_muscle, wv.combo_sort_filter, wv.btn_toggle_mannequin]

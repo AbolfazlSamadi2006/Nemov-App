@@ -8,6 +8,7 @@ from PyQt6.QtGui import QPainter, QColor, QFont, QHelpEvent, QPen, QTextOption
 import config
 from nemov.services.workout_service import WorkoutService
 from nemov.views.components.media_viewer_dialog import MediaViewerDialog
+from nemov.views.components.table_delegates import CenteredCheckboxDelegate
 from nemov.views.components.undo_delete_banner import UndoDeleteBanner
 import os
 from nemov.views.components.muscle_selector_widget import MuscleSelectorWidget, MUSCLE_DEFINITIONS
@@ -1201,8 +1202,11 @@ class WorkoutLibraryView(QWidget):
         self.table.setColumnWidth(7, 250)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._chk_delegate = CenteredCheckboxDelegate(self.table, on_toggled=self.on_row_checkbox_toggled)
+        self.table.setItemDelegateForColumn(0, self._chk_delegate)
         self.table.setItemDelegateForColumn(6, TwoLineDescriptionDelegate(self))
         self.table.setItemDelegateForColumn(7, OperationsDelegate(self))
+        self.table.setMouseTracking(True)
         self.table.viewport().setMouseTracking(True)
 
         layout.addWidget(self.table, 1)
@@ -1354,106 +1358,89 @@ class WorkoutLibraryView(QWidget):
 
         n = len(exercises)
         self.table.setUpdatesEnabled(False)
-        self.table.setRowCount(n)
+        try:
+            self.table.setRowCount(n)
 
-        for row, ex in enumerate(exercises):
-            self.table.setRowHidden(row, False)
-            # Safe Checkbox in column 0 (immune to C++ wrapper deletion)
-            chk = None
-            try:
-                chk_w = self.table.cellWidget(row, 0)
-                if chk_w:
-                    chk = chk_w.findChild(QCheckBox)
-            except (RuntimeError, AttributeError):
-                chk_w = None
-                chk = None
+            for row, ex in enumerate(exercises):
+                self.table.setRowHidden(row, False)
+                # Column 0: Delegate-rendered checkbox item
+                it_chk = self.table.item(row, 0)
+                if not it_chk:
+                    it_chk = QTableWidgetItem("")
+                    it_chk.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                    self.table.setItem(row, 0, it_chk)
+                it_chk.setData(Qt.ItemDataRole.CheckStateRole, Qt.CheckState.Unchecked)
+                it_chk.setData(Qt.ItemDataRole.UserRole, ex.id)
+                it_chk.setData(Qt.ItemDataRole.UserRole + 1, ex.name_fa)
 
-            if not chk_w or not chk:
-                chk_w = QWidget()
-                chk_w.setStyleSheet("background: transparent;")
-                chk_lay = QHBoxLayout(chk_w)
-                chk_lay.setContentsMargins(0, 0, 0, 0)
-                chk_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                chk = QCheckBox(chk_w)
-                chk.setCursor(Qt.CursorShape.PointingHandCursor)
-                chk.toggled.connect(self.on_row_checkbox_toggled)
-                chk_lay.addWidget(chk)
-                self.table.setCellWidget(row, 0, chk_w)
-
-            chk.blockSignals(True)
-            chk.setChecked(False)
-            chk.setProperty("item_id", ex.id)
-            chk.setProperty("item_name", ex.name_fa)
-            chk.blockSignals(False)
-
-            # Column 1: Row index (Persian numerals, centered - matches Backup view)
-            fa_idx = str(row + 1).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-            it_idx = self.table.item(row, 1)
-            if not it_idx:
-                it_idx = QTableWidgetItem("")
+                # Column 1: Row index (Persian numerals, centered - matches Backup view)
+                fa_idx = str(row + 1).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+                it_idx = self.table.item(row, 1)
+                if not it_idx:
+                    it_idx = QTableWidgetItem("")
+                    it_idx.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.table.setItem(row, 1, it_idx)
+                it_idx.setText(fa_idx)
                 it_idx.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table.setItem(row, 1, it_idx)
-            it_idx.setText(fa_idx)
-            it_idx.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-            it_name = self.table.item(row, 2)
-            if not it_name:
-                it_name = QTableWidgetItem("")
-                self.table.setItem(row, 2, it_name)
-            it_name.setText(ex.name_fa)
-            it_name.setToolTip(ex.name_fa)
+                it_name = self.table.item(row, 2)
+                if not it_name:
+                    it_name = QTableWidgetItem("")
+                    self.table.setItem(row, 2, it_name)
+                it_name.setText(ex.name_fa)
+                it_name.setToolTip(ex.name_fa)
 
-            muscle_name = muscle_map.get(ex.primary_muscle, ex.primary_muscle)
-            muscle_display = f"{muscle_name} (اصلاحی)" if getattr(ex, "is_corrective", False) else muscle_name
-            it_muscle = self.table.item(row, 3)
-            if not it_muscle:
-                it_muscle = QTableWidgetItem("")
-                self.table.setItem(row, 3, it_muscle)
-            it_muscle.setText(muscle_display)
-            it_muscle.setToolTip(muscle_display)
+                muscle_name = muscle_map.get(ex.primary_muscle, ex.primary_muscle)
+                muscle_display = f"{muscle_name} (اصلاحی)" if getattr(ex, "is_corrective", False) else muscle_name
+                it_muscle = self.table.item(row, 3)
+                if not it_muscle:
+                    it_muscle = QTableWidgetItem("")
+                    self.table.setItem(row, 3, it_muscle)
+                it_muscle.setText(muscle_display)
+                it_muscle.setToolTip(muscle_display)
 
-            eq_txt = equip_map.get(ex.equipment, ex.equipment or "-")
-            it_equip = self.table.item(row, 4)
-            if not it_equip:
-                it_equip = QTableWidgetItem("")
-                it_equip.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table.setItem(row, 4, it_equip)
-            it_equip.setText(eq_txt)
-            it_equip.setToolTip(eq_txt)
+                eq_txt = equip_map.get(ex.equipment, ex.equipment or "-")
+                it_equip = self.table.item(row, 4)
+                if not it_equip:
+                    it_equip = QTableWidgetItem("")
+                    it_equip.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.table.setItem(row, 4, it_equip)
+                it_equip.setText(eq_txt)
+                it_equip.setToolTip(eq_txt)
 
-            raw_contra = ex.contraindications or "-"
-            contra_txt = _format_contra_fa(raw_contra) or "-"
+                raw_contra = ex.contraindications or "-"
+                contra_txt = _format_contra_fa(raw_contra) or "-"
 
-            it_contra = self.table.item(row, 5)
-            if not it_contra:
-                it_contra = QTableWidgetItem("")
+                it_contra = self.table.item(row, 5)
+                if not it_contra:
+                    it_contra = QTableWidgetItem("")
+                    it_contra.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.table.setItem(row, 5, it_contra)
+                it_contra.setText(contra_txt)
                 it_contra.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table.setItem(row, 5, it_contra)
-            it_contra.setText(contra_txt)
-            it_contra.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            if ex.contraindications:
-                it_contra.setToolTip(contra_txt)
+                if ex.contraindications:
+                    it_contra.setToolTip(contra_txt)
 
-            desc_txt = ex.description or "-"
-            it_desc = self.table.item(row, 6)
-            if not it_desc:
-                it_desc = QTableWidgetItem("")
-                self.table.setItem(row, 6, it_desc)
-            it_desc.setText(desc_txt)
-            if ex.description:
-                it_desc.setToolTip(desc_txt)
+                desc_txt = ex.description or "-"
+                it_desc = self.table.item(row, 6)
+                if not it_desc:
+                    it_desc = QTableWidgetItem("")
+                    self.table.setItem(row, 6, it_desc)
+                it_desc.setText(desc_txt)
+                if ex.description:
+                    it_desc.setToolTip(desc_txt)
 
-            # Column 7: Operations delegate data
-            it7 = self.table.item(row, 7)
-            if not it7:
-                it7 = QTableWidgetItem()
-                self.table.setItem(row, 7, it7)
-            it7.setData(Qt.ItemDataRole.UserRole, ex)
-            it7.setData(Qt.ItemDataRole.UserRole + 1, bool(getattr(ex, "video_cloud_url", None)))
-            it7.setData(Qt.ItemDataRole.UserRole + 2, ex.id in pending_ids)
-            it7.setData(Qt.ItemDataRole.UserRole + 3, self._has_exercise_media(ex))
-
-        self.table.setUpdatesEnabled(True)
+                # Column 7: Operations delegate data
+                it7 = self.table.item(row, 7)
+                if not it7:
+                    it7 = QTableWidgetItem()
+                    self.table.setItem(row, 7, it7)
+                it7.setData(Qt.ItemDataRole.UserRole, ex)
+                it7.setData(Qt.ItemDataRole.UserRole + 1, bool(getattr(ex, "video_cloud_url", None)))
+                it7.setData(Qt.ItemDataRole.UserRole + 2, ex.id in pending_ids)
+                it7.setData(Qt.ItemDataRole.UserRole + 3, self._has_exercise_media(ex))
+        finally:
+            self.table.setUpdatesEnabled(True)
 
         if force or not hasattr(self, "_sync_state_initialized"):
             self._sync_state_initialized = True
@@ -1492,16 +1479,37 @@ class WorkoutLibraryView(QWidget):
             self.btn_cloud_sync.setEnabled(False)
         self.on_row_checkbox_toggled()
 
+    def set_row_checked(self, row: int, checked: bool, emit: bool = True) -> None:
+        it_chk = self.table.item(row, 0)
+        if not it_chk:
+            return
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        it_chk.setData(Qt.ItemDataRole.CheckStateRole, state)
+        if emit:
+            self.on_row_checkbox_toggled()
+
+    def is_row_checked(self, row: int) -> bool:
+        it_chk = self.table.item(row, 0)
+        if not it_chk:
+            return False
+        val = it_chk.data(Qt.ItemDataRole.CheckStateRole)
+        return val in (Qt.CheckState.Checked, Qt.CheckState.Checked.value)
+
     def toggle_select_all(self, checked):
-        for r in range(self.table.rowCount()):
-            cell_w = self.table.cellWidget(r, 0)
-            if cell_w:
-                chk = cell_w.findChild(QCheckBox)
-                if chk:
-                    chk.blockSignals(True)
-                    chk.setChecked(checked)
-                    chk.blockSignals(False)
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        model = self.table.model()
+        prev_block = model.blockSignals(True) if model is not None else False
+        try:
+            for r in range(self.table.rowCount()):
+                it_chk = self.table.item(r, 0)
+                if it_chk:
+                    it_chk.setData(Qt.ItemDataRole.CheckStateRole, state)
+        finally:
+            if model is not None:
+                model.blockSignals(prev_block)
         self.on_row_checkbox_toggled()
+        if self.table.viewport():
+            self.table.viewport().update()
 
     def on_row_checkbox_toggled(self):
         selected_ids = self.get_selected_exercise_ids()
@@ -1533,11 +1541,10 @@ class WorkoutLibraryView(QWidget):
     def get_selected_exercise_ids(self):
         selected_ids = []
         for r in range(self.table.rowCount()):
-            cell_w = self.table.cellWidget(r, 0)
-            if cell_w:
-                chk = cell_w.findChild(QCheckBox)
-                if chk and chk.isChecked():
-                    selected_ids.append(chk.property("item_id"))
+            if self.is_row_checked(r):
+                it_chk = self.table.item(r, 0)
+                if it_chk:
+                    selected_ids.append(it_chk.data(Qt.ItemDataRole.UserRole))
         return selected_ids
 
     def bulk_delete_exercises(self):
@@ -1572,11 +1579,9 @@ class WorkoutLibraryView(QWidget):
     def _hide_rows_by_ids(self, ids_to_hide):
         ids_set = set(ids_to_hide)
         for r in range(self.table.rowCount() - 1, -1, -1):
-            cell_w = self.table.cellWidget(r, 0)
-            if cell_w:
-                chk = cell_w.findChild(QCheckBox)
-                if chk and chk.property("item_id") in ids_set:
-                    self.table.hideRow(r)
+            it_chk = self.table.item(r, 0)
+            if it_chk and it_chk.data(Qt.ItemDataRole.UserRole) in ids_set:
+                self.table.hideRow(r)
         self.btn_bulk_delete.setText("🗑️ حذف انتخاب‌شده‌ها")
         self.btn_bulk_delete.setEnabled(False)
         self.chk_select_all.setChecked(False)
@@ -1775,12 +1780,9 @@ class WorkoutLibraryView(QWidget):
                 self.btn_bulk_sync.setText("✅ همگام‌سازی انتخابی تکمیل شد")
 
         for r in range(self.table.rowCount()):
-            cell_w = self.table.cellWidget(r, 0)
-            chk = cell_w.findChild(QCheckBox) if cell_w else None
-            if chk and chk.property("item_id") == exercise_id:
-                chk.blockSignals(True)
-                chk.setChecked(False)
-                chk.blockSignals(False)
+            it_chk = self.table.item(r, 0)
+            if it_chk and it_chk.data(Qt.ItemDataRole.UserRole) == exercise_id:
+                it_chk.setData(Qt.ItemDataRole.CheckStateRole, Qt.CheckState.Unchecked)
                 it7 = self.table.item(r, 7)
                 if it7:
                     it7.setData(Qt.ItemDataRole.UserRole + 1, True)

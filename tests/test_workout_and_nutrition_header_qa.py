@@ -303,11 +303,23 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             fm_cell = QFontMetrics(tbl.font())
             self.assertLess(fm_cell.horizontalAdvance("۱۲") + 16, tbl.columnWidth(1))
 
-            chk_w = tbl.cellWidget(0, 0)
-            chk = chk_w.findChild(QCheckBox)
-            self.assertIsNotNone(chk)
-            self.assertLess(chk.width(), chk_w.width() + 2)
-            chk.click()
+            self.assertIsNone(tbl.cellWidget(0, 0))
+            from PyQt6.QtCore import QEvent, QPointF
+            from PyQt6.QtGui import QMouseEvent
+            from PyQt6.QtWidgets import QStyleOptionViewItem
+            from nemov.views.components.table_delegates import CenteredCheckboxDelegate
+            chk_del = tbl.itemDelegateForColumn(0)
+            self.assertIsInstance(chk_del, CenteredCheckboxDelegate)
+            idx0 = tbl.model().index(0, 0)
+            opt = QStyleOptionViewItem()
+            opt.rect = tbl.visualRect(idx0)
+            opt.widget = tbl
+            hit_center = QPointF(chk_del._get_hit_rect(opt.rect).center())
+            ev_rel = QMouseEvent(
+                QEvent.Type.MouseButtonRelease, hit_center, hit_center,
+                Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            )
+            self.assertTrue(chk_del.editorEvent(ev_rel, tbl.model(), opt, idx0))
             self.assertEqual(wl.get_selected_exercise_ids(), [1])
 
             tbl.grab().save(str(qa_dir / "workout_library_cols_qa.png"))
@@ -343,10 +355,19 @@ class TestWorkoutAndNutritionHeaderQA(unittest.TestCase):
             fm_fcell = QFontMetrics(ftbl.font())
             self.assertLess(fm_fcell.horizontalAdvance("۱۲") + 16, ftbl.columnWidth(1))
 
-            fchk_w = ftbl.cellWidget(0, 0)
-            fchk = fchk_w.findChild(QCheckBox)
-            self.assertIsNotNone(fchk)
-            fchk.click()
+            self.assertIsNone(ftbl.cellWidget(0, 0))
+            fchk_del = ftbl.itemDelegateForColumn(0)
+            self.assertIsInstance(fchk_del, CenteredCheckboxDelegate)
+            fidx0 = ftbl.model().index(0, 0)
+            fopt = QStyleOptionViewItem()
+            fopt.rect = ftbl.visualRect(fidx0)
+            fopt.widget = ftbl
+            fhit_center = QPointF(fchk_del._get_hit_rect(fopt.rect).center())
+            fev_rel = QMouseEvent(
+                QEvent.Type.MouseButtonRelease, fhit_center, fhit_center,
+                Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+            )
+            self.assertTrue(fchk_del.editorEvent(fev_rel, ftbl.model(), fopt, fidx0))
             self.assertEqual(fl.get_selected_food_ids(), [1])
 
             ftbl.grab().save(str(qa_dir / "food_library_cols_qa.png"))

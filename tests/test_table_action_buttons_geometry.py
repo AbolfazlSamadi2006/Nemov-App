@@ -21,7 +21,8 @@ from nemov.utils.jalali_date import add_days_shamsi, get_today_shamsi
 from nemov.utils.theme_manager import ThemeManager
 from nemov.views.food_library_dialog import FoodLibraryDialog
 from nemov.views.accounting_view import AccountingView
-from nemov.views.food_library_view import FoodLibraryView
+from nemov.views.components.table_delegates import CenteredCheckboxDelegate
+from nemov.views.food_library_view import FoodLibraryView, FoodOperationsDelegate
 from nemov.views.member_list_view import MemberListView
 from nemov.views.templates_manager_view import TemplatesManagerView
 
@@ -149,7 +150,37 @@ class TestTableActionButtonsGeometry(unittest.TestCase):
         v.resize(1200, 600)
         v.show()
         self.app.processEvents()
-        self._assert_action_cell_unclipped("FoodLibraryView", v.table, 9)
+        self.assertGreater(v.table.rowCount(), 0, "FoodLibraryView expected at least 1 row")
+        self.assertIsNone(v.table.cellWidget(0, 0), "FoodLibraryView col 0 must not use cellWidget")
+        self.assertIsNone(v.table.cellWidget(0, 9), "FoodLibraryView col 9 must not use cellWidget")
+        self.assertIsInstance(v.table.itemDelegateForColumn(0), CenteredCheckboxDelegate)
+
+        delegate = v.table.itemDelegateForColumn(9)
+        self.assertIsInstance(delegate, FoodOperationsDelegate)
+        cell_rect = v.table.visualRect(v.table.model().index(0, 9))
+        self.assertGreater(cell_rect.width(), 0)
+        self.assertGreater(cell_rect.height(), 0)
+
+        edit_rect, del_rect = delegate._get_button_rects(cell_rect)
+        self.assertFalse(edit_rect.intersects(del_rect), "edit_rect and del_rect must not overlap")
+        for btn_name, r in (("edit_rect", edit_rect), ("del_rect", del_rect)):
+            self.assertLessEqual(r.height(), 30, f"{btn_name} height {r.height()}px exceeds 30px")
+            self.assertGreaterEqual(
+                r.left(), cell_rect.left() + 2,
+                f"{btn_name} clipped at left ({r.left()} < {cell_rect.left() + 2})",
+            )
+            self.assertLessEqual(
+                r.right(), cell_rect.right() - 2,
+                f"{btn_name} clipped at right ({r.right()} > {cell_rect.right() - 2})",
+            )
+            self.assertGreaterEqual(
+                r.top(), cell_rect.top() + 2,
+                f"{btn_name} clipped at top ({r.top()} < {cell_rect.top() + 2})",
+            )
+            self.assertLessEqual(
+                r.bottom(), cell_rect.bottom() - 2,
+                f"{btn_name} clipped at bottom ({r.bottom()} > {cell_rect.bottom() - 2})",
+            )
 
     def test_02_member_list_action_buttons_unclipped(self):
         v = MemberListView()
